@@ -160,8 +160,12 @@ impl BrioletteTokenMap {
         }
         // We're in double spend territory now.
         trace!("double spending detected");
-        let (token_index, history_index) =
-            token_get_fork(&candidate, &entry.tokens).expect("a fork must exist to reach this far");
+        let Some((token_index, history_index)) = token_get_fork(&candidate, &entry.tokens) else {
+            error!("update for {:?} matched no known token history", request.id);
+            return Err(BrioletteError {
+                code: BrioletteErrorCode::TokenMapFailure.into(),
+            });
+        };
         let abuse = tokenmap::Abuse {
             discovery_timestamp: now.clone(),
             token_index: token_index as u32,
@@ -821,5 +825,34 @@ mod tests {
             token_is_second_split(&sub_a2_inflated, &vec![sub_a1]),
             false
         );
+    }
+
+    #[tokio::test]
+    async fn update_with_invalid_split_extension_returns_error() {
+        let tokenmap = BrioletteTokenMap::new(&":memory:".to_string())
+            .await
+            .expect("in-memory tokenmap");
+        let id = b"token-id".to_vec();
+
+        let known = make_token(1, vec![(b"sig-1", None)]);
+        let reply = tokenmap
+            .update_impl(&UpdateRequest {
+                id: id.clone(),
+                token: Some(known),
+            })
+            .await
+            .expect("first update creates the entry");
+        assert!(reply.created);
+
+        // Extends the known history, but splits off more than the token is worth.
+        let over_split_extension =
+            make_token(1, vec![(b"sig-1", None), (b"sig-2", Some(amt(2, 0.0)))]);
+        let result = tokenmap
+            .update_impl(&UpdateRequest {
+                id: id.clone(),
+                token: Some(over_split_extension),
+            })
+            .await;
+        assert!(result.is_err());
     }
 }
