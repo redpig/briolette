@@ -179,7 +179,7 @@ pub struct TokenEntry {
     pub token: Vec<u8>, // most minimal Token.
     credential: Vec<u8>,
     whole_value: i32,
-    fractional_value: f32,
+    fractional_value: i32,
     value_code: i32,
     // TODO add mint pk to demo different token authority for same value code.
 }
@@ -611,7 +611,7 @@ impl Wallet for WalletData {
             version: Version::Current.into(),
             amount: Some(token::Amount {
                 whole: 1,
-                fractional: 0.0,
+                fractional: 0,
                 code: token::AmountType::TestToken.into(),
             }),
             tags: vec![token::Tag {
@@ -1549,13 +1549,13 @@ mod tests {
             &dest_a,
             token::Amount {
                 whole: 2,
-                fractional: 0.0,
+                fractional: 0,
                 code: token::AmountType::TestToken as i32,
             },
             &wd.transfer_credential.secret_key,
         );
         assert_eq!(
-            Err(BrioletteErrorCode::InvalidAmountType),
+            Err(BrioletteErrorCode::InvalidSplitExceedsValue),
             tok_over.verify(
                 wd.transfer_credential.group_public_key.as_ref().unwrap(),
                 &wd.epoch.mint_signing_keys,
@@ -1571,7 +1571,7 @@ mod tests {
             &dest_a,
             token::Amount {
                 whole: 1,
-                fractional: 0.0,
+                fractional: 0,
                 code: token::AmountType::TestToken as i32,
             },
             &wd.transfer_credential.secret_key,
@@ -1581,7 +1581,7 @@ mod tests {
             &dest_b,
             token::Amount {
                 whole: 0,
-                fractional: 0.0,
+                fractional: 0,
                 code: token::AmountType::TestToken as i32,
             },
             &wd.transfer_credential.secret_key,
@@ -1591,7 +1591,7 @@ mod tests {
             &dest_c,
             token::Amount {
                 whole: 0,
-                fractional: 0.0,
+                fractional: 0,
                 code: token::AmountType::TestToken as i32,
             },
             &wd.transfer_credential.secret_key,

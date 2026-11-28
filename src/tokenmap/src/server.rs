@@ -665,9 +665,10 @@ fn token_is_second_split(candidate: &Token, tokens: &Vec<Token>) -> bool {
         if known_amount.code != unknown_amount.code || known_amount.code != parent_total.code {
             return false;
         }
-        let total = known_amount + unknown_amount;
-        if total == parent_total {
-            return true;
+        if let Ok(total) = known_amount + unknown_amount {
+            if total == parent_total {
+                return true;
+            }
         }
         trace!("splits do not add up!");
     }
@@ -704,7 +705,7 @@ mod tests {
                 version: 0,
                 value: Some(Amount {
                     whole,
-                    fractional: 0.0,
+                    fractional: 0,
                     code: AmountType::TestToken as i32,
                 }),
             }),
@@ -713,7 +714,7 @@ mod tests {
         }
     }
 
-    fn amt(whole: i32, fractional: f32) -> Amount {
+    fn amt(whole: i32, fractional: i32) -> Amount {
         Amount {
             whole,
             fractional,
@@ -729,24 +730,24 @@ mod tests {
     #[test]
     fn effective_amount_and_extension_bounds() {
         let base = make_token(1, vec![]);
-        assert_eq!(base.effective_amount(), Some(amt(1, 0.0)));
+        assert_eq!(base.effective_amount(), Some(amt(1, 0)));
 
         // Valid split (1, 0) followed by a regular transfer keeps effective value 0 on the 0-branch.
         let split_zero_then_tx =
-            make_token(1, vec![(b"sig-b1", Some(amt(0, 0.0))), (b"sig-b2", None)]);
-        assert_eq!(split_zero_then_tx.effective_amount(), Some(amt(0, 0.0)));
+            make_token(1, vec![(b"sig-b1", Some(amt(0, 0))), (b"sig-b2", None)]);
+        assert_eq!(split_zero_then_tx.effective_amount(), Some(amt(0, 0)));
         assert_eq!(
             token_is_extension(&split_zero_then_tx, &vec![base.clone()]),
             Some(0)
         );
 
         // Over-split (2 > 1) is rejected by effective_amount and token_is_extension.
-        let over_split = make_token(1, vec![(b"sig-over", Some(amt(2, 0.0)))]);
+        let over_split = make_token(1, vec![(b"sig-over", Some(amt(2, 0)))]);
         assert_eq!(over_split.effective_amount(), None);
         assert_eq!(token_is_extension(&over_split, &vec![base.clone()]), None);
 
         // Negative split is rejected.
-        let neg_split = make_token(1, vec![(b"sig-neg", Some(amt(-1, 0.0)))]);
+        let neg_split = make_token(1, vec![(b"sig-neg", Some(amt(-1, 0)))]);
         assert_eq!(neg_split.effective_amount(), None);
         assert_eq!(token_is_extension(&neg_split, &vec![base.clone()]), None);
 
@@ -754,8 +755,8 @@ mod tests {
         let rebound_split = make_token(
             1,
             vec![
-                (b"sig-s1", Some(amt(0, 0.0))),
-                (b"sig-s2", Some(amt(1, 0.0))),
+                (b"sig-s1", Some(amt(0, 0))),
+                (b"sig-s2", Some(amt(1, 0))),
             ],
         );
         assert_eq!(rebound_split.effective_amount(), None);
@@ -763,10 +764,10 @@ mod tests {
 
     #[test]
     fn second_split_enforces_sum_and_two_way_limit() {
-        let split_a = make_token(1, vec![(b"sig-a", Some(amt(1, 0.0)))]);
-        let split_b = make_token(1, vec![(b"sig-b", Some(amt(0, 0.0)))]);
-        let split_c = make_token(1, vec![(b"sig-c", Some(amt(0, 0.0)))]);
-        let split_bad = make_token(1, vec![(b"sig-bad", Some(amt(1, 0.0)))]);
+        let split_a = make_token(1, vec![(b"sig-a", Some(amt(1, 0)))]);
+        let split_b = make_token(1, vec![(b"sig-b", Some(amt(0, 0)))]);
+        let split_c = make_token(1, vec![(b"sig-c", Some(amt(0, 0)))]);
+        let split_bad = make_token(1, vec![(b"sig-bad", Some(amt(1, 0)))]);
 
         // Complementary (1, 0) + (0, 0) is accepted as second split.
         assert_eq!(
@@ -784,10 +785,10 @@ mod tests {
             false
         );
 
-        // Fractional complementary split (0.5 + 0.5 == 1.0) is accepted.
-        let half_a = make_token(1, vec![(b"sig-ha", Some(amt(0, 0.5)))]);
-        let half_b = make_token(1, vec![(b"sig-hb", Some(amt(0, 0.5)))]);
-        let half_c = make_token(1, vec![(b"sig-hc", Some(amt(0, 0.5)))]);
+        // Fractional complementary split (500000 + 500000 micros == 1) is accepted.
+        let half_a = make_token(1, vec![(b"sig-ha", Some(amt(0, 500_000)))]);
+        let half_b = make_token(1, vec![(b"sig-hb", Some(amt(0, 500_000)))]);
+        let half_c = make_token(1, vec![(b"sig-hc", Some(amt(0, 500_000)))]);
         assert_eq!(token_is_second_split(&half_b, &vec![half_a.clone()]), true);
         assert_eq!(token_is_second_split(&half_c, &vec![half_a, half_b]), false);
 
@@ -795,22 +796,22 @@ mod tests {
         let sub_a1 = make_token(
             10,
             vec![
-                (b"sig-root-a", Some(amt(6, 0.0))),
-                (b"sig-sub-1", Some(amt(4, 0.0))),
+                (b"sig-root-a", Some(amt(6, 0))),
+                (b"sig-sub-1", Some(amt(4, 0))),
             ],
         );
         let sub_a2_valid = make_token(
             10,
             vec![
-                (b"sig-root-a", Some(amt(6, 0.0))),
-                (b"sig-sub-2", Some(amt(2, 0.0))),
+                (b"sig-root-a", Some(amt(6, 0))),
+                (b"sig-sub-2", Some(amt(2, 0))),
             ],
         );
         let sub_a2_inflated = make_token(
             10,
             vec![
-                (b"sig-root-a", Some(amt(6, 0.0))),
-                (b"sig-sub-3", Some(amt(6, 0.0))),
+                (b"sig-root-a", Some(amt(6, 0))),
+                (b"sig-sub-3", Some(amt(6, 0))),
             ],
         );
         assert_eq!(
