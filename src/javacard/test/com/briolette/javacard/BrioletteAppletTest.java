@@ -18,6 +18,8 @@ import com.licel.jcardsim.smartcardio.CardSimulator;
 import com.licel.jcardsim.utils.AIDUtil;
 import javacard.framework.AID;
 
+import java.math.BigInteger;
+import java.security.SecureRandom;
 import javax.smartcardio.CommandAPDU;
 import javax.smartcardio.ResponseAPDU;
 
@@ -153,6 +155,102 @@ public class BrioletteAppletTest {
     /** Get the dummy G1 point for the given curve version. */
     private byte[] dummyPoint(byte version) {
         return version == VERSION_BN254 ? dummyBN254Point : dummyBLS381Point;
+    }
+
+    // ---- BN254 Schnorr signing, in the format verifySchnorrAuth checks ----
+
+    private static final BigInteger BN254_ORDER =
+        new BigInteger(1, BN254Params.SCALAR_ORDER);
+    private static final SecureRandom RNG = new SecureRandom();
+
+    /** Reset key installed by setUpResetKey(). */
+    private BigInteger resetSecret;
+    private byte[] resetPubkey;
+
+    private static BigInteger randomScalar() {
+        BigInteger k;
+        do {
+            k = new BigInteger(BN254_ORDER.bitLength(), RNG);
+        } while (k.signum() == 0 || k.compareTo(BN254_ORDER) >= 0);
+        return k;
+    }
+
+    /** Big-endian, left-padded to FR_BYTES. */
+    private static byte[] scalarBytes(BigInteger v) {
+        byte[] raw = v.toByteArray();
+        byte[] out = new byte[FR_BYTES];
+        int n = Math.min(raw.length, FR_BYTES);
+        System.arraycopy(raw, raw.length - n, out, FR_BYTES - n, n);
+        return out;
+    }
+
+    /** G * k on BN254, as an uncompressed G1 point. */
+    private static byte[] bn254Mul(BigInteger k) {
+        ECMath.initCurve(VERSION_BN254);
+        byte[] out = new byte[BN254_G1_BYTES];
+        ECMath.ecPointMul(BN254Params.G1_UNCOMPRESSED, (short) 0,
+                          scalarBytes(k), (short) 0, out, (short) 0);
+        return out;
+    }
+
+    /**
+     * Schnorr signature c || s over ctx, with
+     * c = SHA256(R || ctx || pubkey) mod r and s = k + c * sk mod r.
+     */
+    private static byte[] schnorrSign(BigInteger sk, byte[] pubkey, byte[] ctx) {
+        BigInteger k = randomScalar();
+        byte[] bigR = bn254Mul(k);
+        java.security.MessageDigest sha256;
+        try {
+            sha256 = java.security.MessageDigest.getInstance("SHA-256");
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new AssertionError(e);
+        }
+        sha256.update(bigR);
+        sha256.update(ctx);
+        sha256.update(pubkey);
+        BigInteger c = new BigInteger(1, sha256.digest()).mod(BN254_ORDER);
+        BigInteger sResp = k.add(c.multiply(sk)).mod(BN254_ORDER);
+        byte[] sig = new byte[2 * FR_BYTES];
+        System.arraycopy(scalarBytes(c), 0, sig, 0, FR_BYTES);
+        System.arraycopy(scalarBytes(sResp), 0, sig, FR_BYTES, FR_BYTES);
+        return sig;
+    }
+
+    private static byte[] epochBytes(int epoch) {
+        return new byte[] {
+            (byte) (epoch >>> 24), (byte) (epoch >>> 16),
+            (byte) (epoch >>> 8), (byte) epoch
+        };
+    }
+
+    /** RESET_BLOOM data: 4-byte epoch || Schnorr signature over it. */
+    private static byte[] signedEpoch(BigInteger sk, byte[] pubkey, int epoch) {
+        byte[] e = epochBytes(epoch);
+        byte[] sig = schnorrSign(sk, pubkey, e);
+        byte[] data = new byte[e.length + sig.length];
+        System.arraycopy(e, 0, data, 0, e.length);
+        System.arraycopy(sig, 0, data, e.length, sig.length);
+        return data;
+    }
+
+    private byte[] signedEpoch(int epoch) {
+        return signedEpoch(resetSecret, resetPubkey, epoch);
+    }
+
+    /** Generate the card key and install a fresh reset key. */
+    private void setUpResetKey() {
+        generateKey();
+        resetSecret = randomScalar();
+        resetPubkey = bn254Mul(resetSecret);
+        ResponseAPDU resp = send(INS_SET_RESET_PUBKEY, resetPubkey);
+        assertEquals("SET_RESET_PUBKEY should succeed", SW_OK, resp.getSW());
+    }
+
+    private int statusEpoch() {
+        byte[] data = send(INS_GET_STATUS).getData();
+        return ((data[1] & 0xFF) << 24) | ((data[2] & 0xFF) << 16)
+             | ((data[3] & 0xFF) << 8) | (data[4] & 0xFF);
     }
 
     // ========================================================================
@@ -625,30 +723,30 @@ public class BrioletteAppletTest {
 
     @Test
     public void testResetBloom_success() {
-        byte[] epoch1 = {0x00, 0x00, 0x00, 0x01};
-        ResponseAPDU resp = send(INS_RESET_BLOOM, VERSION_BN254, epoch1);
+        setUpResetKey();
+        ResponseAPDU resp = send(INS_RESET_BLOOM, VERSION_BN254, signedEpoch(1));
         assertEquals(SW_OK, resp.getSW());
     }
 
     @Test
     public void testResetBloom_monotonic() {
-        byte[] epoch2 = {0x00, 0x00, 0x00, 0x02};
-        ResponseAPDU resp1 = send(INS_RESET_BLOOM, VERSION_BN254, epoch2);
+        setUpResetKey();
+        ResponseAPDU resp1 = send(INS_RESET_BLOOM, VERSION_BN254, signedEpoch(2));
         assertEquals(SW_OK, resp1.getSW());
 
-        ResponseAPDU resp2 = send(INS_RESET_BLOOM, VERSION_BN254, epoch2);
+        ResponseAPDU resp2 = send(INS_RESET_BLOOM, VERSION_BN254, signedEpoch(2));
         assertEquals("Same epoch should fail",
                      SW_CONDITIONS_NOT_SATISFIED, resp2.getSW());
 
-        byte[] epoch1 = {0x00, 0x00, 0x00, 0x01};
-        ResponseAPDU resp3 = send(INS_RESET_BLOOM, VERSION_BN254, epoch1);
+        ResponseAPDU resp3 = send(INS_RESET_BLOOM, VERSION_BN254, signedEpoch(1));
         assertEquals("Lower epoch should fail",
                      SW_CONDITIONS_NOT_SATISFIED, resp3.getSW());
     }
 
     @Test
     public void testResetBloom_clearsBloomFilter() {
-        generateKey();
+        // The reset key must be set before signing personalizes the card.
+        setUpResetKey();
 
         byte[] input = new byte[BN254_G1_BYTES * 2];
         System.arraycopy(dummyBN254Point, 0, input, 0, BN254_G1_BYTES);
@@ -660,8 +758,8 @@ public class BrioletteAppletTest {
         ResponseAPDU resp2 = send(INS_SIGN_COMMIT_BSN, input);
         assertEquals(SW_BASENAME_USED, resp2.getSW());
 
-        byte[] epoch1 = {0x00, 0x00, 0x00, 0x01};
-        send(INS_RESET_BLOOM, VERSION_BN254, epoch1);
+        ResponseAPDU reset = send(INS_RESET_BLOOM, VERSION_BN254, signedEpoch(1));
+        assertEquals(SW_OK, reset.getSW());
 
         ResponseAPDU resp3 = send(INS_SIGN_COMMIT_BSN, input);
         assertEquals("Basename should succeed after bloom reset", SW_OK, resp3.getSW());
@@ -669,6 +767,7 @@ public class BrioletteAppletTest {
 
     @Test
     public void testResetBloom_wrongLength() {
+        setUpResetKey();
         byte[] tooShort = {0x01, 0x02};
         ResponseAPDU resp = send(INS_RESET_BLOOM, VERSION_BN254, tooShort);
         assertEquals(SW_WRONG_LENGTH, resp.getSW());
@@ -676,14 +775,10 @@ public class BrioletteAppletTest {
 
     @Test
     public void testResetBloom_updatesEpochInStatus() {
-        byte[] epoch5 = {0x00, 0x00, 0x00, 0x05};
-        send(INS_RESET_BLOOM, VERSION_BN254, epoch5);
-
-        ResponseAPDU status = send(INS_GET_STATUS);
-        byte[] data = status.getData();
-        int epoch = ((data[1] & 0xFF) << 24) | ((data[2] & 0xFF) << 16)
-                  | ((data[3] & 0xFF) << 8) | (data[4] & 0xFF);
-        assertEquals("Epoch should be 5", 5, epoch);
+        setUpResetKey();
+        ResponseAPDU resp = send(INS_RESET_BLOOM, VERSION_BN254, signedEpoch(5));
+        assertEquals(SW_OK, resp.getSW());
+        assertEquals("Epoch should be 5", 5, statusEpoch());
     }
 
     // ========================================================================
@@ -1056,11 +1151,46 @@ public class BrioletteAppletTest {
     // ========================================================================
 
     @Test
-    public void testResetBloom_withoutResetKey_acceptsPlainEpoch() {
-        // Without a reset pubkey, RESET_BLOOM accepts just the 4-byte epoch.
-        byte[] epoch = {0, 0, 0, 1};
-        ResponseAPDU resp = send(INS_RESET_BLOOM, epoch);
-        assertEquals(SW_OK, resp.getSW());
+    public void testResetBloom_withoutResetKey_refused() {
+        // Before any key exists, a bare epoch is refused.
+        ResponseAPDU bare = send(INS_RESET_BLOOM, epochBytes(1));
+        assertEquals(SW_NO_RESET_KEY, bare.getSW());
+
+        // A personalized card with no reset key keeps its bloom filter, even
+        // when offered a well-formed signed epoch.
+        generateKey();
+        byte[] input = new byte[BN254_G1_BYTES * 2];
+        System.arraycopy(dummyBN254Point, 0, input, 0, BN254_G1_BYTES);
+        System.arraycopy(dummyBN254Point, 0, input, BN254_G1_BYTES, BN254_G1_BYTES);
+        assertEquals(SW_OK, send(INS_SIGN_COMMIT_BSN, input).getSW());
+
+        BigInteger attackerSk = randomScalar();
+        byte[] attackerPk = bn254Mul(attackerSk);
+        for (byte[] data : new byte[][] {
+                epochBytes(1), signedEpoch(attackerSk, attackerPk, 1)}) {
+            ResponseAPDU resp = send(INS_RESET_BLOOM, data);
+            assertEquals(SW_NO_RESET_KEY, resp.getSW());
+        }
+        assertEquals("Epoch must not change", 0, statusEpoch());
+        assertEquals("Basename must still be refused",
+                     SW_BASENAME_USED, send(INS_SIGN_COMMIT_BSN, input).getSW());
+    }
+
+    @Test
+    public void testResetBloom_withResetKey_rejectsOtherEpochOrKey() {
+        setUpResetKey();
+
+        // A valid signature for epoch 1 does not authorize epoch 2.
+        byte[] moved = signedEpoch(1);
+        moved[3] = 2;
+        assertEquals(SW_RESET_AUTH_FAILED, send(INS_RESET_BLOOM, moved).getSW());
+
+        // A signature from another key is refused.
+        BigInteger otherSk = randomScalar();
+        byte[] other = signedEpoch(otherSk, bn254Mul(otherSk), 1);
+        assertEquals(SW_RESET_AUTH_FAILED, send(INS_RESET_BLOOM, other).getSW());
+
+        assertEquals("Epoch must not change", 0, statusEpoch());
     }
 
     @Test

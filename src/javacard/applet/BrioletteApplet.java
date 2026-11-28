@@ -55,7 +55,7 @@ import javacard.security.Signature;
  *   INS 0x13: SIGN_COMMIT_BSN_SWAP - Phase 1 signing (swap mode, skip bloom)
  *   INS 0x20: JOIN_COMMIT        - Phase 1 blind join
  *   INS 0x21: JOIN_RESPOND       - Phase 2 blind join
- *   INS 0x30: RESET_BLOOM        - Reset bloom filter for new epoch (auth required if key set)
+ *   INS 0x30: RESET_BLOOM        - Reset bloom filter for new epoch (requires reset key signature)
  *   INS 0x31: SET_SWAP_PUBKEY    - Set swap server public key
  *   INS 0x32: SET_RESET_PUBKEY   - Set epoch reset authorization public key
  *   INS 0x40: GET_STATUS         - Query card status
@@ -586,20 +586,20 @@ public class BrioletteApplet extends Applet {
     // ========================================================================
 
     private void processResetBloom(APDU apdu) {
+        // Clearing the bloom filter lets the card sign a basename again, so
+        // a reset always needs the reset key's signature. Without a reset
+        // key the card never resets (fail closed).
+        if (!resetPubkeySet) {
+            ISOException.throwIt(SW_NO_RESET_KEY);
+        }
+
         byte[] buffer = apdu.getBuffer();
         short dataLen = apdu.setIncomingAndReceive();
 
+        // 4 bytes epoch + 64 bytes Schnorr signature (c || s) over the epoch.
         short epochBytes = 4;
-        if (resetPubkeySet) {
-            // When a reset public key is set, the APDU must include:
-            // 4 bytes epoch + 64 bytes Schnorr signature (c || s)
-            if (dataLen != (short)(epochBytes + SWAP_AUTH_BYTES)) {
-                ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
-            }
-        } else {
-            if (dataLen != epochBytes) {
-                ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
-            }
+        if (dataLen != (short)(epochBytes + SWAP_AUTH_BYTES)) {
+            ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
         }
 
         short off = ISO7816.OFFSET_CDATA;
@@ -608,14 +608,12 @@ public class BrioletteApplet extends Applet {
                      | ((buffer[(short)(off + 2)] & 0xFF) << 8)
                      | (buffer[(short)(off + 3)] & 0xFF);
 
-        if (resetPubkeySet) {
-            // Verify the Schnorr signature over the epoch bytes.
-            short authOff = (short)(off + epochBytes);
-            if (!verifySchnorrAuth(resetPubkey,
-                                    buffer, off, epochBytes,
-                                    buffer, authOff)) {
-                ISOException.throwIt(SW_RESET_AUTH_FAILED);
-            }
+        // Verify the Schnorr signature over the epoch bytes.
+        short authOff = (short)(off + epochBytes);
+        if (!verifySchnorrAuth(resetPubkey,
+                                buffer, off, epochBytes,
+                                buffer, authOff)) {
+            ISOException.throwIt(SW_RESET_AUTH_FAILED);
         }
 
         if (!bloomFilter.resetForEpoch(newEpoch)) {
