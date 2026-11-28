@@ -301,7 +301,7 @@ impl WalletData {
     pub fn store(&self, wallet_file: &Path) -> bool {
         let serialized = serde_json::to_vec(&self);
         if let Ok(data) = serialized {
-            let res = std::fs::write(wallet_file, &data);
+            let res = briolette_proto::write_secret_file(wallet_file, &data);
             if let Err(_err) = res {
                 return false;
             }

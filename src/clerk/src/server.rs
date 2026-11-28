@@ -97,7 +97,7 @@ impl BrioletteClerk {
 
     pub fn write_key(&self, data_file: &Path) -> Result<bool, Box<dyn std::error::Error>> {
         let sk: SecretKey = self.ticket_signing_key.clone().into();
-        std::fs::write(&data_file, sk.to_pkcs8_der().unwrap().as_bytes())?;
+        briolette_proto::write_secret_file(&data_file, sk.to_pkcs8_der().unwrap().as_bytes())?;
         Ok(true)
     }
 
@@ -122,7 +122,7 @@ impl BrioletteClerk {
                 .encode_to_vec(),
             tokenmap_uri: self.tokenmap_uri.to_string(),
         };
-        std::fs::write(&data_file, serde_json::to_vec(&es).unwrap())?;
+        briolette_proto::write_secret_file(&data_file, serde_json::to_vec(&es).unwrap())?;
         Ok(true)
     }
 
