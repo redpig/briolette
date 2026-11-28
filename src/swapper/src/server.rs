@@ -140,7 +140,7 @@ impl BrioletteSwapper {
                     // token allows a sender to be reimbursed multiple times for a
                     // single minted token.
                     let effective = token.effective_amount().unwrap_or_default();
-                    if effective.whole <= 0 || effective.fractional != 0.0 {
+                    if effective.whole <= 0 || effective.fractional != 0 {
                         warn!(
                             "rejecting swap of token with non-positive or fractional effective value: {:?}",
                             effective
