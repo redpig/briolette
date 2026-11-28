@@ -13,20 +13,13 @@
 // limitations under the License.
 
 //! Pure Rust ECDAA (Elliptic Curve Direct Anonymous Attestation) implementation
-//! using the BN254 pairing-friendly curve via substrate-bn.
-//!
-//! This replaces the xaptum/ecdaa C library (built for AMCL's FP256BN curve)
-//! with a native Rust implementation that keeps the same public API and
-//! serialized sizes. The curve is different (alt_bn128, as used by the
-//! Ethereum precompiles), so keys, credentials and signatures from the C
-//! implementation are not compatible.
+//! using the BN254 (alt_bn128) pairing-friendly curve via substrate-bn.
 
 use rand::rngs::OsRng;
 use sha2::{Digest, Sha256};
 use substrate_bn::{pairing, AffineG1, AffineG2, Fq, Fq2, Fr, G1, G2, Group};
 
-// Serialization sizes match the original C library's FP256BN layout:
-// both curves have 32-byte field elements.
+// Serialized sizes, in bytes. Field elements and scalars are 32 bytes.
 pub(crate) mod native {
     pub const MODBYTES_256_56: usize = 32;
     // Credential = 4 EC points in G1, each serialized as (0x04 || x || y) = 65 bytes
@@ -281,7 +274,7 @@ fn schnorr_hash_credential(b_point: &G1, pk_q: &G1, d: &G1) -> Fr {
 }
 
 // ============================================================================
-// Public API - matches the original v0.rs interface exactly
+// Public API
 // ============================================================================
 
 pub fn generate_wallet_keypair(
@@ -309,8 +302,7 @@ pub fn generate_wallet_keypair(
     let u = b * r;
     // 3. c = H(U, B, Q, nonce)
     let c = schnorr_hash_member(&u, &b, &q, nonce);
-    // 4. s = r + c * sk (mod p). xaptum uses r - c*sk; issue_credential
-    //    verifies with the matching convention, U = B^s * Q^(-c).
+    // 4. s = r + c * sk (mod p); issue_credential checks U = B^s * Q^(-c).
     let s = r + c * sk;
     // 5. n = random nonce for replay protection
     let n = random_fr();
@@ -580,7 +572,7 @@ pub fn sign(
     credential: &Vec<u8>,
     secret_key: &Vec<u8>,
     basename: &Option<Vec<u8>>,
-    randomize_cred: bool,
+    randomize_credential: bool,
     signature: &mut Vec<u8>,
 ) -> bool {
     if message.len() == 0 || credential.len() == 0 || secret_key.len() == 0 {
@@ -617,7 +609,7 @@ pub fn sign(
     };
 
     // Randomize credential if requested
-    if randomize_cred {
+    if randomize_credential {
         let l = random_fr();
         a = a * l;
         b = b * l;

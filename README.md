@@ -56,7 +56,6 @@ means of helping make the design more approachable!
 ### System dependencies
 
 Your system will need to have the [Rust](https://www.rust-lang.org/) programming language installed -- version 1.68.0 or newer.
-No C toolchain or CMake is needed for the cryptography.
 
 Diagram generation depends on [PlantUML](https://plantuml.com/).
 
