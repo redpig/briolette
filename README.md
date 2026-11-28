@@ -34,7 +34,8 @@ verifiable chain of history between these random credentials that are not
 directly linked to the participants.  The credentials themselves have
 controlled linkability which provides different privacy properties from
 transactional and global system perspectives.  The current prototype is built
-around ECDAA, using [this](https://github.com/xaptum/ecdaa) implementation. 
+around ECDAA, implemented in Rust (`src/crypto`) on the BN254 (alt_bn128)
+curve, following the [xaptum/ecdaa](https://github.com/xaptum/ecdaa) design.
 Further research on the underlying crypto approach under way to improve on
 ECDAA.
 
@@ -55,10 +56,7 @@ means of helping make the design more approachable!
 ### System dependencies
 
 Your system will need to have the [Rust](https://www.rust-lang.org/) programming language installed -- version 1.68.0 or newer.
-
-Additionally, see
-[xaptum/ecdaa](https://github.com/xaptum/ecdaa/blob/master/doc/BUILDING.md) for
-any system requirements for building AMCL or ECDAA, such as cmake.
+No C toolchain or CMake is needed for the cryptography.
 
 Diagram generation depends on [PlantUML](https://plantuml.com/).
 
