@@ -301,6 +301,14 @@ During transaction (if online):
   → Exchange EpochUpdate if mismatched (sender gets updated too)
 ```
 
+The credstick accepts a GOSSIP update only if it is signed by the clerk's
+epoch key and names a strictly newer epoch, because a new epoch clears its
+bloom filter (see [credstick-to-credstick.md](credstick-to-credstick.md)).
+The PoS relays the clerk's `EpochUpdate` unchanged apart from dropping
+`extended_data` and `signing_key`, so that `data` + `epoch_signature` fit in
+one short APDU. It cannot create or alter an update; a refused update
+returns `69 82`.
+
 ### 2. Token Validation
 
 Before accepting tokens, the PoS can check them:
@@ -359,7 +367,7 @@ between gRPC semantics and NFC APDUs, not inventing a new protocol.
 | Receiver RPC | APDU | INS | Direction | Purpose |
 |--------------|------|-----|-----------|---------|
 | `Initiate` | INITIATE | 0x10 | PoS → credstick | Send ticket + items + epoch; get tx_id |
-| `Gossip` | GOSSIP | 0x12 | bidirectional | Exchange epoch updates if mismatched |
+| `Gossip` | GOSSIP | 0x12 | bidirectional | Exchange clerk-signed epoch updates if mismatched |
 | `Transact` | TRANSACT | 0x20 | credstick → PoS | Propose unsigned tokens for settlement |
 | `Transfer` | TRANSFER | 0x30 | credstick → PoS | Send final signatures to commit |
 

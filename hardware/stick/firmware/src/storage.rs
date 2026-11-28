@@ -7,6 +7,7 @@
 //! - Received tokens (unswept, variable)
 //! - PIN hash (Argon2id output, 32 bytes)
 //! - Epoch data (cached, variable)
+//! - Clerk epoch verifying key (SEC1 P-256 point, provisioned with the ticket)
 //! - Configuration (privacy mode, PIN threshold, etc.)
 //!
 //! Uses the nRF52840's internal flash (1MB). Flash pages are 4KB on nRF52840.
@@ -37,6 +38,7 @@ mod slot {
     pub const PIN_HASH: u8 = 0x03;
     pub const EPOCH_DATA: u8 = 0x04;
     pub const CONFIG: u8 = 0x05;
+    pub const EPOCH_VERIFY_KEY: u8 = 0x06;
     pub const TOKEN_INVENTORY: u8 = 0x10;
     pub const RECEIVED_TOKENS: u8 = 0x20;
 }
@@ -51,8 +53,11 @@ pub struct Storage {
     balance: u32,
     /// SignedTicket (serialized protobuf).
     signed_ticket: Vec<u8, 256>,
-    /// Epoch data (serialized).
+    /// Epoch data: the last verified GOSSIP payload (encoded EpochUpdate).
     epoch_data: Vec<u8, 512>,
+    /// Clerk's epoch verifying key (SEC1-encoded P-256 point), provisioned
+    /// into flash with the ticket. With no key, every epoch update is refused.
+    epoch_verify_key: Option<Vec<u8, 65>>,
     /// Current epoch number.
     epoch_number: u32,
     /// PIN hash (Argon2id output).
@@ -72,6 +77,7 @@ impl Storage {
             balance: 0,
             signed_ticket: Vec::new(),
             epoch_data: Vec::new(),
+            epoch_verify_key: None,
             epoch_number: 0,
             pin_hash: None,
             received_tokens: Vec::new(),
@@ -100,6 +106,10 @@ impl Storage {
 
     pub fn epoch_number(&self) -> u32 {
         self.epoch_number
+    }
+
+    pub fn epoch_verify_key(&self) -> Option<&[u8]> {
+        self.epoch_verify_key.as_deref()
     }
 
     pub fn has_pin(&self) -> bool {
@@ -186,13 +196,12 @@ impl Storage {
         tokens
     }
 
-    /// Update epoch data from a GOSSIP exchange.
-    pub fn update_epoch(&mut self, data: &[u8]) {
+    /// Store a GOSSIP payload whose signature and epoch have been verified
+    /// (see `briolette_stick_epoch::verify_epoch_update`).
+    pub fn update_epoch(&mut self, data: &[u8], epoch: u32) {
         self.epoch_data.clear();
         let _ = self.epoch_data.extend_from_slice(data);
-        if data.len() >= 4 {
-            self.epoch_number = u32::from_be_bytes([data[0], data[1], data[2], data[3]]);
-        }
+        self.epoch_number = epoch;
         self.save_to_flash();
     }
 

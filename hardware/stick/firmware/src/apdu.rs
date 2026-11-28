@@ -12,6 +12,7 @@
 //! - GET_BALANCE (0x51): Return current balance
 //! - SWEEP (0x50): Return accumulated tokens to merchant
 
+use briolette_stick_epoch::{verify_epoch_update, EpochError};
 use heapless::Vec;
 
 use crate::bloom::BloomFilter;
@@ -46,6 +47,7 @@ mod sw {
     pub const COMMAND_TIMEOUT: [u8; 2] = [0x64, 0x01];
     pub const PIN_REQUIRED: [u8; 2] = [0x63, 0xC0]; // 0x63CX = X retries remaining
     pub const LOCKED: [u8; 2] = [0x69, 0x83];
+    pub const SECURITY_STATUS_NOT_SATISFIED: [u8; 2] = [0x69, 0x82];
 }
 
 /// Transaction protocol phase — tracks state across NFC sessions.
@@ -310,23 +312,29 @@ impl TransactionState {
     }
 
     /// GOSSIP (0x12): Exchange epoch updates.
+    ///
+    /// Data in: encoded EpochUpdate (data + epoch_signature, signed by the
+    /// clerk's epoch key). Data out: our stored EpochUpdate.
+    ///
+    /// A new epoch resets the bloom filter, so it is only accepted with a
+    /// valid clerk signature on a strictly newer epoch.
     fn handle_gossip(&mut self, data: &[u8], response: &mut Vec<u8, 2048>) {
-        // Parse incoming EpochUpdate.
-        // If their epoch is newer, update ours.
-        // Return our EpochUpdate if ours is newer.
-        if data.len() < 4 {
-            response.extend_from_slice(&sw::WRONG_DATA).ok();
-            return;
-        }
-        let their_epoch = u32::from_be_bytes([data[0], data[1], data[2], data[3]]);
         let our_epoch = self.storage.epoch_number();
-
-        if their_epoch > our_epoch {
-            // Accept their epoch data.
-            self.storage.update_epoch(data);
-            // Reset bloom filter for new epoch.
-            self.bloom.reset_for_epoch(their_epoch);
-            defmt::info!("GOSSIP: updated epoch {} -> {}", our_epoch, their_epoch);
+        match verify_epoch_update(data, self.storage.epoch_verify_key(), our_epoch) {
+            Ok(their_epoch) => {
+                self.storage.update_epoch(data, their_epoch);
+                self.bloom.reset_for_epoch(their_epoch);
+                defmt::info!("GOSSIP: updated epoch {} -> {}", our_epoch, their_epoch);
+            }
+            // Validly signed but not newer: just return ours.
+            Err(EpochError::Stale) => {}
+            Err(err) => {
+                defmt::warn!("GOSSIP: refused epoch update: {}", defmt::Debug2Format(&err));
+                response
+                    .extend_from_slice(&sw::SECURITY_STATUS_NOT_SATISFIED)
+                    .ok();
+                return;
+            }
         }
 
         // Return our epoch data.
