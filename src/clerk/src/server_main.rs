@@ -121,7 +121,7 @@ fn read_or_generate_key(
         sk.append(&mut nsk.clone().as_bytes().to_vec());
         // Attempt to update the supplied path with the new keys.
         if !secret_key_file.as_os_str().is_empty() {
-            std::fs::write(secret_key_file, nsk.as_bytes()).unwrap();
+            briolette_proto::write_secret_file(secret_key_file, nsk.as_bytes()).unwrap();
         }
         if !public_key_file.as_os_str().is_empty() {
             std::fs::write(public_key_file, pk.clone()).unwrap();

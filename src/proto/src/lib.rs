@@ -24,6 +24,32 @@ use tonic::transport::{Endpoint, Uri};
 use tower::service_fn;
 
 // Helpers
+/// Writes `data` to `path` so that only the owner can read or write it on Unix.
+///
+/// Use this for secret keys and for state that contains them. A new file is
+/// created with mode 0600, and an existing file is set to 0600 before the new
+/// contents are written.
+pub fn write_secret_file<P: AsRef<std::path::Path>, D: AsRef<[u8]>>(
+    path: P,
+    data: D,
+) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    }
+    file.write_all(data.as_ref())
+}
+
 pub mod vec_utils {
     pub fn vec_equal(l: &Vec<u8>, r: &Vec<u8>) -> bool {
         l.len() == r.len() && l.iter().zip(r).all(|(a, b)| *a == *b)
@@ -57,5 +83,38 @@ pub trait BrioletteClientHelper: Sized {
         } else {
             Err(channel.err().unwrap())
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::write_secret_file;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn temp_path(name: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("briolette-{}-{}", name, std::process::id()))
+    }
+
+    #[test]
+    fn write_secret_file_creates_owner_only() {
+        let path = temp_path("secret-new");
+        let _ = std::fs::remove_file(&path);
+        write_secret_file(&path, b"secret").unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        assert_eq!(std::fs::read(&path).unwrap(), b"secret");
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn write_secret_file_tightens_existing_file() {
+        let path = temp_path("secret-existing");
+        std::fs::write(&path, b"old contents that are longer").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        write_secret_file(&path, b"new").unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
+        std::fs::remove_file(&path).unwrap();
     }
 }

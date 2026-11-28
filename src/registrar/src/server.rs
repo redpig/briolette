@@ -71,7 +71,7 @@ impl BrioletteRegistrar {
                 }
                 // Attempt to update the supplied path with the new keys.
                 if !secret_key_file.as_os_str().is_empty() {
-                    std::fs::write(secret_key_file, sk).unwrap_or_else(|_| {
+                    briolette_proto::write_secret_file(secret_key_file, sk).unwrap_or_else(|_| {
                         panic!(
                             "could not write secret key to: {:?}/{:?}",
                             std::env::current_dir().unwrap(),

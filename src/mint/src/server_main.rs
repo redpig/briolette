@@ -108,7 +108,7 @@ fn read_or_generate_key(
             .into_vec();
         // Attempt to update the supplied path with the new keys.
         if !secret_key_file.as_os_str().is_empty() {
-            std::fs::write(secret_key_file, secret_key_out).unwrap();
+            briolette_proto::write_secret_file(secret_key_file, secret_key_out).unwrap();
         }
         if !public_key_file.as_os_str().is_empty() {
             std::fs::write(public_key_file, pk.clone()).unwrap();
