@@ -18,6 +18,7 @@ Or use the VS Code TLA+ extension for an integrated experience.
 | Fork Detection | `ForkDetection.tla` | `src/tokenmap/src/server.rs`, `Token::effective_amount_at` in `src/proto/src/briolette/token.rs` | Exhaustive classification, split bounds on stored views, split conservation at the fork point, at most two branches per fork, double-spend detection, no false revocation |
 | Token Lifecycle | `TokenLifecycle.tla` | `src/mint/src/server.rs`, `src/wallet/src/lib.rs` | Value conservation, split correctness, unique ownership, history bounds |
 | Gossip Convergence | `GossipConvergence.tla` | `src/simulation/briolettesim/src/main.rs`, `src/receiver/src/server.rs` | Epoch monotonicity, bounded convergence (diameter), eventual convergence |
+| P2P Transaction | `P2PTransaction.tla` | `src/receiver/src/server.rs` | Valid state transitions, amount matching, peer binding, at-most-once completion, every transaction completes or times out |
 
 ## Running TLC
 
@@ -34,6 +35,9 @@ java -jar tla2tools.jar -config TokenLifecycle.cfg TokenLifecycle.tla
 
 # Check gossip convergence (line topology)
 java -jar tla2tools.jar -config GossipConvergence.cfg GossipConvergence.tla
+
+# Check the P2P transaction state machine
+java -jar tla2tools.jar -config P2PTransaction.cfg P2PTransaction.tla
 ```
 
 For faster checking with multiple cores:
