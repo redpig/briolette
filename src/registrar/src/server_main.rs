@@ -13,6 +13,8 @@
 // limitations under the License.
 
 use briolette_proto::briolette::registrar::registrar_server::RegistrarServer;
+use briolette_proto::briolette::registrar::SecurityLevel;
+use briolette_registrar::attestation::{AndroidApp, AttestationPolicy};
 use briolette_registrar::server::BrioletteRegistrar;
 
 use clap::Parser as ClapParser;
@@ -98,6 +100,95 @@ struct Args {
         default_value = "data/registrar/ttc_issuer.sk"
     )]
     token_transfer_credential_issuer_secret_key: PathBuf,
+
+    // NAC issuer keypairs per security level. Wallets are issued into the
+    // group for their attested level; levels without one use the default
+    // NAC issuer. All wallets share the TTC group.
+    #[arg(long, value_name = "FILE")]
+    nac_low_issuer_gpk: Option<PathBuf>,
+    #[arg(long, value_name = "FILE")]
+    nac_low_issuer_secret: Option<PathBuf>,
+    #[arg(long, value_name = "FILE")]
+    nac_medium_issuer_gpk: Option<PathBuf>,
+    #[arg(long, value_name = "FILE")]
+    nac_medium_issuer_secret: Option<PathBuf>,
+    #[arg(long, value_name = "FILE")]
+    nac_high_issuer_gpk: Option<PathBuf>,
+    #[arg(long, value_name = "FILE")]
+    nac_high_issuer_secret: Option<PathBuf>,
+
+    /// Refuse registrations without hardware attestation.
+    #[arg(long, action)]
+    require_attestation: bool,
+    /// A trusted Android Key Attestation root certificate, DER. Repeat for
+    /// several. With none, Android attestations are refused.
+    #[arg(long, value_name = "FILE")]
+    android_root: Vec<PathBuf>,
+    /// A trusted Android app, as PACKAGE=SIGNER_SHA256_HEX (the SHA-256 of
+    /// its signing certificate). Repeat for several.
+    #[arg(long, value_name = "PACKAGE=HEX")]
+    android_app: Vec<String>,
+    /// Accept Android devices whose bootloader is unlocked or boot unverified.
+    #[arg(long, action)]
+    allow_unlocked: bool,
+    /// A trusted Apple App Attest root certificate, DER. Repeat for several.
+    /// With none, iOS attestations are refused.
+    #[arg(long, value_name = "FILE")]
+    ios_root: Vec<PathBuf>,
+    /// A trusted iOS app id, as TEAMID.bundle.id. Repeat for several.
+    #[arg(long, value_name = "ID")]
+    ios_app_id: Vec<String>,
+    /// Accept App Attest's development environment.
+    #[arg(long, action)]
+    allow_ios_development: bool,
+    /// A trusted card manufacturer CA public key, SEC1 P-256. Repeat for
+    /// several. With none, card attestations are refused.
+    #[arg(long, value_name = "FILE")]
+    card_ca: Vec<PathBuf>,
+}
+
+/// What the registrar trusts for hardware attestation, from its arguments.
+fn attestation_policy(args: &Args) -> Result<AttestationPolicy, Box<dyn std::error::Error>> {
+    let read = |p: &PathBuf| std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()));
+    let mut android_apps = vec![];
+    for a in &args.android_app {
+        let (package, hex) = a
+            .split_once('=')
+            .ok_or_else(|| format!("--android-app {a}: expected PACKAGE=SIGNER_SHA256_HEX"))?;
+        let signer_sha256 = (0..hex.len())
+            .step_by(2)
+            .map(|i| {
+                hex.get(i..i + 2)
+                    .and_then(|b| u8::from_str_radix(b, 16).ok())
+            })
+            .collect::<Option<Vec<u8>>>()
+            .filter(|d| d.len() == 32)
+            .ok_or_else(|| format!("--android-app {a}: the signer digest must be 64 hex digits"))?;
+        android_apps.push(AndroidApp {
+            package: package.into(),
+            signer_sha256,
+        });
+    }
+    let mut card_ca_keys = vec![];
+    for p in &args.card_ca {
+        card_ca_keys.push(
+            p256::ecdsa::VerifyingKey::from_sec1_bytes(&read(p)?)
+                .map_err(|e| format!("{}: {e}", p.display()))?,
+        );
+    }
+    Ok(AttestationPolicy {
+        android_roots: args
+            .android_root
+            .iter()
+            .map(read)
+            .collect::<Result<_, _>>()?,
+        android_apps,
+        allow_unlocked: args.allow_unlocked,
+        ios_roots: args.ios_root.iter().map(read).collect::<Result<_, _>>()?,
+        ios_app_ids: args.ios_app_id.clone(),
+        allow_ios_development: args.allow_ios_development,
+        card_ca_keys,
+    })
 }
 
 #[tokio::main]
@@ -110,13 +201,45 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .init()
         .unwrap();
 
-    let registrar = BrioletteRegistrar::new(
+    let mut level_keys = vec![];
+    for (level, sk, gpk) in [
+        (
+            SecurityLevel::Low,
+            &args.nac_low_issuer_secret,
+            &args.nac_low_issuer_gpk,
+        ),
+        (
+            SecurityLevel::Medium,
+            &args.nac_medium_issuer_secret,
+            &args.nac_medium_issuer_gpk,
+        ),
+        (
+            SecurityLevel::High,
+            &args.nac_high_issuer_secret,
+            &args.nac_high_issuer_gpk,
+        ),
+    ] {
+        match (sk, gpk) {
+            (Some(sk), Some(gpk)) => level_keys.push((level, sk.as_path(), gpk.as_path())),
+            (None, None) => {}
+            _ => {
+                return Err(format!(
+                    "{level:?} NAC issuer needs both a secret key and a group public key"
+                )
+                .into())
+            }
+        }
+    }
+    let mut registrar = BrioletteRegistrar::new_tiered(
         args.generate,
         &args.network_access_credential_issuer_secret_key,
         &args.network_access_credential_issuer_group_public_key,
         &args.token_transfer_credential_issuer_secret_key,
         &args.token_transfer_credential_issuer_group_public_key,
+        &level_keys,
     );
+    registrar.require_attestation = args.require_attestation;
+    registrar.attestation = attestation_policy(&args)?;
     tonic::transport::Server::builder()
         .add_service(RegistrarServer::new(registrar))
         .serve(args.listen_address.parse().unwrap())
