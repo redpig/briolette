@@ -79,6 +79,19 @@ message ExtendedEpochData {
   // TODO: Add epoch key distribution to the registrar.
   // Add service URIs for failover, recovery registration, etc.
   briolette.ServiceMap service_map = 6;
+  // The NAC groups whose members may request tickets, each with the lifetime
+  // of the tickets it gets. A ticket request signed by a NAC group that isn't
+  // listed is refused.
+  repeated GroupPolicy group_policies = 7;
+}
+
+// Ticket policy for one NAC issuer group. The registrar decides which NAC
+// group a wallet joins (by attestation strength); only the resulting policy
+// appears here.
+message GroupPolicy {
+  bytes nac_group_public_key = 1;
+  // Ticket lifetime, in epochs.
+  uint32 ticket_lifetime = 2;
 }
 
 // TODO: figure out delta updates, if needed.
