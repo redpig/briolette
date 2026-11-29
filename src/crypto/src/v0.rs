@@ -1933,4 +1933,33 @@ mod tests {
             native::SIGNATURE_LENGTH + 65
         );
     }
+
+    #[test]
+    fn verify_rejects_identity_credential_points() {
+        let ctx = setup();
+        let message = b"msg".to_vec();
+        // A forgery with no credential: R, S, T and W are the identity, so
+        // U = S^s - W^c is the identity for any s, both pairing equations
+        // hold trivially, and c can be computed honestly over them.
+        let identity = serialize_g1(&G1::zero());
+        let (s, n) = (random_fr(), random_fr());
+        let mut hash_data = vec![];
+        hash_data.extend_from_slice(&identity); // U
+        hash_data.extend_from_slice(&identity); // S
+        hash_data.extend_from_slice(&identity); // W
+        hash_data.extend_from_slice(&message);
+        let c2 = hash_to_fr(&hash_data);
+        let c = hash_to_fr(&[serialize_fr(&n), serialize_fr(&c2)].concat());
+        let mut forged = vec![];
+        forged.extend_from_slice(&serialize_fr(&c));
+        forged.extend_from_slice(&serialize_fr(&s));
+        for _ in 0..4 {
+            forged.extend_from_slice(&identity);
+        }
+        forged.extend_from_slice(&serialize_fr(&n));
+        assert_eq!(forged.len(), native::SIGNATURE_LENGTH);
+        assert!(!verify(&ctx.group_pk, &None, &None, &forged, &message));
+        let identity_cred = identity.repeat(4);
+        assert!(!credential_in_group(&identity_cred, &ctx.group_pk));
+    }
 }
