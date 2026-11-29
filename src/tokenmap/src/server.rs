@@ -195,8 +195,11 @@ impl BrioletteTokenMap {
             prev_history = &entry.tokens[token_index].history[history_index - 1];
         }
 
-        // Pull the signed ticket from the database to get the NAC signature and basename
-        let signed_ticket = ds_history
+        // History entry i is signed by the holder named as the recipient of the
+        // entry before it (or of the base), so that holder's ticket identifies
+        // the double spender. Its stored NAC signature links back to the
+        // ticket request.
+        let signed_ticket = prev_history
             .transfer
             .as_ref()
             .unwrap()
@@ -683,7 +686,8 @@ fn token_is_second_split(candidate: &Token, tokens: &Vec<Token>) -> bool {
 mod tests {
     use super::*;
     use briolette_proto::briolette::token::{
-        tag, Amount, AmountType, Descriptor, History, Tag, Transfer,
+        tag, Amount, AmountType, Descriptor, History, SignedTicket, Tag, Ticket, TicketData,
+        Transfer,
     };
 
     fn make_token(whole: i32, steps: Vec<(&[u8], Option<Amount>)>) -> Token {
@@ -828,6 +832,179 @@ mod tests {
         );
     }
 
+    fn signed_ticket(credential: &[u8], group_number: u32) -> SignedTicket {
+        SignedTicket {
+            ticket: Some(Ticket {
+                credential: credential.to_vec(),
+                tags: Some(TicketData {
+                    group_number,
+                    lifetime: 1,
+                    created_on: 1_000,
+                }),
+            }),
+            signature: vec![],
+        }
+    }
+
+    fn transfer_to(signature: &[u8], recipient: &SignedTicket, tags: Vec<Tag>) -> History {
+        History {
+            transfer: Some(Transfer {
+                recipient: Some(recipient.clone()),
+                tags,
+                previous_signature: vec![],
+            }),
+            signature: signature.to_vec(),
+        }
+    }
+
+    #[tokio::test]
+    async fn double_spend_revokes_the_double_spender() {
+        let tokenmap = BrioletteTokenMap::new(&":memory:".to_string())
+            .await
+            .expect("in-memory tokenmap");
+        let spender = signed_ticket(b"cred-spender", 7);
+        let payee_a = signed_ticket(b"cred-payee-a", 11);
+        let payee_b = signed_ticket(b"cred-payee-b", 13);
+        // Each holder requested its ticket with a different NAC signature.
+        for (ticket, nac) in [
+            (&spender, b"nac-spender".to_vec()),
+            (&payee_a, b"nac-payee-a".to_vec()),
+            (&payee_b, b"nac-payee-b".to_vec()),
+        ] {
+            tokenmap
+                .store_tickets_impl(&StoreTicketsRequest {
+                    tickets: vec![ticket.clone()],
+                    nac: Some(tokenmap::LinkableSignature {
+                        signature: nac,
+                        basename: vec![],
+                        group_public_key: vec![],
+                    }),
+                })
+                .await
+                .expect("store tickets");
+        }
+
+        // The mint issues the token to the spender, who then pays both A and B with it.
+        let base = transfer_to(
+            b"sig-base",
+            &spender,
+            vec![Tag {
+                value: Some(tag::Value::ValidUntil(9_999_999_999)),
+            }],
+        );
+        let paid_to = |signature: &[u8], payee: &SignedTicket| Token {
+            descriptor: Some(Descriptor {
+                version: 0,
+                value: Some(amt(1, 0)),
+            }),
+            base: Some(base.clone()),
+            history: vec![transfer_to(signature, payee, vec![])],
+        };
+        let id = b"sig-base".to_vec();
+        let first = tokenmap
+            .update_impl(&UpdateRequest {
+                id: id.clone(),
+                token: Some(paid_to(b"sig-spender-to-a", &payee_a)),
+            })
+            .await
+            .expect("first spend");
+        assert!(first.created);
+        let second = tokenmap
+            .update_impl(&UpdateRequest {
+                id: id.clone(),
+                token: Some(paid_to(b"sig-spender-to-b", &payee_b)),
+            })
+            .await
+            .expect("second spend");
+        assert!(second.abuse_detected);
+
+        let reply = tokenmap
+            .revocation_data_impl(&RevocationDataRequest {
+                select: Some(tokenmap::revocation_data_request::Select::Id(id.clone())),
+            })
+            .await
+            .expect("revocation data");
+        assert_eq!(reply.entries.len(), 1);
+        let data = reply.entries[0].data.clone().expect("revocation data");
+        // The revocation must name the spender, not either payee.
+        assert_eq!(data.nac.expect("nac").signature, b"nac-spender".to_vec());
+        assert_eq!(data.groups.len(), 1);
+        assert_eq!(data.groups[0].number, 7);
+        assert_eq!(data.groups[0].expiration, spender.expires_on());
+        let ttc = data.ttc.expect("ttc");
+        assert_eq!(ttc.basename, b"sig-base".to_vec());
+        assert_eq!(ttc.signature, b"sig-spender-to-a".to_vec());
+    }
+
+    #[tokio::test]
+    async fn double_spend_later_in_history_revokes_the_double_spender() {
+        let tokenmap = BrioletteTokenMap::new(&":memory:".to_string())
+            .await
+            .expect("in-memory tokenmap");
+        let holder = signed_ticket(b"cred-holder", 3);
+        let spender = signed_ticket(b"cred-spender", 7);
+        let payee_a = signed_ticket(b"cred-payee-a", 11);
+        let payee_b = signed_ticket(b"cred-payee-b", 13);
+        for (ticket, nac) in [
+            (&holder, b"nac-holder".to_vec()),
+            (&spender, b"nac-spender".to_vec()),
+            (&payee_a, b"nac-payee-a".to_vec()),
+            (&payee_b, b"nac-payee-b".to_vec()),
+        ] {
+            tokenmap
+                .store_tickets_impl(&StoreTicketsRequest {
+                    tickets: vec![ticket.clone()],
+                    nac: Some(tokenmap::LinkableSignature {
+                        signature: nac,
+                        basename: vec![],
+                        group_public_key: vec![],
+                    }),
+                })
+                .await
+                .expect("store tickets");
+        }
+
+        // The holder pays the spender, who then pays both A and B.
+        let base = transfer_to(
+            b"sig-base",
+            &holder,
+            vec![Tag {
+                value: Some(tag::Value::ValidUntil(9_999_999_999)),
+            }],
+        );
+        let to_spender = transfer_to(b"sig-holder-to-spender", &spender, vec![]);
+        let paid_to = |signature: &[u8], payee: &SignedTicket| Token {
+            descriptor: Some(Descriptor {
+                version: 0,
+                value: Some(amt(1, 0)),
+            }),
+            base: Some(base.clone()),
+            history: vec![to_spender.clone(), transfer_to(signature, payee, vec![])],
+        };
+        let id = b"sig-base".to_vec();
+        for (signature, payee) in [(b"sig-spender-to-a", &payee_a), (b"sig-spender-to-b", &payee_b)] {
+            tokenmap
+                .update_impl(&UpdateRequest {
+                    id: id.clone(),
+                    token: Some(paid_to(signature, payee)),
+                })
+                .await
+                .expect("update");
+        }
+
+        let reply = tokenmap
+            .revocation_data_impl(&RevocationDataRequest {
+                select: Some(tokenmap::revocation_data_request::Select::Id(id.clone())),
+            })
+            .await
+            .expect("revocation data");
+        assert_eq!(reply.entries.len(), 1);
+        let data = reply.entries[0].data.clone().expect("revocation data");
+        assert_eq!(data.nac.expect("nac").signature, b"nac-spender".to_vec());
+        assert_eq!(data.groups[0].number, 7);
+        assert_eq!(data.ttc.expect("ttc").basename, b"sig-holder-to-spender".to_vec());
+    }
+
     #[tokio::test]
     async fn update_with_invalid_split_extension_returns_error() {
         let tokenmap = BrioletteTokenMap::new(&":memory:".to_string())
@@ -847,7 +1024,7 @@ mod tests {
 
         // Extends the known history, but splits off more than the token is worth.
         let over_split_extension =
-            make_token(1, vec![(b"sig-1", None), (b"sig-2", Some(amt(2, 0.0)))]);
+            make_token(1, vec![(b"sig-1", None), (b"sig-2", Some(amt(2, 0)))]);
         let result = tokenmap
             .update_impl(&UpdateRequest {
                 id: id.clone(),
