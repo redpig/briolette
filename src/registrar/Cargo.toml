@@ -28,8 +28,10 @@ stderrlog = "0.5.4"
 sha2 = "0.10"
 x509-cert = "0.2"
 der = "0.7"
-p256 = { version = "0.12.0", features = ["ecdsa"] }
-ecdsa = { version = "0.15.1", features = ["signing", "verifying", "der"] }
+p256 = { version = "0.13", features = ["ecdsa"] }
+p384 = { version = "0.13", features = ["ecdsa"] }
+rsa = { version = "0.9", features = ["sha2"] }
+ecdsa = { version = "0.16", features = ["signing", "verifying", "der"] }
 thiserror = "1.0"
 ciborium = "0.2"
 

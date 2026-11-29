@@ -44,16 +44,12 @@ pub struct BrioletteRegistrar {
     // Single TTC issuer keypair — shared by all wallets.
     transfer_secret_key: Vec<u8>,
     transfer_group_public_key: Vec<u8>,
-    /// DER-encoded trusted root certificates for Android Key Attestation.
-    pub android_trusted_roots: Vec<Vec<u8>>,
-    /// DER-encoded trusted root certificates for Apple App Attest.
-    pub ios_trusted_roots: Vec<Vec<u8>>,
-    /// Expected iOS app identifier (team_id.bundle_id) for App Attest.
-    pub ios_app_id: String,
+    /// What the registrar trusts for hardware attestation: roots, apps and
+    /// card manufacturer CAs. With nothing configured for a platform, its
+    /// attestations are refused.
+    pub attestation: attestation::AttestationPolicy,
     /// Whether to require hardware attestation (reject Algorithm::NONE).
     pub require_attestation: bool,
-    /// Trusted manufacturer CA P-256 verifying keys for card attestation.
-    pub card_trusted_ca_keys: Vec<p256::ecdsa::VerifyingKey>,
 }
 
 impl BrioletteRegistrar {
@@ -270,8 +266,9 @@ impl BrioletteRegistrar {
                 match attestation::verify_android_attestation(
                     hwid,
                     sig,
-                    &self.android_trusted_roots,
+                    &self.attestation,
                     credential_public_keys,
+                    now_seconds(),
                 ) {
                     Ok(result) => {
                         info!(
@@ -293,9 +290,9 @@ impl BrioletteRegistrar {
                 match attestation::verify_ios_attestation(
                     hwid,
                     sig,
-                    &self.ios_app_id,
-                    &self.ios_trusted_roots,
+                    &self.attestation,
                     credential_public_keys,
+                    now_seconds(),
                 ) {
                     Ok(result) => {
                         info!(
@@ -317,7 +314,7 @@ impl BrioletteRegistrar {
                 match attestation::verify_card_p256_attestation(
                     hwid,
                     sig,
-                    &self.card_trusted_ca_keys,
+                    &self.attestation.card_ca_keys,
                     credential_public_keys,
                 ) {
                     Ok(result) => {
@@ -403,7 +400,7 @@ impl BrioletteRegistrar {
                         match attestation::verify_card_p256_attestation(
                             &hwid,
                             card_attest,
-                            &self.card_trusted_ca_keys,
+                            &self.attestation.card_ca_keys,
                             &credential_pks,
                         ) {
                             Ok(_) => {
@@ -654,4 +651,9 @@ mod tests {
         }
         7 // default
     }
+}
+
+/// Seconds since 1970, for certificate validity.
+fn now_seconds() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }

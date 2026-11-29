@@ -123,6 +123,33 @@ struct Args {
     #[arg(long, action)]
     require_attestation: bool,
 
+    /// A trusted Android Key Attestation root certificate, DER. Repeat for
+    /// several. With none, Android attestations are refused.
+    #[arg(long, value_name = "FILE")]
+    android_root: Vec<PathBuf>,
+    /// A trusted Android app, as PACKAGE=SIGNER_SHA256_HEX (the SHA-256 of
+    /// its signing certificate). Repeat for several.
+    #[arg(long, value_name = "PACKAGE=HEX")]
+    android_app: Vec<String>,
+    /// Accept Android devices whose bootloader is unlocked or boot unverified.
+    #[arg(long, action)]
+    allow_unlocked: bool,
+    /// A trusted Apple App Attest root certificate, DER. Repeat for several.
+    /// With none, iOS attestations are refused.
+    #[arg(long, value_name = "FILE")]
+    ios_root: Vec<PathBuf>,
+    /// A trusted iOS app id, as TEAMID.bundle.id. Repeat for several.
+    #[arg(long, value_name = "ID")]
+    ios_app_id: Vec<String>,
+    /// Accept App Attest's development environment.
+    #[arg(long, action)]
+    allow_ios_development: bool,
+    /// A trusted card manufacturer CA public key, SEC1 (uncompressed or
+    /// compressed P-256). Repeat for several. With none, card attestations
+    /// are refused.
+    #[arg(long, value_name = "FILE")]
+    card_ca: Vec<PathBuf>,
+
     /// TLS certificate PEM file. When provided with --tls-key, enables TLS.
     #[arg(long, value_name = "FILE")]
     tls_cert: Option<PathBuf>,
@@ -177,6 +204,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
     };
     registrar.require_attestation = args.require_attestation;
+    registrar.attestation = attestation_policy(&args)?;
     let addr = args.listen_address.parse().unwrap();
     let mut server = tonic::transport::Server::builder();
     if let (Some(cert), Some(key)) = (&args.tls_cert, &args.tls_key) {
@@ -193,4 +221,34 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .await?;
     }
     Ok(())
+}
+
+/// What the registrar trusts for hardware attestation, from its arguments.
+fn attestation_policy(args: &Args) -> Result<briolette_registrar::attestation::AttestationPolicy, Box<dyn std::error::Error>> {
+    use briolette_registrar::attestation::{AndroidApp, AttestationPolicy};
+    let read = |p: &PathBuf| std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()));
+    let mut android_apps = vec![];
+    for a in &args.android_app {
+        let (package, hex) = a.split_once('=').ok_or_else(|| format!("--android-app {a}: expected PACKAGE=SIGNER_SHA256_HEX"))?;
+        let signer_sha256 = (0..hex.len())
+            .step_by(2)
+            .map(|i| hex.get(i..i + 2).and_then(|b| u8::from_str_radix(b, 16).ok()))
+            .collect::<Option<Vec<u8>>>()
+            .filter(|d| d.len() == 32)
+            .ok_or_else(|| format!("--android-app {a}: the signer digest must be 64 hex digits"))?;
+        android_apps.push(AndroidApp { package: package.into(), signer_sha256 });
+    }
+    let mut card_ca_keys = vec![];
+    for p in &args.card_ca {
+        card_ca_keys.push(p256::ecdsa::VerifyingKey::from_sec1_bytes(&read(p)?).map_err(|e| format!("{}: {e}", p.display()))?);
+    }
+    Ok(AttestationPolicy {
+        android_roots: args.android_root.iter().map(read).collect::<Result<_, _>>()?,
+        android_apps,
+        allow_unlocked: args.allow_unlocked,
+        ios_roots: args.ios_root.iter().map(read).collect::<Result<_, _>>()?,
+        ios_app_ids: args.ios_app_id.clone(),
+        allow_ios_development: args.allow_ios_development,
+        card_ca_keys,
+    })
 }

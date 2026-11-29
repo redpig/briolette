@@ -12,36 +12,49 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Hardware attestation verification for Android Key Attestation and
-//! Apple App Attest.
+//! Hardware attestation verification for Android Key Attestation, Apple
+//! App Attest and card manufacturer attestation.
+//!
+//! What a registrar trusts is an [`AttestationPolicy`]: the roots for each
+//! platform, the Android apps and iOS app ids it accepts, and the card
+//! manufacturer CA keys. With nothing configured for a platform, its
+//! attestations are refused.
+//!
+//! # Certificate chains (Android and iOS)
+//!
+//! Every signature in a chain is verified (ECDSA on P-256 or P-384, RSA
+//! PKCS#1 v1.5 with SHA-256); any other algorithm is refused. Every
+//! certificate must be within its validity period, every issuer must be a
+//! CA (basic constraints), and the chain must end at, or be issued by, a
+//! trusted root.
 //!
 //! # Android Key Attestation
 //!
-//! Android devices with a Trusted Execution Environment (TEE) or StrongBox
-//! can produce key attestation certificate chains. The leaf certificate
-//! contains an ASN.1 extension (OID 1.3.6.1.4.1.11129.2.1.17) describing
-//! the key's security properties. The registrar verifies:
+//! The leaf's KeyDescription extension (OID 1.3.6.1.4.1.11129.2.1.17) must:
 //!
-//! 1. The certificate chain is valid and roots to a trusted Google CA.
-//! 2. The attestation challenge equals SHA-256(hw_id).
-//! 3. The key was generated in hardware (TEE or StrongBox).
-//! 4. The key purpose includes SIGN (for ECDAA split-key participation).
+//! 1. carry the challenge SHA-256(hw_id || nac_pk || ttc_pk);
+//! 2. put the key in the TEE or StrongBox;
+//! 3. show a verified boot with the bootloader locked (its hardware-enforced
+//!    root of trust), unless the policy allows unlocked devices;
+//! 4. name an app the policy trusts: package name and the SHA-256 of its
+//!    signing certificate (attestationApplicationId).
 //!
 //! # Apple App Attest
 //!
-//! iOS 14+ devices can use DCAppAttestService to generate hardware-bound
-//! keys attested by Apple. The attestation object is CBOR-encoded and
-//! contains an X.509 certificate chain rooting to Apple's App Attest CA.
-//! The registrar verifies:
+//! The attestation object's chain must reach a trusted App Attest root, and:
 //!
-//! 1. The attestation certificate chain is valid.
-//! 2. The nonce (SHA-256(hw_id || public_key)) matches the expected value.
-//! 3. The RP ID hash matches the expected app identifier.
-//! 4. The counter starts at 0 (fresh key).
+//! 1. the leaf's nonce extension must be SHA-256(authData || clientDataHash),
+//!    with clientDataHash = SHA-256(hw_id || key_id || nac_pk || ttc_pk);
+//! 2. the key id must be the SHA-256 of the attested key, and the auth
+//!    data's credential id the key id;
+//! 3. the RP ID hash must be one of the policy's app ids;
+//! 4. the counter must be zero;
+//! 5. the environment must be production, unless the policy allows
+//!    development.
 
 use log::*;
-use sha2::{Digest, Sha256};
-use x509_cert::der::{Decode, Encode, Reader};
+use sha2::{Digest, Sha256, Sha384};
+use x509_cert::der::{Decode, Encode};
 use x509_cert::Certificate;
 
 use briolette_proto::briolette::registrar::{HardwareId, SecurityLevel, Signature};
@@ -75,35 +88,218 @@ pub enum AttestationError {
     NonceMismatch,
     #[error("invalid app identifier")]
     InvalidAppId,
+    #[error("device bootloader unlocked or boot unverified")]
+    DeviceUnlocked,
+    #[error("attestation refused: {0}")]
+    Refused(String),
+}
+
+/// An Android app a registrar trusts: its package name and the SHA-256 of
+/// its signing certificate.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AndroidApp {
+    pub package: String,
+    pub signer_sha256: Vec<u8>,
+}
+
+/// What a registrar trusts. Empty lists trust nothing.
+#[derive(Clone, Debug, Default)]
+pub struct AttestationPolicy {
+    /// Trusted Android Key Attestation roots, DER.
+    pub android_roots: Vec<Vec<u8>>,
+    pub android_apps: Vec<AndroidApp>,
+    /// Accept devices whose bootloader is unlocked or boot unverified.
+    pub allow_unlocked: bool,
+    /// Trusted Apple App Attest roots, DER.
+    pub ios_roots: Vec<Vec<u8>>,
+    /// App ids, as TEAMID.bundle.id.
+    pub ios_app_ids: Vec<String>,
+    /// Accept App Attest's development environment.
+    pub allow_ios_development: bool,
+    /// Trusted card manufacturer CA keys.
+    pub card_ca_keys: Vec<p256::ecdsa::VerifyingKey>,
+}
+
+// ============================================================================
+// Certificate chains
+// ============================================================================
+
+const EC_PUBLIC_KEY: &str = "1.2.840.10045.2.1";
+const P256_CURVE: &str = "1.2.840.10045.3.1.7";
+const P384_CURVE: &str = "1.3.132.0.34";
+const RSA_KEY: &str = "1.2.840.113549.1.1.1";
+const ECDSA_SHA256: &str = "1.2.840.10045.4.3.2";
+const ECDSA_SHA384: &str = "1.2.840.10045.4.3.3";
+const RSA_SHA256: &str = "1.2.840.113549.1.1.11";
+const BASIC_CONSTRAINTS: &str = "2.5.29.19";
+
+fn chain_err(m: impl Into<String>) -> AttestationError {
+    AttestationError::InvalidCertChain(m.into())
+}
+
+/// Parse `ders` (leaf first) and check it reaches one of `roots`: the last
+/// certificate is a root, or is issued by one. Returns the chain, leaf
+/// first, ending at the root.
+fn verify_chain(ders: &[Vec<u8>], roots: &[Vec<u8>], now: u64) -> Result<Vec<Certificate>, AttestationError> {
+    if roots.is_empty() {
+        return Err(AttestationError::UntrustedRoot);
+    }
+    if ders.is_empty() {
+        return Err(chain_err("empty certificate chain"));
+    }
+    let mut certs = ders.iter().enumerate().map(|(i, d)| Certificate::from_der(d).map_err(|e| chain_err(format!("cert[{i}] parse failed: {e}")))).collect::<Result<Vec<_>, _>>()?;
+    let last = ders.last().unwrap();
+    if !roots.iter().any(|r| r == last) {
+        let issuer = &certs.last().unwrap().tbs_certificate.issuer;
+        let root = roots.iter().filter_map(|r| Certificate::from_der(r).ok()).find(|r| &r.tbs_certificate.subject == issuer).ok_or(AttestationError::UntrustedRoot)?;
+        certs.push(root);
+    }
+    for c in &certs {
+        let v = &c.tbs_certificate.validity;
+        let (from, to) = (v.not_before.to_unix_duration().as_secs(), v.not_after.to_unix_duration().as_secs());
+        if now < from || now > to {
+            return Err(chain_err("a certificate in the chain is outside its validity period"));
+        }
+    }
+    for pair in certs.windows(2) {
+        let (subject, issuer) = (&pair[0], &pair[1]);
+        if subject.tbs_certificate.issuer != issuer.tbs_certificate.subject {
+            return Err(chain_err("a certificate's issuer isn't the next in the chain"));
+        }
+        if !is_ca(issuer) {
+            return Err(chain_err("a certificate is issued by one that isn't a CA"));
+        }
+        verify_cert_signature(subject, issuer)?;
+    }
+    Ok(certs)
+}
+
+fn is_ca(c: &Certificate) -> bool {
+    let Some(exts) = &c.tbs_certificate.extensions else { return false };
+    exts.iter().filter(|e| e.extn_id.to_string() == BASIC_CONSTRAINTS).any(|e| x509_cert::ext::pkix::BasicConstraints::from_der(e.extn_value.as_bytes()).is_ok_and(|b| b.ca))
+}
+
+/// Verify `subject`'s signature with `issuer`'s key. Unknown algorithms
+/// are refused.
+fn verify_cert_signature(subject: &Certificate, issuer: &Certificate) -> Result<(), AttestationError> {
+    let tbs = subject.tbs_certificate.to_der().map_err(|e| chain_err(format!("TBS encode: {e}")))?;
+    let sig = subject.signature.as_bytes().ok_or_else(|| chain_err("signature isn't whole bytes"))?;
+    let spki = &issuer.tbs_certificate.subject_public_key_info;
+    let key = spki.subject_public_key.as_bytes().ok_or_else(|| chain_err("key isn't whole bytes"))?;
+    let alg = subject.signature_algorithm.oid.to_string();
+    let key_alg = spki.algorithm.oid.to_string();
+    let curve = spki.algorithm.parameters.as_ref().and_then(|p| p.decode_as::<x509_cert::der::asn1::ObjectIdentifier>().ok()).map(|o| o.to_string());
+    let bad = |e: &dyn std::fmt::Display| chain_err(format!("a signature in the chain doesn't verify: {e}"));
+    match (alg.as_str(), key_alg.as_str(), curve.as_deref()) {
+        (ECDSA_SHA256 | ECDSA_SHA384, EC_PUBLIC_KEY, Some(c)) => {
+            use p256::ecdsa::signature::hazmat::PrehashVerifier;
+            let digest: Vec<u8> = if alg == ECDSA_SHA256 { Sha256::digest(&tbs).to_vec() } else { Sha384::digest(&tbs).to_vec() };
+            match c {
+                P256_CURVE => {
+                    let vk = p256::ecdsa::VerifyingKey::from_sec1_bytes(key).map_err(|e| bad(&e))?;
+                    let s = p256::ecdsa::DerSignature::try_from(sig).map_err(|e| bad(&e))?;
+                    vk.verify_prehash(&digest, &s).map_err(|e| bad(&e))
+                }
+                P384_CURVE => {
+                    let vk = p384::ecdsa::VerifyingKey::from_sec1_bytes(key).map_err(|e| bad(&e))?;
+                    let s = p384::ecdsa::DerSignature::try_from(sig).map_err(|e| bad(&e))?;
+                    vk.verify_prehash(&digest, &s).map_err(|e| bad(&e))
+                }
+                other => Err(chain_err(format!("unsupported curve {other}"))),
+            }
+        }
+        (RSA_SHA256, RSA_KEY, _) => {
+            use rsa::pkcs1::DecodeRsaPublicKey;
+            use rsa::signature::Verifier;
+            let pk = rsa::RsaPublicKey::from_pkcs1_der(key).map_err(|e| bad(&e))?;
+            let vk = rsa::pkcs1v15::VerifyingKey::<Sha256>::new(pk);
+            let s = rsa::pkcs1v15::Signature::try_from(sig).map_err(|e| bad(&e))?;
+            vk.verify(&tbs, &s).map_err(|e| bad(&e))
+        }
+        _ => Err(chain_err(format!("unsupported signature: {alg} with a {key_alg} key"))),
+    }
+}
+
+fn extension<'a>(c: &'a Certificate, oid: &str) -> Option<&'a [u8]> {
+    c.tbs_certificate.extensions.as_ref()?.iter().find(|e| e.extn_id.to_string() == oid).map(|e| e.extn_value.as_bytes())
+}
+
+// ============================================================================
+// A small DER reader, for the attestation extensions
+// ============================================================================
+
+/// One DER element: its class (0 universal, 2 context), its tag number, and
+/// its content.
+struct Tlv<'a> {
+    class: u8,
+    number: u32,
+    content: &'a [u8],
+}
+
+fn malformed(m: impl Into<String>) -> AttestationError {
+    AttestationError::MalformedData(m.into())
+}
+
+fn tlv(b: &[u8]) -> Result<(Tlv<'_>, &[u8]), AttestationError> {
+    let short = || malformed("truncated DER");
+    let first = *b.first().ok_or_else(short)?;
+    let mut i = 1;
+    let mut number = (first & 0x1f) as u32;
+    if number == 0x1f {
+        number = 0;
+        loop {
+            let x = *b.get(i).ok_or_else(short)?;
+            i += 1;
+            number = number.checked_mul(128).ok_or_else(|| malformed("DER tag too large"))? | (x & 0x7f) as u32;
+            if x & 0x80 == 0 {
+                break;
+            }
+        }
+    }
+    let l0 = *b.get(i).ok_or_else(short)?;
+    i += 1;
+    let len = if l0 & 0x80 == 0 {
+        l0 as usize
+    } else {
+        let n = (l0 & 0x7f) as usize;
+        if n == 0 || n > 4 {
+            return Err(malformed("unsupported DER length"));
+        }
+        let mut l = 0usize;
+        for _ in 0..n {
+            l = (l << 8) | *b.get(i).ok_or_else(short)? as usize;
+            i += 1;
+        }
+        l
+    };
+    let content = b.get(i..i + len).ok_or_else(short)?;
+    Ok((Tlv { class: first >> 6, number, content }, &b[i + len..]))
+}
+
+fn items(mut b: &[u8]) -> Result<Vec<Tlv<'_>>, AttestationError> {
+    let mut out = vec![];
+    while !b.is_empty() {
+        let (t, rest) = tlv(b)?;
+        out.push(t);
+        b = rest;
+    }
+    Ok(out)
+}
+
+fn integer(t: &Tlv) -> Result<u64, AttestationError> {
+    if t.content.is_empty() || t.content.len() > 8 {
+        return Err(malformed("bad DER integer"));
+    }
+    Ok(t.content.iter().fold(0u64, |a, b| (a << 8) | *b as u64))
 }
 
 // ============================================================================
 // Android Key Attestation
 // ============================================================================
 
-/// OID for the Android Key Attestation extension.
-/// 1.3.6.1.4.1.11129.2.1.17
-const ANDROID_KEY_ATTESTATION_OID: &[u64] = &[1, 3, 6, 1, 4, 1, 11129, 2, 1, 17];
-
-/// Android attestation security levels from the KeyDescription ASN.1.
-#[derive(Debug, Clone, Copy, PartialEq)]
-#[repr(u32)]
-pub enum AndroidSecurityLevel {
-    Software = 0,
-    TrustedEnvironment = 1,
-    StrongBox = 2,
-}
-
-/// Parsed Android Key Attestation data from the X.509 extension.
-#[derive(Debug)]
-pub struct AndroidKeyDescription {
-    pub attestation_version: u32,
-    pub attestation_security_level: AndroidSecurityLevel,
-    pub keymaster_version: u32,
-    pub keymaster_security_level: AndroidSecurityLevel,
-    pub attestation_challenge: Vec<u8>,
-    pub unique_id: Vec<u8>,
-}
+const ANDROID_KEY_DESCRIPTION: &str = "1.3.6.1.4.1.11129.2.1.17";
+const ROOT_OF_TRUST: u32 = 704;
+const APPLICATION_ID: u32 = 709;
 
 /// Parse length-prefixed DER certificates from the attestation signature.
 ///
@@ -132,524 +328,159 @@ fn parse_cert_chain(data: &[u8]) -> Result<Vec<Vec<u8>>, AttestationError> {
     Ok(certs)
 }
 
-/// Parse the Android KeyDescription ASN.1 extension from a certificate.
+/// Verify an Android Key Attestation certificate chain, at `now` (seconds
+/// since 1970).
 ///
-/// KeyDescription ::= SEQUENCE {
-///     attestationVersion  INTEGER,
-///     attestationSecurityLevel  SecurityLevel,
-///     keymasterVersion  INTEGER,
-///     keymasterSecurityLevel  SecurityLevel,
-///     attestationChallenge  OCTET STRING,
-///     uniqueId  OCTET STRING,
-///     softwareEnforced  AuthorizationList,
-///     teeEnforced  AuthorizationList,
-/// }
-fn parse_android_key_description(ext_value: &[u8]) -> Result<AndroidKeyDescription, AttestationError> {
-    // The extension value is a DER-encoded SEQUENCE.
-    // We use a minimal ASN.1 parser here rather than pulling in a full
-    // ASN.1 framework.
-    let mut reader = der::SliceReader::new(ext_value)
-        .map_err(|e| AttestationError::MalformedData(format!("DER reader: {}", e)))?;
-
-    // Read outer SEQUENCE
-    let seq = reader
-        .sequence(|seq_reader| {
-            // attestationVersion INTEGER
-            let attestation_version: u32 = seq_reader
-                .decode()
-                .map_err(|_| der::Error::incomplete(der::Length::ZERO))?;
-
-            // attestationSecurityLevel ENUMERATED (encoded as INTEGER)
-            let sec_level_raw: u32 = seq_reader
-                .decode()
-                .map_err(|_| der::Error::incomplete(der::Length::ZERO))?;
-            let attestation_security_level = match sec_level_raw {
-                0 => AndroidSecurityLevel::Software,
-                1 => AndroidSecurityLevel::TrustedEnvironment,
-                2 => AndroidSecurityLevel::StrongBox,
-                _ => AndroidSecurityLevel::Software,
-            };
-
-            // keymasterVersion INTEGER
-            let keymaster_version: u32 = seq_reader
-                .decode()
-                .map_err(|_| der::Error::incomplete(der::Length::ZERO))?;
-
-            // keymasterSecurityLevel ENUMERATED
-            let km_sec_raw: u32 = seq_reader
-                .decode()
-                .map_err(|_| der::Error::incomplete(der::Length::ZERO))?;
-            let keymaster_security_level = match km_sec_raw {
-                0 => AndroidSecurityLevel::Software,
-                1 => AndroidSecurityLevel::TrustedEnvironment,
-                2 => AndroidSecurityLevel::StrongBox,
-                _ => AndroidSecurityLevel::Software,
-            };
-
-            // attestationChallenge OCTET STRING
-            let challenge: der::asn1::OctetString = seq_reader
-                .decode()
-                .map_err(|_| der::Error::incomplete(der::Length::ZERO))?;
-
-            // uniqueId OCTET STRING
-            let unique_id: der::asn1::OctetString = seq_reader
-                .decode()
-                .map_err(|_| der::Error::incomplete(der::Length::ZERO))?;
-
-            // Skip softwareEnforced and teeEnforced (AuthorizationList SEQUENCEs)
-            // We don't need them for basic attestation verification.
-
-            Ok(AndroidKeyDescription {
-                attestation_version,
-                attestation_security_level,
-                keymaster_version,
-                keymaster_security_level,
-                attestation_challenge: challenge.as_bytes().to_vec(),
-                unique_id: unique_id.as_bytes().to_vec(),
-            })
-        })
-        .map_err(|e| AttestationError::MalformedData(format!("KeyDescription parse: {}", e)))?;
-
-    Ok(seq)
-}
-
-/// Verify an Android Key Attestation certificate chain.
-///
-/// # Arguments
-/// * `hwid` - The hardware ID from the registration request
-/// * `sig` - The Signature containing the cert chain and attested public key
-/// * `trusted_roots` - DER-encoded trusted Google root certificates
-/// * `credential_public_keys` - ECDAA public keys (NAC, TTC) that must be
-///   bound in the attestation challenge for cryptographic binding
-///
-/// # Returns
-/// * `AttestationResult` with security level and hardware nonce on success
+/// * `sig.signature` carries the chain, leaf first, as length-prefixed DER.
+/// * `credential_public_keys` are the ECDAA public keys (NAC, TTC) the
+///   challenge must bind, so an attestation from one device can't be used
+///   with keys made on another.
 pub fn verify_android_attestation(
     hwid: &HardwareId,
     sig: &Signature,
-    trusted_roots: &[Vec<u8>],
+    policy: &AttestationPolicy,
     credential_public_keys: &[&[u8]],
+    now: u64,
 ) -> Result<AttestationResult, AttestationError> {
-    // 1. Parse the certificate chain from the signature field.
-    let cert_chain_der = parse_cert_chain(&sig.signature)?;
-
-    if cert_chain_der.len() < 2 {
-        return Err(AttestationError::InvalidCertChain(
-            "need at least leaf + root".into(),
-        ));
+    let ders = parse_cert_chain(&sig.signature)?;
+    let certs = verify_chain(&ders, &policy.android_roots, now)?;
+    let ext = extension(&certs[0], ANDROID_KEY_DESCRIPTION).ok_or_else(|| malformed("no Android Key Attestation extension in leaf cert"))?;
+    let (desc, _) = tlv(ext)?;
+    let f = items(desc.content)?;
+    if f.len() < 8 {
+        return Err(malformed("short KeyDescription"));
     }
+    let (attest_level, keymint_level) = (integer(&f[1])?, integer(&f[3])?);
 
-    // 2. Parse each certificate.
-    let mut certs: Vec<Certificate> = Vec::new();
-    for (i, der_bytes) in cert_chain_der.iter().enumerate() {
-        let cert = Certificate::from_der(der_bytes).map_err(|e| {
-            AttestationError::InvalidCertChain(format!("cert[{}] parse failed: {}", i, e))
-        })?;
-        certs.push(cert);
-    }
-
-    // 3. Verify chain: each cert[i] is signed by cert[i+1].
-    for i in 0..certs.len() - 1 {
-        let issuer = &certs[i + 1];
-        let subject = &certs[i];
-
-        // Verify the subject was issued by the issuer by checking the
-        // issuer name matches and the signature is valid.
-        if subject.tbs_certificate.issuer != issuer.tbs_certificate.subject {
-            return Err(AttestationError::InvalidCertChain(format!(
-                "cert[{}] issuer does not match cert[{}] subject",
-                i,
-                i + 1
-            )));
-        }
-
-        // Signature verification: extract the issuer's public key and verify
-        // the subject's signature. For ECDSA P-256 (common in Android attestation):
-        verify_cert_signature(subject, issuer)?;
-    }
-
-    // 4. Verify the root certificate is in our trusted set.
-    let root_der = cert_chain_der.last().unwrap();
-    let root_trusted = trusted_roots.iter().any(|tr| {
-        // Compare the raw DER or the SubjectPublicKeyInfo
-        tr == root_der
-    });
-    if !root_trusted && !trusted_roots.is_empty() {
-        // If no trusted roots are configured, skip this check (development mode).
-        return Err(AttestationError::UntrustedRoot);
-    }
-
-    // 5. Extract the Android Key Attestation extension from the leaf certificate.
-    let leaf = &certs[0];
-    let key_desc_ext = leaf
-        .tbs_certificate
-        .extensions
-        .as_ref()
-        .and_then(|exts| {
-            exts.iter().find(|ext| {
-                // Match OID 1.3.6.1.4.1.11129.2.1.17
-                let oid_bytes = ext.extn_id.as_bytes();
-                // The OID encoding for 1.3.6.1.4.1.11129.2.1.17
-                oid_bytes == &[0x06, 0x0C, 0x2B, 0x06, 0x01, 0x04, 0x01, 0xD6, 0x79, 0x02, 0x01, 0x11]
-                    || format!("{}", ext.extn_id) == "1.3.6.1.4.1.11129.2.1.17"
-            })
-        })
-        .ok_or_else(|| {
-            AttestationError::MalformedData(
-                "no Android Key Attestation extension in leaf cert".into(),
-            )
-        })?;
-
-    // 6. Parse the KeyDescription from the extension value.
-    let key_desc = parse_android_key_description(key_desc_ext.extn_value.as_bytes())?;
-
-    // 7. Verify the attestation challenge includes cryptographic binding to
-    //    both the hw_id and the ECDAA credential public keys.
-    //    challenge = SHA-256(hw_id || nac_pk || ttc_pk)
-    //    This prevents an attacker from reusing a valid attestation from device A
-    //    with ECDAA keys generated on device B.
-    let mut challenge_preimage = hwid.hw_id.clone();
+    // The challenge binds hw_id and the ECDAA keys.
+    let mut preimage = hwid.hw_id.clone();
     for pk in credential_public_keys {
-        challenge_preimage.extend_from_slice(pk);
+        preimage.extend_from_slice(pk);
     }
-    let expected_challenge = Sha256::digest(&challenge_preimage);
-    if key_desc.attestation_challenge != expected_challenge.as_slice() {
-        error!(
-            "Android attestation challenge mismatch: ECDAA keys not bound to attestation"
-        );
+    if f[4].content != &Sha256::digest(&preimage)[..] {
+        error!("Android attestation challenge mismatch: ECDAA keys not bound to attestation");
         return Err(AttestationError::ChallengeMismatch);
     }
-
-    // 8. Verify the key was generated in hardware.
-    if key_desc.attestation_security_level == AndroidSecurityLevel::Software {
-        warn!("Android key attestation reports Software security level");
+    if !matches!(attest_level, 1 | 2) || !matches!(keymint_level, 1 | 2) {
         return Err(AttestationError::NotHardwareBacked);
     }
+    let (software, hardware) = (items(f[6].content)?, items(f[7].content)?);
 
-    // 9. Determine the security level for the credential.
-    //    Phone-only attestation (TEE or StrongBox) caps at Medium.
-    //    High requires a smartcard split-key proof (verified by registrar).
-    let security_level = match key_desc.attestation_security_level {
-        AndroidSecurityLevel::StrongBox => SecurityLevel::Medium,
-        AndroidSecurityLevel::TrustedEnvironment => SecurityLevel::Medium,
-        AndroidSecurityLevel::Software => SecurityLevel::Low,
-    };
-
-    // 10. Derive the hardware nonce from the attestation unique ID + challenge.
-    // This binds the ECDAA credential to this specific hardware key.
-    let hw_nonce = if key_desc.unique_id.is_empty() {
-        Sha256::digest(&[hwid.hw_id.as_slice(), &sig.public_key].concat()).to_vec()
-    } else {
-        Sha256::digest(&key_desc.unique_id).to_vec()
-    };
-
-    info!(
-        "Android attestation verified: security={:?}, km_version={}",
-        key_desc.attestation_security_level, key_desc.keymaster_version
-    );
-
-    Ok(AttestationResult {
-        security_level,
-        hw_nonce,
-    })
-}
-
-/// Verify a certificate's signature against its issuer.
-fn verify_cert_signature(
-    subject: &Certificate,
-    issuer: &Certificate,
-) -> Result<(), AttestationError> {
-    // Extract the issuer's public key.
-    let issuer_spki = &issuer
-        .tbs_certificate
-        .subject_public_key_info;
-    let issuer_pk_bytes = issuer_spki.subject_public_key.raw_bytes();
-
-    // Extract the subject's TBS (to-be-signed) data and signature.
-    let tbs_der = subject
-        .tbs_certificate
-        .to_der()
-        .map_err(|e| AttestationError::InvalidCertChain(format!("TBS encode: {}", e)))?;
-    let sig_bytes = subject.signature.raw_bytes();
-
-    // Determine the algorithm and verify.
-    let alg_oid = format!("{}", subject.signature_algorithm.oid);
-
-    // ECDSA with SHA-256 (common for Android attestation keys)
-    if alg_oid.contains("1.2.840.10045.4.3.2") || alg_oid.contains("ecdsa-with-SHA256") {
-        use p256::ecdsa::{signature::Verifier, Signature, VerifyingKey};
-
-        let vk = VerifyingKey::from_sec1_bytes(issuer_pk_bytes).map_err(|e| {
-            AttestationError::InvalidCertChain(format!("ECDSA key parse: {}", e))
-        })?;
-
-        let sig = Signature::from_der(sig_bytes).map_err(|e| {
-            AttestationError::InvalidCertChain(format!("ECDSA sig parse: {}", e))
-        })?;
-
-        vk.verify(&tbs_der, &sig).map_err(|e| {
-            AttestationError::InvalidCertChain(format!("ECDSA verify: {}", e))
-        })?;
-    } else if alg_oid.contains("1.2.840.113549.1.1.11") || alg_oid.contains("sha256WithRSA") {
-        // RSA with SHA-256 (some intermediate/root CAs use RSA)
-        // For production, use the `rsa` crate. For now, log a warning
-        // and accept chain position (root trust handles ultimate validation).
-        warn!(
-            "RSA signature verification not implemented; trusting chain position for cert: {:?}",
-            subject.tbs_certificate.subject
-        );
-    } else {
-        warn!("Unknown signature algorithm OID: {}; trusting chain position", alg_oid);
+    // The boot: verified, and the bootloader locked.
+    let rot = hardware.iter().find(|t| t.class == 2 && t.number == ROOT_OF_TRUST).ok_or_else(|| malformed("no hardware-enforced root of trust"))?;
+    let (rot, _) = tlv(rot.content)?;
+    let rot = items(rot.content)?;
+    if rot.len() < 3 {
+        return Err(malformed("short root of trust"));
+    }
+    let locked = rot[1].content == [0xff];
+    let verified = integer(&rot[2])? == 0;
+    if !(locked && verified) && !policy.allow_unlocked {
+        return Err(AttestationError::DeviceUnlocked);
     }
 
-    Ok(())
+    // The app it was made for.
+    if policy.android_apps.is_empty() {
+        return Err(AttestationError::Refused("no Android app is trusted".into()));
+    }
+    let app = software.iter().chain(hardware.iter()).find(|t| t.class == 2 && t.number == APPLICATION_ID).ok_or_else(|| malformed("no attestationApplicationId"))?;
+    let (octets, _) = tlv(app.content)?;
+    let (aid, _) = tlv(octets.content)?;
+    let parts = items(aid.content)?;
+    if parts.len() < 2 {
+        return Err(malformed("short attestationApplicationId"));
+    }
+    let packages: Vec<Vec<u8>> = items(parts[0].content)?.iter().filter_map(|pi| items(pi.content).ok()?.first().map(|n| n.content.to_vec())).collect();
+    let digests: Vec<&[u8]> = items(parts[1].content)?.iter().map(|d| d.content).collect();
+    let trusted = policy.android_apps.iter().any(|a| packages.iter().any(|n| n == a.package.as_bytes()) && digests.contains(&a.signer_sha256.as_slice()));
+    if !trusted {
+        return Err(AttestationError::InvalidAppId);
+    }
+
+    // Phone-only attestation (TEE or StrongBox) caps at Medium; High needs a
+    // smartcard split-key proof, which the registrar checks.
+    let unique_id = f[5].content;
+    let hw_nonce = if unique_id.is_empty() { Sha256::digest([hwid.hw_id.as_slice(), &sig.public_key].concat()).to_vec() } else { Sha256::digest(unique_id).to_vec() };
+    Ok(AttestationResult { security_level: SecurityLevel::Medium, hw_nonce })
 }
 
 // ============================================================================
 // Apple App Attest
 // ============================================================================
 
-/// Verify an Apple App Attest attestation.
+const APPLE_NONCE: &str = "1.2.840.113635.100.8.2";
+const AAGUID_PRODUCTION: &[u8; 16] = b"appattest\0\0\0\0\0\0\0";
+const AAGUID_DEVELOPMENT: &[u8; 16] = b"appattestdevelop";
+
+fn cbor_field<'a>(m: &'a ciborium::Value, k: &str) -> Option<&'a ciborium::Value> {
+    m.as_map()?.iter().find(|(f, _)| f.as_text() == Some(k)).map(|(_, v)| v)
+}
+
+/// Verify an Apple App Attest attestation, at `now` (seconds since 1970).
 ///
-/// The attestation object is CBOR-encoded with the following structure:
-/// ```text
-/// {
-///   "fmt": "apple-appattest",
-///   "attStmt": {
-///     "x5c": [<leaf cert DER>, <intermediate cert DER>, ...],
-///     "receipt": <bytes>
-///   },
-///   "authData": <bytes>
-/// }
-/// ```
-///
-/// # Arguments
-/// * `hwid` - The hardware ID from the registration request
-/// * `sig` - The Signature containing the CBOR attestation object
-/// * `expected_app_id` - The expected App ID (team_id.bundle_id)
-/// * `trusted_roots` - DER-encoded Apple App Attest root certificates
-/// * `credential_public_keys` - ECDAA public keys (NAC, TTC) that must be
-///   bound in the attestation nonce for cryptographic binding
-///
-/// # Returns
-/// * `AttestationResult` on success
+/// * `sig.signature` carries the CBOR attestation object, and
+///   `sig.public_key` the attested key's id.
 pub fn verify_ios_attestation(
     hwid: &HardwareId,
     sig: &Signature,
-    expected_app_id: &str,
-    trusted_roots: &[Vec<u8>],
+    policy: &AttestationPolicy,
     credential_public_keys: &[&[u8]],
+    now: u64,
 ) -> Result<AttestationResult, AttestationError> {
-    // 1. Parse the CBOR attestation object.
-    let cbor_value: ciborium::Value = ciborium::from_reader(&sig.signature[..])
-        .map_err(|e| AttestationError::MalformedData(format!("CBOR parse: {}", e)))?;
-
-    let cbor_map = cbor_value
-        .as_map()
-        .ok_or_else(|| AttestationError::MalformedData("attestation not a CBOR map".into()))?;
-
-    // 2. Extract fields from the CBOR map.
-    let fmt = find_cbor_text(cbor_map, "fmt")
-        .ok_or_else(|| AttestationError::MalformedData("missing fmt".into()))?;
-    if fmt != "apple-appattest" {
+    let key_id = sig.public_key.as_slice();
+    let v: ciborium::Value = ciborium::from_reader(&sig.signature[..]).map_err(|e| malformed(format!("CBOR parse: {e}")))?;
+    if cbor_field(&v, "fmt").and_then(|f| f.as_text()) != Some("apple-appattest") {
         return Err(AttestationError::UnsupportedFormat);
     }
+    let x5c = cbor_field(&v, "attStmt").and_then(|s| cbor_field(s, "x5c")).and_then(|x| x.as_array()).ok_or_else(|| malformed("missing x5c in attStmt"))?;
+    let ders: Vec<Vec<u8>> = x5c.iter().map(|c| c.as_bytes().cloned().ok_or_else(|| malformed("x5c item not bytes"))).collect::<Result<_, _>>()?;
+    let auth = cbor_field(&v, "authData").and_then(|a| a.as_bytes()).ok_or_else(|| malformed("missing authData"))?;
+    let certs = verify_chain(&ders, &policy.ios_roots, now)?;
 
-    let att_stmt = find_cbor_map(cbor_map, "attStmt")
-        .ok_or_else(|| AttestationError::MalformedData("missing attStmt".into()))?;
-
-    let auth_data = find_cbor_bytes(cbor_map, "authData")
-        .ok_or_else(|| AttestationError::MalformedData("missing authData".into()))?;
-
-    // 3. Extract the X.509 certificate chain from attStmt.x5c.
-    let x5c = find_cbor_array(att_stmt, "x5c")
-        .ok_or_else(|| AttestationError::MalformedData("missing x5c in attStmt".into()))?;
-
-    if x5c.is_empty() {
-        return Err(AttestationError::MalformedData(
-            "x5c array is empty".into(),
-        ));
-    }
-
-    let mut cert_chain_der: Vec<Vec<u8>> = Vec::new();
-    for item in x5c {
-        let der = item
-            .as_bytes()
-            .ok_or_else(|| AttestationError::MalformedData("x5c item not bytes".into()))?;
-        cert_chain_der.push(der.clone());
-    }
-
-    // 4. Parse and verify the certificate chain.
-    let mut certs: Vec<Certificate> = Vec::new();
-    for (i, der_bytes) in cert_chain_der.iter().enumerate() {
-        let cert = Certificate::from_der(der_bytes).map_err(|e| {
-            AttestationError::InvalidCertChain(format!("cert[{}] parse: {}", i, e))
-        })?;
-        certs.push(cert);
-    }
-
-    // Verify chain signatures.
-    for i in 0..certs.len() - 1 {
-        if certs[i].tbs_certificate.issuer != certs[i + 1].tbs_certificate.subject {
-            return Err(AttestationError::InvalidCertChain(format!(
-                "cert[{}] issuer mismatch",
-                i
-            )));
-        }
-        verify_cert_signature(&certs[i], &certs[i + 1])?;
-    }
-
-    // 5. Verify root is trusted (Apple App Attest CA).
-    if !trusted_roots.is_empty() {
-        let root_der = cert_chain_der.last().unwrap();
-        if !trusted_roots.iter().any(|tr| tr == root_der) {
-            return Err(AttestationError::UntrustedRoot);
-        }
-    }
-
-    // 6. Verify the nonce in the attestation.
-    // The nonce is SHA-256(authData || clientDataHash) where
-    // clientDataHash = SHA-256(hw_id || key_id || nac_pk || ttc_pk)
-    // This cryptographically binds the attestation to the ECDAA credential
-    // public keys, preventing an attacker from reusing attestation from
-    // device A with ECDAA keys generated on device B.
-    let mut client_data_preimage = Vec::new();
-    client_data_preimage.extend_from_slice(&hwid.hw_id);
-    client_data_preimage.extend_from_slice(&sig.public_key);
+    // The nonce binds the auth data and the client data: hw_id, the key id
+    // and the ECDAA keys.
+    let mut preimage = hwid.hw_id.clone();
+    preimage.extend_from_slice(key_id);
     for pk in credential_public_keys {
-        client_data_preimage.extend_from_slice(pk);
+        preimage.extend_from_slice(pk);
     }
-    let client_data_hash = Sha256::digest(&client_data_preimage);
-    let expected_nonce = Sha256::digest(
-        &[auth_data.as_slice(), client_data_hash.as_slice()].concat(),
-    );
-
-    // The nonce should be in the leaf certificate's extension
-    // OID 1.2.840.113635.100.8.2 (Apple App Attest nonce).
-    let leaf = &certs[0];
-    let nonce_ext = leaf
-        .tbs_certificate
-        .extensions
-        .as_ref()
-        .and_then(|exts| {
-            exts.iter().find(|ext| {
-                format!("{}", ext.extn_id) == "1.2.840.113635.100.8.2"
-            })
-        });
-
-    if let Some(ext) = nonce_ext {
-        let ext_bytes = ext.extn_value.as_bytes();
-        // The nonce is wrapped in an ASN.1 SEQUENCE { OCTET STRING { nonce } }
-        // For simplicity, check if the expected nonce appears in the extension.
-        if !ext_bytes
-            .windows(expected_nonce.len())
-            .any(|w| w == expected_nonce.as_slice())
-        {
-            return Err(AttestationError::NonceMismatch);
-        }
-    } else {
-        warn!("No nonce extension found in Apple attestation leaf cert");
+    let client_data_hash = Sha256::digest(&preimage);
+    let nonce = Sha256::digest([auth.as_slice(), &client_data_hash[..]].concat());
+    let ext = extension(&certs[0], APPLE_NONCE).ok_or(AttestationError::NonceMismatch)?;
+    let (seq, _) = tlv(ext)?;
+    let (tagged, _) = tlv(seq.content)?;
+    let (octets, _) = tlv(tagged.content)?;
+    if tagged.class != 2 || tagged.number != 1 || octets.content != &nonce[..] {
         return Err(AttestationError::NonceMismatch);
     }
 
-    // 7. Verify the RP ID hash in authData.
-    // authData format: [32-byte RP ID hash][1-byte flags][4-byte counter][...]
-    if auth_data.len() < 37 {
-        return Err(AttestationError::MalformedData(
-            "authData too short".into(),
-        ));
+    // The key id is the attested key's.
+    let leaf_key = certs[0].tbs_certificate.subject_public_key_info.subject_public_key.as_bytes().ok_or_else(|| malformed("key isn't whole bytes"))?;
+    if &Sha256::digest(leaf_key)[..] != key_id {
+        return Err(AttestationError::Refused("the key id isn't the attested key's".into()));
     }
-    let rp_id_hash = &auth_data[0..32];
-    let expected_rp_id_hash = Sha256::digest(expected_app_id.as_bytes());
-    if rp_id_hash != expected_rp_id_hash.as_slice() {
-        error!(
-            "App Attest RP ID hash mismatch: app_id={}",
-            expected_app_id
-        );
+
+    // The auth data: app id, counter, environment, credential.
+    if auth.len() < 55 {
+        return Err(malformed("authData too short"));
+    }
+    if policy.ios_app_ids.is_empty() || !policy.ios_app_ids.iter().any(|id| Sha256::digest(id.as_bytes())[..] == auth[..32]) {
         return Err(AttestationError::InvalidAppId);
     }
-
-    // 8. Verify the sign count is 0 (fresh key attestation).
-    let counter = u32::from_be_bytes(
-        auth_data[33..37]
-            .try_into()
-            .map_err(|_| AttestationError::MalformedData("counter parse".into()))?,
-    );
-    if counter != 0 {
-        warn!("App Attest counter is {} (expected 0 for attestation)", counter);
+    if auth[33..37] != [0, 0, 0, 0] {
+        return Err(AttestationError::Refused("the attestation's counter isn't zero".into()));
+    }
+    let aaguid = &auth[37..53];
+    if aaguid != AAGUID_PRODUCTION && !(policy.allow_ios_development && aaguid == AAGUID_DEVELOPMENT) {
+        return Err(AttestationError::Refused("not a production App Attest attestation".into()));
+    }
+    let n = u16::from_be_bytes([auth[53], auth[54]]) as usize;
+    if auth.get(55..55 + n) != Some(key_id) {
+        return Err(AttestationError::Refused("the auth data's credential isn't the key id".into()));
     }
 
-    // 9. Derive hardware nonce from the key identifier.
-    let hw_nonce = if sig.public_key.is_empty() {
-        Sha256::digest(&hwid.hw_id).to_vec()
-    } else {
-        Sha256::digest(&sig.public_key).to_vec()
-    };
-
-    info!("iOS App Attest verified for app_id={}", expected_app_id);
-
-    // Phone-only attestation caps at Medium.
-    // High requires a smartcard split-key proof (verified by registrar).
-    Ok(AttestationResult {
-        security_level: SecurityLevel::Medium,
-        hw_nonce,
-    })
-}
-
-// ============================================================================
-// CBOR helpers
-// ============================================================================
-
-fn find_cbor_text<'a>(
-    map: &'a [(ciborium::Value, ciborium::Value)],
-    key: &str,
-) -> Option<String> {
-    map.iter().find_map(|(k, v)| {
-        if k.as_text() == Some(key) {
-            v.as_text().map(|s| s.to_string())
-        } else {
-            None
-        }
-    })
-}
-
-fn find_cbor_bytes<'a>(
-    map: &'a [(ciborium::Value, ciborium::Value)],
-    key: &str,
-) -> Option<Vec<u8>> {
-    map.iter().find_map(|(k, v)| {
-        if k.as_text() == Some(key) {
-            v.as_bytes().cloned()
-        } else {
-            None
-        }
-    })
-}
-
-fn find_cbor_map<'a>(
-    map: &'a [(ciborium::Value, ciborium::Value)],
-    key: &str,
-) -> Option<&'a [(ciborium::Value, ciborium::Value)]> {
-    map.iter().find_map(|(k, v)| {
-        if k.as_text() == Some(key) {
-            v.as_map()
-        } else {
-            None
-        }
-    }).map(|v| &**v)
-}
-
-fn find_cbor_array<'a>(
-    map: &'a [(ciborium::Value, ciborium::Value)],
-    key: &str,
-) -> Option<&'a [ciborium::Value]> {
-    map.iter().find_map(|(k, v)| {
-        if k.as_text() == Some(key) {
-            v.as_array().map(|a| a.as_slice())
-        } else {
-            None
-        }
-    })
+    // Phone-only attestation caps at Medium; High needs a smartcard split-key proof.
+    Ok(AttestationResult { security_level: SecurityLevel::Medium, hw_nonce: Sha256::digest(key_id).to_vec() })
 }
 
 // ============================================================================
@@ -736,7 +567,7 @@ pub fn verify_card_p256_attestation(
     })?;
 
     card_vk
-        .verify(expected_challenge.as_slice(), &attest_sig)
+        .verify(&expected_challenge[..], &attest_sig)
         .map_err(|_| {
             error!("card attestation signature verification failed");
             AttestationError::ChallengeMismatch
@@ -753,12 +584,11 @@ pub fn verify_card_p256_attestation(
 
     if !ca_verified {
         if trusted_ca_keys.is_empty() {
-            // Development mode: no trusted CAs configured, accept any cert.
-            warn!("no trusted manufacturer CAs configured; accepting card attestation without cert verification");
+            error!("no trusted manufacturer CAs are configured; refusing card attestation");
         } else {
             error!("card certificate not signed by any trusted manufacturer CA");
-            return Err(AttestationError::UntrustedRoot);
         }
+        return Err(AttestationError::UntrustedRoot);
     }
 
     // 4. Derive hardware nonce from the card's public key.
@@ -817,30 +647,382 @@ mod tests {
         assert!(parse_cert_chain(&data).is_err());
     }
 
-    #[test]
-    fn android_challenge_must_match_hwid() {
-        // Verify that a mismatched challenge is caught.
-        // (Full cert chain verification requires real certs,
-        //  but we can test the challenge check logic.)
-        let hwid = HardwareId {
-            vendor_id: 1,
-            software_id: 0,
-            hardware_id: 1,
-            hw_id: b"test-device-001".to_vec(),
-            security: SecurityLevel::Medium.into(),
+    // ---- Certificates, built field by field ----------------------------
+
+    use x509_cert::der::asn1::{BitString, Null, ObjectIdentifier, OctetString};
+    use x509_cert::der::Any;
+    use x509_cert::ext::Extension;
+    use x509_cert::name::Name;
+    use x509_cert::serial_number::SerialNumber;
+    use x509_cert::spki::{AlgorithmIdentifierOwned, SubjectPublicKeyInfoOwned};
+    use x509_cert::time::{Time, Validity};
+    use x509_cert::{TbsCertificate, Version};
+    use std::str::FromStr;
+    use std::time::{Duration, UNIX_EPOCH};
+
+    enum Key {
+        Rsa(rsa::RsaPrivateKey),
+        P384(p384::ecdsa::SigningKey),
+        P256(p256::ecdsa::SigningKey),
+    }
+
+    fn oid(s: &str) -> ObjectIdentifier {
+        ObjectIdentifier::new_unwrap(s)
+    }
+
+    impl Key {
+        fn spki(&self) -> SubjectPublicKeyInfoOwned {
+            use rsa::pkcs1::EncodeRsaPublicKey;
+            let ec = |curve: &str, point: &[u8]| SubjectPublicKeyInfoOwned {
+                algorithm: AlgorithmIdentifierOwned { oid: oid(EC_PUBLIC_KEY), parameters: Some(Any::encode_from(&oid(curve)).unwrap()) },
+                subject_public_key: BitString::from_bytes(point).unwrap(),
+            };
+            match self {
+                Key::Rsa(k) => SubjectPublicKeyInfoOwned {
+                    algorithm: AlgorithmIdentifierOwned { oid: oid(RSA_KEY), parameters: Some(Any::encode_from(&Null).unwrap()) },
+                    subject_public_key: BitString::from_bytes(k.to_public_key().to_pkcs1_der().unwrap().as_bytes()).unwrap(),
+                },
+                Key::P384(k) => ec(P384_CURVE, k.verifying_key().to_encoded_point(false).as_bytes()),
+                Key::P256(k) => ec(P256_CURVE, k.verifying_key().to_encoded_point(false).as_bytes()),
+            }
+        }
+
+        fn algorithm(&self) -> AlgorithmIdentifierOwned {
+            match self {
+                Key::Rsa(_) => AlgorithmIdentifierOwned { oid: oid(RSA_SHA256), parameters: Some(Any::encode_from(&Null).unwrap()) },
+                Key::P384(_) => AlgorithmIdentifierOwned { oid: oid(ECDSA_SHA384), parameters: None },
+                Key::P256(_) => AlgorithmIdentifierOwned { oid: oid(ECDSA_SHA256), parameters: None },
+            }
+        }
+
+        fn sign(&self, tbs: &[u8]) -> Vec<u8> {
+            use p256::ecdsa::signature::{SignatureEncoding, Signer};
+            match self {
+                Key::Rsa(k) => rsa::pkcs1v15::SigningKey::<Sha256>::new(k.clone()).sign(tbs).to_vec(),
+                Key::P384(k) => Signer::<p384::ecdsa::DerSignature>::sign(k, tbs).to_vec(),
+                Key::P256(k) => Signer::<p256::ecdsa::DerSignature>::sign(k, tbs).to_vec(),
+            }
+        }
+    }
+
+    fn day() -> Validity {
+        Validity::from_now(Duration::from_secs(86_400)).unwrap()
+    }
+
+    fn long_ago() -> Validity {
+        Validity {
+            not_before: Time::try_from(UNIX_EPOCH + Duration::from_secs(1_000_000_000)).unwrap(),
+            not_after: Time::try_from(UNIX_EPOCH + Duration::from_secs(1_000_086_400)).unwrap(),
+        }
+    }
+
+    fn now() -> u64 {
+        std::time::SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs()
+    }
+
+    /// A certificate for `subject`'s key, issued by `issuer` (named
+    /// `issuer_name`), a CA or not, with one extra extension if given.
+    fn cert(issuer_name: &str, issuer: &Key, subject_name: &str, subject: &Key, ca: bool, ext: Option<(&str, Vec<u8>)>, validity: Validity, serial: u8) -> Vec<u8> {
+        // Leaves state ca:false, as real ones may, rather than leaving it out.
+        let bc = x509_cert::ext::pkix::BasicConstraints { ca, path_len_constraint: None };
+        let mut exts = vec![Extension { extn_id: oid(BASIC_CONSTRAINTS), critical: true, extn_value: OctetString::new(bc.to_der().unwrap()).unwrap() }];
+        if let Some((o, v)) = ext {
+            exts.push(Extension { extn_id: oid(o), critical: false, extn_value: OctetString::new(v).unwrap() });
+        }
+        let tbs = TbsCertificate {
+            version: Version::V3,
+            serial_number: SerialNumber::new(&[serial]).unwrap(),
+            signature: issuer.algorithm(),
+            issuer: Name::from_str(&format!("CN={issuer_name}")).unwrap(),
+            validity,
+            subject: Name::from_str(&format!("CN={subject_name}")).unwrap(),
+            subject_public_key_info: subject.spki(),
+            issuer_unique_id: None,
+            subject_unique_id: None,
+            extensions: Some(exts),
         };
-        let expected = Sha256::digest(&hwid.hw_id);
-        assert_eq!(expected.len(), 32);
+        let sig = issuer.sign(&tbs.to_der().unwrap());
+        Certificate { tbs_certificate: tbs, signature_algorithm: issuer.algorithm(), signature: BitString::from_bytes(&sig).unwrap() }.to_der().unwrap()
+    }
+
+    // ---- DER, by hand, for the attestation extensions ------------------
+
+    fn der(tag: &[u8], content: &[u8]) -> Vec<u8> {
+        let mut out = tag.to_vec();
+        let n = content.len();
+        if n < 128 {
+            out.push(n as u8);
+        } else if n < 256 {
+            out.extend_from_slice(&[0x81, n as u8]);
+        } else {
+            out.extend_from_slice(&[0x82, (n >> 8) as u8, n as u8]);
+        }
+        out.extend_from_slice(content);
+        out
+    }
+    fn seq(parts: &[Vec<u8>]) -> Vec<u8> {
+        der(&[0x30], &parts.concat())
+    }
+    fn set(parts: &[Vec<u8>]) -> Vec<u8> {
+        der(&[0x31], &parts.concat())
+    }
+    fn int(n: u8) -> Vec<u8> {
+        der(&[0x02], &[n])
+    }
+    fn enumerated(n: u8) -> Vec<u8> {
+        der(&[0x0a], &[n])
+    }
+    fn octets(b: &[u8]) -> Vec<u8> {
+        der(&[0x04], b)
+    }
+    fn boolean(b: bool) -> Vec<u8> {
+        der(&[0x01], &[if b { 0xff } else { 0 }])
+    }
+    /// An explicit context tag with a high tag number, as Android's lists use.
+    fn ctx(n: u32, inner: Vec<u8>) -> Vec<u8> {
+        der(&[0xbf, 0x80 | (n >> 7) as u8, (n & 0x7f) as u8], &inner)
+    }
+
+    // ---- Android Key Attestation ----------------------------------------
+
+    const PACKAGE: &str = "org.briolette.wallet";
+    const SIGNER: [u8; 32] = [9; 32];
+
+    fn hwid(id: &[u8]) -> HardwareId {
+        HardwareId { vendor_id: 1, software_id: 0, hardware_id: 1, hw_id: id.to_vec(), security: SecurityLevel::Medium.into() }
+    }
+
+    fn android_challenge() -> Vec<u8> {
+        Sha256::digest([b"device".as_slice(), b"nac", b"ttc"].concat()).to_vec()
+    }
+
+    #[derive(Clone)]
+    struct Desc {
+        challenge: Vec<u8>,
+        level: u8,
+        locked: bool,
+        boot: u8,
+        package: &'static str,
+        signer: [u8; 32],
+    }
+
+    fn good() -> Desc {
+        Desc { challenge: android_challenge(), level: 2, locked: true, boot: 0, package: PACKAGE, signer: SIGNER }
+    }
+
+    impl Desc {
+        fn encode(&self) -> Vec<u8> {
+            let app = seq(&[set(&[seq(&[octets(self.package.as_bytes()), int(1)])]), set(&[octets(&self.signer)])]);
+            seq(&[
+                int(4),
+                enumerated(self.level),
+                int(41),
+                enumerated(self.level),
+                octets(&self.challenge),
+                octets(&[]),
+                seq(&[ctx(709, octets(&app))]),
+                seq(&[ctx(704, seq(&[octets(&[0; 32]), boolean(self.locked), enumerated(self.boot), octets(&[0; 32])]))]),
+            ])
+        }
+    }
+
+    struct Vendor {
+        root: Key,
+        inter: Key,
+        batch: Key,
+        leaf: Key,
+    }
+
+    fn vendor() -> Vendor {
+        let mut rng = rand::thread_rng();
+        Vendor {
+            root: Key::Rsa(rsa::RsaPrivateKey::new(&mut rng, 2048).unwrap()),
+            inter: Key::P384(p384::ecdsa::SigningKey::random(&mut rng)),
+            batch: Key::P256(p256::ecdsa::SigningKey::random(&mut rng)),
+            leaf: Key::P256(p256::ecdsa::SigningKey::random(&mut rng)),
+        }
+    }
+
+    /// An Android chain, leaf first: leaf <- batch (P-256) <- intermediate
+    /// (P-384) <- root (RSA).
+    fn android_chain(v: &Vendor, d: &Desc, leaf_validity: Validity, root_name: &str) -> Vec<Vec<u8>> {
+        let root = cert(root_name, &v.root, root_name, &v.root, true, None, day(), 1);
+        let inter = cert(root_name, &v.root, "Test Intermediate", &v.inter, true, None, day(), 2);
+        let batch = cert("Test Intermediate", &v.inter, "Test Batch", &v.batch, true, None, day(), 3);
+        let leaf = cert("Test Batch", &v.batch, "Android Keystore Key", &v.leaf, false, Some((ANDROID_KEY_DESCRIPTION, d.encode())), leaf_validity, 4);
+        vec![leaf, batch, inter, root]
+    }
+
+    fn prefixed(ders: &[Vec<u8>]) -> Vec<u8> {
+        let mut out = vec![];
+        for d in ders {
+            out.extend_from_slice(&(d.len() as u32).to_be_bytes());
+            out.extend_from_slice(d);
+        }
+        out
+    }
+
+    fn android(policy: &AttestationPolicy, ders: &[Vec<u8>]) -> Result<AttestationResult, AttestationError> {
+        let sig = Signature { algorithm: 1, signature: prefixed(ders), public_key: vec![] };
+        verify_android_attestation(&hwid(b"device"), &sig, policy, &[b"nac".as_slice(), b"ttc".as_slice()], now())
     }
 
     #[test]
-    fn ios_nonce_derivation() {
-        let hw_id = b"ios-device-001";
-        let public_key = b"attested-key-id";
-        let client_data_hash = Sha256::digest(
-            &[hw_id.as_slice(), public_key.as_slice()].concat(),
-        );
-        assert_eq!(client_data_hash.len(), 32);
+    fn android_key_attestation() {
+        let v = vendor();
+        let chain = android_chain(&v, &good(), day(), "Test Root");
+        let root = chain.last().unwrap().clone();
+        let policy = AttestationPolicy { android_roots: vec![root.clone()], android_apps: vec![AndroidApp { package: PACKAGE.into(), signer_sha256: SIGNER.to_vec() }], ..Default::default() };
+        let r = android(&policy, &chain).unwrap();
+        assert_eq!(r.security_level, SecurityLevel::Medium);
+        assert!(android(&policy, &android_chain(&v, &Desc { level: 1, ..good() }, day(), "Test Root")).is_ok(), "TEE as well as StrongBox");
+
+        let refused = |p: &AttestationPolicy, d: Desc| android(p, &android_chain(&v, &d, day(), "Test Root")).unwrap_err();
+        // With no roots configured, nothing is trusted.
+        assert!(matches!(android(&AttestationPolicy::default(), &chain), Err(AttestationError::UntrustedRoot)));
+        assert!(matches!(refused(&policy, Desc { challenge: vec![8; 32], ..good() }), AttestationError::ChallengeMismatch));
+        assert!(matches!(refused(&policy, Desc { level: 0, ..good() }), AttestationError::NotHardwareBacked));
+        assert!(matches!(refused(&policy, Desc { locked: false, ..good() }), AttestationError::DeviceUnlocked));
+        assert!(matches!(refused(&policy, Desc { boot: 2, ..good() }), AttestationError::DeviceUnlocked));
+        assert!(android(&AttestationPolicy { allow_unlocked: true, ..policy.clone() }, &android_chain(&v, &Desc { locked: false, ..good() }, day(), "Test Root")).is_ok());
+        assert!(matches!(refused(&policy, Desc { package: "com.other.app", ..good() }), AttestationError::InvalidAppId));
+        assert!(matches!(refused(&policy, Desc { signer: [1; 32], ..good() }), AttestationError::InvalidAppId));
+        assert!(matches!(refused(&AttestationPolicy { android_apps: vec![], ..policy.clone() }, good()), AttestationError::Refused(_)));
+
+        // A chain to another root, named the same or not, or with no root.
+        assert!(android(&policy, &android_chain(&vendor(), &good(), day(), "Test Root")).is_err());
+        let other = android_chain(&vendor(), &good(), day(), "Some Other Root");
+        assert!(matches!(android(&policy, &other), Err(AttestationError::UntrustedRoot)));
+        assert!(matches!(android(&policy, &other[..3]), Err(AttestationError::UntrustedRoot)));
+
+        // One bad link in an otherwise genuine chain, each caught alone: a
+        // leaf naming another issuer, though the batch key signed it; a leaf
+        // a stranger's P-256 key signed under the batch's name; a batch
+        // certificate a stranger's P-384 key signed under the intermediate's.
+        let mut rng = rand::thread_rng();
+        let leaf_desc = Some((ANDROID_KEY_DESCRIPTION, good().encode()));
+        let mut misnamed = chain.clone();
+        misnamed[0] = cert("Other Batch", &v.batch, "Android Keystore Key", &v.leaf, false, leaf_desc.clone(), day(), 4);
+        assert!(matches!(android(&policy, &misnamed), Err(AttestationError::InvalidCertChain(e)) if e.contains("isn't the next")));
+        let mut p256_forged = chain.clone();
+        p256_forged[0] = cert("Test Batch", &Key::P256(p256::ecdsa::SigningKey::random(&mut rng)), "Android Keystore Key", &v.leaf, false, leaf_desc.clone(), day(), 4);
+        assert!(matches!(android(&policy, &p256_forged), Err(AttestationError::InvalidCertChain(e)) if e.contains("doesn't verify")));
+        let mut p384_forged = chain.clone();
+        p384_forged[1] = cert("Test Intermediate", &Key::P384(p384::ecdsa::SigningKey::random(&mut rng)), "Test Batch", &v.batch, true, None, day(), 3);
+        assert!(matches!(android(&policy, &p384_forged), Err(AttestationError::InvalidCertChain(e)) if e.contains("doesn't verify")));
+
+        // A forged chain: the attacker's own intermediate, named as if the
+        // genuine root issued it, with the genuine root's certificate on the
+        // end. Every signature is checked, RSA included.
+        let mut forged = android_chain(&vendor(), &good(), day(), "Test Root");
+        *forged.last_mut().unwrap() = root.clone();
+        assert!(matches!(android(&policy, &forged), Err(AttestationError::InvalidCertChain(e)) if e.contains("doesn't verify")));
+
+        // An expired leaf.
+        let old = android_chain(&v, &good(), long_ago(), "Test Root");
+        assert!(matches!(android(&policy, &old), Err(AttestationError::InvalidCertChain(e)) if e.contains("validity")));
+
+        // A genuine device's key signing a further "leaf": its issuer isn't a CA.
+        let fake_key = Key::P256(p256::ecdsa::SigningKey::random(&mut rand::thread_rng()));
+        let fake = cert("Android Keystore Key", &v.leaf, "Fake", &fake_key, false, Some((ANDROID_KEY_DESCRIPTION, good().encode())), day(), 5);
+        let mut longer = vec![fake];
+        longer.extend(chain.clone());
+        assert!(matches!(android(&policy, &longer), Err(AttestationError::InvalidCertChain(e)) if e.contains("isn't a CA")));
+
+        // A signature algorithm it doesn't know is refused, not trusted.
+        let mut odd = Certificate::from_der(&chain[0]).unwrap();
+        odd.signature_algorithm.oid = oid("1.2.840.10045.4.3.4");
+        odd.tbs_certificate.signature.oid = oid("1.2.840.10045.4.3.4");
+        let mut unknown = chain.clone();
+        unknown[0] = odd.to_der().unwrap();
+        assert!(matches!(android(&policy, &unknown), Err(AttestationError::InvalidCertChain(e)) if e.contains("unsupported")));
+    }
+
+    // ---- Apple App Attest -------------------------------------------------
+
+    const APP_ID: &str = "TEAM123456.org.briolette.wallet";
+
+    struct Apple {
+        app_id: &'static str,
+        counter: u32,
+        aaguid: &'static [u8; 16],
+        bind: bool,
+    }
+
+    fn apple_good() -> Apple {
+        Apple { app_id: APP_ID, counter: 0, aaguid: b"appattest\0\0\0\0\0\0\0", bind: true }
+    }
+
+    /// An App Attest object and its key id, from a vendor's P-384 root
+    /// through a P-256 CA, with the auth data's credential `cred` (the key
+    /// id unless given).
+    fn apple_object(a: &Apple, v: &Vendor, cred: Option<Vec<u8>>) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+        let Key::P256(leaf) = &v.leaf else { unreachable!() };
+        apple_object_as(a, v, cred, Sha256::digest(leaf.verifying_key().to_encoded_point(false).as_bytes()).to_vec())
+    }
+
+    /// As [`apple_object`], with the key id given: everything bound to it.
+    fn apple_object_as(a: &Apple, v: &Vendor, cred: Option<Vec<u8>>, key_id: Vec<u8>) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+        let mut auth = Sha256::digest(a.app_id.as_bytes()).to_vec();
+        auth.push(0x40);
+        auth.extend_from_slice(&a.counter.to_be_bytes());
+        auth.extend_from_slice(a.aaguid);
+        let cred = cred.unwrap_or_else(|| key_id.clone());
+        auth.extend_from_slice(&(cred.len() as u16).to_be_bytes());
+        auth.extend_from_slice(&cred);
+        let client = Sha256::digest([b"device".as_slice(), &key_id, b"nac", b"ttc"].concat());
+        let bound = if a.bind { client.to_vec() } else { vec![6; 32] };
+        let nonce = Sha256::digest([auth.as_slice(), &bound].concat());
+        let root = cert("Test App Attest Root", &v.inter, "Test App Attest Root", &v.inter, true, None, day(), 1);
+        let ca = cert("Test App Attest Root", &v.inter, "Test App Attest CA 1", &v.batch, true, None, day(), 2);
+        let leaf_cert = cert("Test App Attest CA 1", &v.batch, "App Attest Key", &v.leaf, false, Some((APPLE_NONCE, seq(&[der(&[0xa1], &octets(&nonce))]))), day(), 3);
+        use ciborium::Value::{Array, Bytes, Map, Text};
+        let obj = Map(vec![
+            (Text("fmt".into()), Text("apple-appattest".into())),
+            (Text("attStmt".into()), Map(vec![(Text("x5c".into()), Array(vec![Bytes(leaf_cert), Bytes(ca)])), (Text("receipt".into()), Bytes(vec![]))])),
+            (Text("authData".into()), Bytes(auth)),
+        ]);
+        let mut out = vec![];
+        ciborium::into_writer(&obj, &mut out).unwrap();
+        (out, key_id, root)
+    }
+
+    fn ios(policy: &AttestationPolicy, object: Vec<u8>, key_id: Vec<u8>) -> Result<AttestationResult, AttestationError> {
+        let sig = Signature { algorithm: 2, signature: object, public_key: key_id };
+        verify_ios_attestation(&hwid(b"device"), &sig, policy, &[b"nac".as_slice(), b"ttc".as_slice()], now())
+    }
+
+    #[test]
+    fn apple_app_attest() {
+        let v = vendor();
+        let (obj, kid, root) = apple_object(&apple_good(), &v, None);
+        let policy = AttestationPolicy { ios_roots: vec![root], ios_app_ids: vec![APP_ID.into()], ..Default::default() };
+        assert_eq!(ios(&policy, obj.clone(), kid.clone()).unwrap().security_level, SecurityLevel::Medium);
+
+        let refused = |a: Apple, p: &AttestationPolicy| {
+            let (o, id, _) = apple_object(&a, &v, None);
+            ios(p, o, id).unwrap_err()
+        };
+        assert!(matches!(ios(&AttestationPolicy::default(), obj.clone(), kid.clone()), Err(AttestationError::UntrustedRoot)));
+        assert!(matches!(refused(Apple { bind: false, ..apple_good() }, &policy), AttestationError::NonceMismatch));
+        // A key id that isn't the attested key's.
+        assert!(matches!(ios(&policy, obj.clone(), vec![0; 32]), Err(AttestationError::NonceMismatch) | Err(AttestationError::Refused(_))));
+        // A key id that isn't the attested key's, though the nonce and the
+        // credential are bound to it.
+        let (o, id, _) = apple_object_as(&apple_good(), &v, None, vec![3; 32]);
+        assert!(matches!(ios(&policy, o, id), Err(AttestationError::Refused(e)) if e.contains("key id")));
+        // The right key id, but auth data naming another credential.
+        let (o, id, _) = apple_object(&apple_good(), &v, Some(vec![1; 32]));
+        assert!(matches!(ios(&policy, o, id), Err(AttestationError::Refused(e)) if e.contains("credential")));
+        assert!(matches!(refused(Apple { app_id: "TEAM999999.com.other", ..apple_good() }, &policy), AttestationError::InvalidAppId));
+        assert!(matches!(refused(Apple { counter: 1, ..apple_good() }, &policy), AttestationError::Refused(e) if e.contains("counter")));
+        assert!(matches!(refused(Apple { aaguid: b"appattestdevelop", ..apple_good() }, &policy), AttestationError::Refused(e) if e.contains("production")));
+        let (o, id, _) = apple_object(&Apple { aaguid: b"appattestdevelop", ..apple_good() }, &v, None);
+        assert!(ios(&AttestationPolicy { allow_ios_development: true, ..policy.clone() }, o, id).is_ok());
+        assert!(matches!(ios(&AttestationPolicy { ios_app_ids: vec![], ..policy.clone() }, obj, kid), Err(AttestationError::InvalidAppId)));
+        // A chain to another vendor's root.
+        let (o, id, _) = apple_object(&apple_good(), &vendor(), None);
+        assert!(ios(&policy, o, id).is_err());
     }
 
     /// Helper: build a card attestation response matching the MFR_ATTEST format.
@@ -987,7 +1169,7 @@ mod tests {
     }
 
     #[test]
-    fn card_p256_attestation_dev_mode_no_trusted_cas() {
+    fn card_p256_attestation_no_trusted_cas() {
         let card_sk = p256::ecdsa::SigningKey::random(&mut rand::thread_rng());
         let ca_sk = p256::ecdsa::SigningKey::random(&mut rand::thread_rng());
 
@@ -1012,13 +1194,13 @@ mod tests {
             public_key: vec![],
         };
 
-        // Empty trusted CA list → development mode, should succeed
+        // With no trusted CAs configured, nothing is trusted.
         let result = verify_card_p256_attestation(
             &hwid,
             &sig,
             &[],
             &[b"nac".as_slice(), b"ttc".as_slice()],
         );
-        assert!(result.is_ok());
+        assert!(matches!(result, Err(AttestationError::UntrustedRoot)));
     }
 }
