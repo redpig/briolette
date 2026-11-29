@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install protoc
+        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build
+        run: cargo build --workspace --all-targets
+
+      # The wallet integration tests load keys, credentials and epoch state
+      # from data/, which the services create on first start.
+      - name: Generate service data
+        run: |
+          source src/utils.sh
+          start_servers > servers.log 2>&1
+          for i in $(seq 1 90); do
+            if [ -s data/clerk/clerk.state ] && [ -s data/mint/mint.sk ] && [ -s data/wallet/ttc.gpk ]; then
+              break
+            fi
+            sleep 2
+          done
+          sleep 5
+          kill $(jobs -p) 2>/dev/null || true
+          pkill -f 'target/debug/briolette-' || true
+          test -s data/clerk/clerk.state
+          find data -type f ! -name .gitkeep | sort
+
+      - name: Test
+        run: cargo test --workspace --no-fail-fast
+
+      - name: Service logs
+        if: failure()
+        run: cat servers.log || true
