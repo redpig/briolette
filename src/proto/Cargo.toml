@@ -22,6 +22,7 @@ briolette-crypto = { path = "../crypto", version = "*" }
 chrono = { version = "0.4.23", features = ["serde"] }
 digest = "0.10.6"
 sha2 = "0.10.6"
+hmac = "0.12"
 rand = "0.8.5"
 # Kept to configure p256 usage.
 elliptic-curve = { version = "0.13.1", features = ["pkcs8", "std", "pem"] }
