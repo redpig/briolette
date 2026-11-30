@@ -806,6 +806,7 @@ mod tests {
                     recipient: None,
                     tags,
                     previous_signature: vec![],
+                    recipient_credential: vec![],
                 }),
                 signature: sig.to_vec(),
             });
@@ -813,6 +814,7 @@ mod tests {
         Token {
             descriptor: Some(Descriptor {
                 version: 0,
+                ticket: None,
                 value: Some(Amount {
                     whole,
                     fractional: 0,
@@ -954,6 +956,7 @@ mod tests {
                 recipient: Some(recipient.clone()),
                 tags,
                 previous_signature: vec![],
+                recipient_credential: vec![],
             }),
             signature: signature.to_vec(),
         }
@@ -997,6 +1000,7 @@ mod tests {
         let paid_to = |signature: &[u8], payee: &SignedTicket| Token {
             descriptor: Some(Descriptor {
                 version: 0,
+                ticket: None,
                 value: Some(amt(1, 0)),
             }),
             base: Some(base.clone()),
@@ -1115,6 +1119,7 @@ mod tests {
         let paid_to = |signature: &[u8], payee: &SignedTicket| Token {
             descriptor: Some(Descriptor {
                 version: 0,
+                ticket: None,
                 value: Some(amt(1, 0)),
             }),
             base: Some(base.clone()),
@@ -1254,6 +1259,7 @@ mod tests {
         let paid_to = |signature: &[u8], payee: &SignedTicket| Token {
             descriptor: Some(Descriptor {
                 version: 0,
+                ticket: None,
                 value: Some(amt(1, 0)),
             }),
             base: Some(base.clone()),

@@ -123,6 +123,7 @@ impl BrioletteMint {
         for _i in 0..request.count {
             let desc = Some(token::Descriptor {
                 version: token::Version::V0.into(),
+                ticket: None,
                 value: Some(amount.clone()),
             });
             let base = token::Transfer {
@@ -130,6 +131,7 @@ impl BrioletteMint {
                 tags: request.tags.clone(),
                 // We bind the descriptor to the first transfer here.
                 previous_signature: Sha256::digest(desc.clone().unwrap().encode_to_vec()).to_vec(),
+                recipient_credential: vec![],
             };
             // TODO: Move to proto as a trait
             // Sign the transfer

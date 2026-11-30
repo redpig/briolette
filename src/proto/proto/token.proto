@@ -49,9 +49,21 @@ enum Version {
   V0 = 0;
 }
 
+// What a token is: an amount of value, or a ticket.
 message Descriptor {
   Version version = 1;
   Amount value = 2;
+  // Set instead of `value` for a ticket token: its group, its lifetime and
+  // the epoch it starts in (`created_on`), so its expiry is checkable from
+  // the base alone.
+  TicketData ticket = 3;
+}
+
+// The ticket mint keys for one ticket lifetime. A ticket token minted by one
+// of them must carry that lifetime.
+message TicketClass {
+  uint32 lifetime = 1;
+  repeated bytes mint_keys = 2;
 }
 
 message Tag {
@@ -68,6 +80,11 @@ message Transfer {
   repeated Tag tags = 2;
   // This is only populated during signing or verification, not for transport.
   bytes previous_signature = 3;  // Or digest(descriptor) for the 0th.
+  // For a ticket token, in place of `recipient`: the credential it moves to.
+  // The base mints it to its class's treasury, the first history entry
+  // issues it to its holder's credential (signed by the treasury), and any
+  // later entries are amendments by the holder, to the same credential.
+  bytes recipient_credential = 4;
 }
 
 message History {

@@ -195,24 +195,36 @@ impl History {
             .unwrap()
             .check(&allowed_ticket_keys, None, check_time)?;
 
-        let mut transfer = self.transfer.clone().unwrap();
+        if self.signed_by(bound_credential, previous_signature, group_public_key) {
+            return Ok(true);
+        }
+        return Err(BrioletteErrorCode::InvalidHistorySignature);
+    }
+
+    /// Whether the entry's signature is by `bound_credential` in the group,
+    /// over its transfer, with the previous signature as the basename.
+    fn signed_by(
+        &self,
+        bound_credential: &Vec<u8>,
+        previous_signature: &Vec<u8>,
+        group_public_key: &Vec<u8>,
+    ) -> bool {
+        let Some(mut transfer) = self.transfer.clone() else {
+            return false;
+        };
         transfer.previous_signature = previous_signature.clone();
         let transfer_serialized = transfer.encode_to_vec();
 
         // Re-insert the bound credential into the signature
         let mut signature = self.signature.clone();
         v0::inflate_signature(bound_credential, &mut signature);
-        let verified = v0::verify(
+        v0::verify(
             group_public_key,
             &Some(previous_signature.clone()),
             &Some(bound_credential.clone()),
             &signature,
             &transfer_serialized,
-        );
-        if verified {
-            return Ok(true);
-        }
-        return Err(BrioletteErrorCode::InvalidHistorySignature);
+        )
     }
 
     /// Checks the base's mint signature and its recipient ticket's
@@ -343,6 +355,7 @@ impl TokenTransfer for Token {
             recipient: Some(destination.clone()),
             tags: vec![],
             previous_signature: last_sig.clone(),
+            recipient_credential: vec![],
         };
         let serialized_transfer = transfer.encode_to_vec();
         let basename = Some(last_sig);
@@ -565,6 +578,249 @@ impl Token {
             }
         }
         Ok(current)
+    }
+}
+
+/// Checks a recoverable ECDSA signature, with its recovery byte appended,
+/// over `message` by one of `allowed_keys` (DER public keys).
+fn verify_recoverable(
+    message: &[u8],
+    signature: &[u8],
+    allowed_keys: &[Vec<u8>],
+) -> Result<(), BrioletteErrorCode> {
+    let (recovery, signature) = signature
+        .split_last()
+        .ok_or(BrioletteErrorCode::InvalidMissingFields)?;
+    let id = RecoveryId::try_from(*recovery)
+        .map_err(|_| BrioletteErrorCode::UnrecoverablePublicKey)?;
+    let signature = Signature::try_from(signature)
+        .map_err(|_| BrioletteErrorCode::UnparseableBaseSignature)?;
+    let key = VerifyingKey::recover_from_msg(message, &signature, id)
+        .map_err(|_| BrioletteErrorCode::UnrecoverablePublicKey)?;
+    let der = key
+        .to_public_key_der()
+        .map_err(|_| BrioletteErrorCode::UnparseablePublicKey)?
+        .as_bytes()
+        .to_vec();
+    if !allowed_keys.contains(&der) {
+        return Err(BrioletteErrorCode::UnknownMintPublicKey);
+    }
+    key.verify(message, &signature)
+        .map_err(|_| BrioletteErrorCode::InvalidBaseSignature)
+}
+
+/// A recoverable ECDSA signature over `message`, with its recovery byte
+/// appended, as token bases and tickets are signed.
+pub fn sign_recoverable(key: &p256::ecdsa::SigningKey, message: &[u8]) -> Vec<u8> {
+    use p256::ecdsa::signature::Signer;
+    let signature: Signature = key.sign(message);
+    let id = RecoveryId::trial_recovery_from_msg(key.verifying_key(), message, &signature)
+        .expect("a signature just made recovers its key");
+    let mut bytes = signature.to_vec();
+    bytes.push(id.to_byte());
+    bytes
+}
+
+/// Ticket tokens.
+///
+/// A ticket token's descriptor carries its group, lifetime and start epoch.
+/// Its base mints it, signed by a ticket mint key of its lifetime's class, to
+/// that class's treasury. The first history entry issues it to its holder's
+/// credential, signed by the treasury. Any later entries are amendments
+/// signed by the holder, to the same credential. Issuing one ticket twice
+/// is two entries under the base signature by the treasury, a fork like a
+/// double spend.
+impl Token {
+    /// Mints a ticket token to `treasury_credential`.
+    pub fn mint_ticket(
+        ticket: TicketData,
+        treasury_credential: &[u8],
+        mint_key: &p256::ecdsa::SigningKey,
+    ) -> Token {
+        let descriptor = Descriptor {
+            version: Version::V0.into(),
+            value: None,
+            ticket: Some(ticket),
+        };
+        let mut transfer = Transfer {
+            recipient: None,
+            tags: vec![],
+            previous_signature: Sha256::digest(descriptor.encode_to_vec()).to_vec(),
+            recipient_credential: treasury_credential.to_vec(),
+        };
+        let signature = sign_recoverable(mint_key, &transfer.encode_to_vec());
+        transfer.previous_signature.clear();
+        Token {
+            descriptor: Some(descriptor),
+            base: Some(History {
+                transfer: Some(transfer),
+                signature,
+            }),
+            history: vec![],
+        }
+    }
+
+    /// Issues a minted ticket token to `holder_credential`, signed by the
+    /// treasury it was minted to.
+    pub fn issue_ticket(
+        &mut self,
+        holder_credential: &[u8],
+        treasury_secret_key: &Vec<u8>,
+    ) -> Result<(), BrioletteErrorCode> {
+        if !self.history.is_empty() {
+            return Err(BrioletteErrorCode::InvalidTicketToken);
+        }
+        let treasury = self
+            .base
+            .as_ref()
+            .and_then(|b| b.transfer.as_ref())
+            .map(|t| t.recipient_credential.clone())
+            .ok_or(BrioletteErrorCode::InvalidMissingFields)?;
+        self.sign_ticket_entry(holder_credential, vec![], &treasury, treasury_secret_key)
+    }
+
+    /// Amends an issued ticket token with `tags`, signed by its holder.
+    pub fn amend_ticket(
+        &mut self,
+        tags: Vec<Tag>,
+        holder_secret_key: &Vec<u8>,
+    ) -> Result<(), BrioletteErrorCode> {
+        let holder = self
+            .history
+            .first()
+            .and_then(|h| h.transfer.as_ref())
+            .map(|t| t.recipient_credential.clone())
+            .ok_or(BrioletteErrorCode::InvalidTicketToken)?;
+        self.sign_ticket_entry(&holder, tags, &holder, holder_secret_key)
+    }
+
+    /// Appends an entry moving the ticket token to `recipient_credential`,
+    /// signed under `bound_credential` with the previous signature as the
+    /// basename.
+    fn sign_ticket_entry(
+        &mut self,
+        recipient_credential: &[u8],
+        tags: Vec<Tag>,
+        bound_credential: &Vec<u8>,
+        secret_key: &Vec<u8>,
+    ) -> Result<(), BrioletteErrorCode> {
+        let previous = self
+            .history
+            .last()
+            .or(self.base.as_ref())
+            .map(|h| h.signature.clone())
+            .ok_or(BrioletteErrorCode::InvalidMissingFields)?;
+        let mut transfer = Transfer {
+            recipient: None,
+            tags,
+            previous_signature: previous.clone(),
+            recipient_credential: recipient_credential.to_vec(),
+        };
+        let mut signature = vec![];
+        if !v0::sign(
+            &transfer.encode_to_vec(),
+            bound_credential,
+            secret_key,
+            &Some(previous),
+            false,
+            &mut signature,
+        ) {
+            return Err(BrioletteErrorCode::FailedToSignTokenTransfer);
+        }
+        v0::deflate_signature(&mut signature);
+        transfer.previous_signature.clear();
+        self.history.push(History {
+            transfer: Some(transfer),
+            signature,
+        });
+        Ok(())
+    }
+
+    /// The ticket token's ID: the hash of its base signature. It doesn't
+    /// change as the ticket is issued and amended.
+    pub fn ticket_id(&self) -> Option<Vec<u8>> {
+        self.base
+            .as_ref()
+            .map(|b| Sha256::digest(&b.signature).to_vec())
+    }
+
+    /// When a ticket token expires: its start epoch plus its lifetime.
+    pub fn ticket_expires_on(&self) -> Option<u64> {
+        let ticket = self.descriptor.as_ref()?.ticket.as_ref()?;
+        Some(ticket.created_on + ticket.lifetime as u64 * EPOCH_SECONDS as u64)
+    }
+
+    /// Checks an issued ticket token and returns its holder's credential:
+    /// - it is a ticket, minted by a mint key of the class for its lifetime;
+    /// - it was issued by the treasury it was minted to, whose credential is
+    ///   in one of `treasury_group_public_keys`;
+    /// - the holder's credential is in one of `ttc_group_public_keys`;
+    /// - every amendment is signed by the holder, to the same credential.
+    ///
+    /// Whether the ticket is current is checked separately, with
+    /// ticket_expires_on().
+    pub fn verify_ticket(
+        &self,
+        ticket_classes: &[TicketClass],
+        treasury_group_public_keys: &[Vec<u8>],
+        ttc_group_public_keys: &[Vec<u8>],
+    ) -> Result<Vec<u8>, BrioletteErrorCode> {
+        let invalid = BrioletteErrorCode::InvalidTicketToken;
+        let missing = BrioletteErrorCode::InvalidMissingFields;
+        let descriptor = self.descriptor.as_ref().ok_or(missing)?;
+        let ticket = descriptor.ticket.as_ref().ok_or(invalid)?;
+        if descriptor.value.is_some() {
+            return Err(invalid);
+        }
+        let base = self.base.as_ref().ok_or(missing)?;
+        let minted = base.transfer.as_ref().ok_or(missing)?;
+        if minted.recipient.is_some() || minted.recipient_credential.is_empty() {
+            return Err(invalid);
+        }
+        let mint_keys: Vec<Vec<u8>> = ticket_classes
+            .iter()
+            .filter(|c| c.lifetime == ticket.lifetime)
+            .flat_map(|c| c.mint_keys.iter().cloned())
+            .collect();
+        let mut signed = minted.clone();
+        signed.previous_signature = Sha256::digest(descriptor.encode_to_vec()).to_vec();
+        verify_recoverable(&signed.encode_to_vec(), &base.signature, &mint_keys)?;
+
+        // Issued by the treasury it was minted to.
+        let issue = self.history.first().ok_or(invalid)?;
+        let treasury = &minted.recipient_credential;
+        let holder = issue
+            .transfer
+            .as_ref()
+            .filter(|t| t.recipient.is_none() && !t.recipient_credential.is_empty())
+            .map(|t| &t.recipient_credential)
+            .ok_or(invalid)?;
+        let by_treasury = treasury_group_public_keys
+            .iter()
+            .any(|g| issue.signed_by(treasury, &base.signature, g));
+        if !by_treasury {
+            return Err(BrioletteErrorCode::InvalidHistorySignature);
+        }
+        let Some(ttc_group) = ttc_group_public_keys
+            .iter()
+            .find(|g| v0::credential_in_group(holder, g))
+        else {
+            return Err(BrioletteErrorCode::CredentialInvalidForGroup);
+        };
+
+        // Amendments: by the holder, to the same credential.
+        let mut previous = &issue.signature;
+        for entry in &self.history[1..] {
+            let to = entry.transfer.as_ref().ok_or(missing)?;
+            if to.recipient.is_some() || &to.recipient_credential != holder {
+                return Err(invalid);
+            }
+            if !entry.signed_by(holder, previous, ttc_group) {
+                return Err(BrioletteErrorCode::InvalidHistorySignature);
+            }
+            previous = &entry.signature;
+        }
+        Ok(holder.clone())
     }
 }
 
@@ -801,7 +1057,7 @@ mod tests {
 
     fn split_token(value: Amount, splits: Vec<Vec<Amount>>) -> Token {
         Token {
-            descriptor: Some(Descriptor { version: 0, value: Some(value) }),
+            descriptor: Some(Descriptor { version: 0, value: Some(value), ticket: None }),
             base: None,
             history: splits
                 .into_iter()
@@ -813,6 +1069,7 @@ mod tests {
                             .map(|a| Tag { value: Some(tag::Value::SplitValue(a)) })
                             .collect(),
                         previous_signature: vec![],
+                        recipient_credential: vec![],
                     }),
                     signature: vec![],
                 })
@@ -936,6 +1193,7 @@ pub mod test_support {
         pub fn mint(&self, whole: i32, to: &SignedTicket) -> Token {
             let descriptor = Descriptor {
                 version: 0,
+                ticket: None,
                 value: Some(Amount {
                     whole,
                     fractional: 0,
@@ -946,6 +1204,7 @@ pub mod test_support {
                 recipient: Some(to.clone()),
                 tags: vec![],
                 previous_signature: Sha256::digest(descriptor.encode_to_vec()).to_vec(),
+                recipient_credential: vec![],
             };
             let signature = ecdsa_sign(&self.mint, &transfer.encode_to_vec());
             transfer.previous_signature.clear();
@@ -1000,12 +1259,7 @@ pub mod test_support {
     }
 
     pub fn ecdsa_sign(key: &SigningKey, message: &[u8]) -> Vec<u8> {
-        let signature: Signature = key.sign(message);
-        let id =
-            RecoveryId::trial_recovery_from_msg(key.verifying_key(), message, &signature).unwrap();
-        let mut bytes = signature.to_vec();
-        bytes.push(id.to_byte());
-        bytes
+        sign_recoverable(key, message)
     }
 
     /// The next transfer of `token` to `to`, signed by `sk`, optionally a
@@ -1027,6 +1281,7 @@ pub mod test_support {
             recipient: Some(to.clone()),
             tags,
             previous_signature: last.signature.clone(),
+            recipient_credential: vec![],
         };
         let mut signature = vec![];
         assert!(v0::sign(
@@ -1255,5 +1510,283 @@ mod evidence_tests {
         let three = vec![split(4, b"a"), split(6, b"b"), split(4, b"c")];
         let pseudonym = v0::pseudonym(&three[0].signature).unwrap();
         assert_eq!(s.verify(&s.evidence(three, false)), Ok(pseudonym));
+    }
+}
+
+#[cfg(test)]
+mod ticket_tests {
+    use super::test_support::der;
+    use super::*;
+    use p256::ecdsa::SigningKey;
+    use rand::rngs::OsRng;
+
+    /// An ECDAA issuer and one member of its group.
+    struct Group {
+        isk: Vec<u8>,
+        gpk: Vec<u8>,
+    }
+
+    impl Group {
+        fn new() -> Self {
+            let (mut isk, mut gpk) = (vec![], vec![]);
+            assert!(v0::generate_issuer_keypair(&mut isk, &mut gpk));
+            Group { isk, gpk }
+        }
+
+        /// A member's credential and secret key.
+        fn member(&self, nonce: &[u8]) -> (Vec<u8>, Vec<u8>) {
+            let (mut sk, mut pk, mut cred, mut sig) = (vec![], vec![], vec![], vec![]);
+            assert!(v0::generate_wallet_keypair(&nonce.to_vec(), &mut sk, &mut pk));
+            assert!(v0::issue_credential(&pk, &self.isk, &nonce.to_vec(), &mut cred, &mut sig));
+            (cred, sk)
+        }
+    }
+
+    /// A lifetime class's mint key and treasury, and a holder in the TTC
+    /// group.
+    struct Setup {
+        mint: SigningKey,
+        classes: Vec<TicketClass>,
+        treasuries: Group,
+        treasury: (Vec<u8>, Vec<u8>),
+        ttc: Group,
+        holder: (Vec<u8>, Vec<u8>),
+        holder_credential: Vec<u8>,
+    }
+
+    const LIFETIME: u32 = 7;
+
+    fn setup() -> Setup {
+        let mint = SigningKey::random(&mut OsRng);
+        let classes = vec![TicketClass {
+            lifetime: LIFETIME,
+            mint_keys: vec![der(&mint)],
+        }];
+        let treasuries = Group::new();
+        let treasury = treasuries.member(b"treasury");
+        let ttc = Group::new();
+        let holder = ttc.member(b"holder");
+        let mut holder_credential = vec![];
+        assert!(v0::randomize_credential(&holder.0, &mut holder_credential));
+        Setup {
+            mint,
+            classes,
+            treasuries,
+            treasury,
+            ttc,
+            holder,
+            holder_credential,
+        }
+    }
+
+    fn ticket_data(lifetime: u32) -> TicketData {
+        TicketData {
+            group_number: 3,
+            lifetime,
+            created_on: 1_000,
+        }
+    }
+
+    impl Setup {
+        fn minted(&self, lifetime: u32) -> Token {
+            Token::mint_ticket(ticket_data(lifetime), &self.treasury.0, &self.mint)
+        }
+
+        fn issued(&self) -> Token {
+            let mut ticket = self.minted(LIFETIME);
+            ticket
+                .issue_ticket(&self.holder_credential, &self.treasury.1)
+                .unwrap();
+            ticket
+        }
+
+        fn verify(&self, ticket: &Token) -> Result<Vec<u8>, BrioletteErrorCode> {
+            ticket.verify_ticket(
+                &self.classes,
+                &[self.treasuries.gpk.clone()],
+                &[self.ttc.gpk.clone()],
+            )
+        }
+    }
+
+    #[test]
+    fn an_issued_ticket_names_its_holder() {
+        let s = setup();
+        let mut ticket = s.issued();
+        assert_eq!(s.verify(&ticket), Ok(s.holder_credential.clone()));
+        let id = ticket.ticket_id().unwrap();
+        assert_eq!(id, Sha256::digest(&ticket.base.as_ref().unwrap().signature).to_vec());
+        assert_eq!(ticket.ticket_expires_on(), Some(1_000 + 7 * 86_400));
+
+        // Amendments by the holder keep the ticket, its ID and its holder.
+        let tag = Tag {
+            value: Some(tag::Value::TrimmedFrom(b"amendment".to_vec())),
+        };
+        ticket.amend_ticket(vec![tag.clone()], &s.holder.1).unwrap();
+        ticket.amend_ticket(vec![tag], &s.holder.1).unwrap();
+        assert_eq!(s.verify(&ticket), Ok(s.holder_credential.clone()));
+        assert_eq!(ticket.ticket_id(), Some(id));
+        assert_eq!(ticket.history.len(), 3);
+    }
+
+    #[test]
+    fn a_ticket_must_be_minted_by_its_lifetimes_class() {
+        let s = setup();
+        // Minted, but not yet issued.
+        assert_eq!(
+            s.verify(&s.minted(LIFETIME)),
+            Err(BrioletteErrorCode::InvalidTicketToken)
+        );
+        // A class's key can't mint another lifetime.
+        let mut other_lifetime = s.minted(LIFETIME + 1);
+        other_lifetime
+            .issue_ticket(&s.holder_credential, &s.treasury.1)
+            .unwrap();
+        assert_eq!(
+            s.verify(&other_lifetime),
+            Err(BrioletteErrorCode::UnknownMintPublicKey)
+        );
+        // Nor can a lifetime be changed after minting.
+        let mut altered = s.issued();
+        altered.descriptor.as_mut().unwrap().ticket.as_mut().unwrap().lifetime = LIFETIME + 1;
+        assert!(s.verify(&altered).is_err());
+        altered.descriptor.as_mut().unwrap().ticket.as_mut().unwrap().lifetime = LIFETIME;
+        altered.descriptor.as_mut().unwrap().ticket.as_mut().unwrap().created_on += 1;
+        assert!(s.verify(&altered).is_err());
+        // A ticket isn't a coin.
+        let mut valued = s.issued();
+        valued.descriptor.as_mut().unwrap().value = Some(Amount {
+            whole: 1,
+            fractional: 0,
+            code: 0,
+        });
+        assert_eq!(s.verify(&valued), Err(BrioletteErrorCode::InvalidTicketToken));
+    }
+
+    #[test]
+    fn only_the_treasury_issues_and_only_to_a_ttc_credential() {
+        let s = setup();
+        // Another member of the treasury group can't issue the treasury's
+        // ticket.
+        let other = s.treasuries.member(b"other treasury");
+        let mut ticket = s.minted(LIFETIME);
+        ticket.issue_ticket(&s.holder_credential, &other.1).unwrap();
+        assert_eq!(s.verify(&ticket), Err(BrioletteErrorCode::InvalidHistorySignature));
+        // The treasury must be in a treasury group.
+        let ticket = s.issued();
+        let wrong_group = ticket.verify_ticket(&s.classes, &[s.ttc.gpk.clone()], &[s.ttc.gpk.clone()]);
+        assert_eq!(wrong_group, Err(BrioletteErrorCode::InvalidHistorySignature));
+        // The holder's credential must be in the TTC group.
+        let mut ticket = s.minted(LIFETIME);
+        let outsider = Group::new().member(b"outsider");
+        ticket.issue_ticket(&outsider.0, &s.treasury.1).unwrap();
+        assert_eq!(s.verify(&ticket), Err(BrioletteErrorCode::CredentialInvalidForGroup));
+        // A ticket is issued once.
+        let mut ticket = s.issued();
+        assert_eq!(
+            ticket.issue_ticket(&s.holder_credential, &s.treasury.1),
+            Err(BrioletteErrorCode::InvalidTicketToken)
+        );
+    }
+
+    #[test]
+    fn amendments_are_the_holders_and_keep_its_credential() {
+        let s = setup();
+        // Signed by someone else.
+        let mut ticket = s.issued();
+        let other = s.ttc.member(b"other holder");
+        ticket.amend_ticket(vec![], &other.1).unwrap();
+        assert_eq!(s.verify(&ticket), Err(BrioletteErrorCode::InvalidHistorySignature));
+        // Moving the ticket to another credential.
+        let mut ticket = s.issued();
+        let mut other_credential = vec![];
+        assert!(v0::randomize_credential(&s.holder.0, &mut other_credential));
+        ticket
+            .sign_ticket_entry(&other_credential, vec![], &s.holder_credential, &s.holder.1)
+            .unwrap();
+        assert_eq!(s.verify(&ticket), Err(BrioletteErrorCode::InvalidTicketToken));
+        // Out of order: an amendment's basename is the entry before it.
+        let mut ticket = s.issued();
+        ticket.amend_ticket(vec![], &s.holder.1).unwrap();
+        ticket.amend_ticket(vec![], &s.holder.1).unwrap();
+        ticket.history.swap(1, 2);
+        assert_eq!(s.verify(&ticket), Err(BrioletteErrorCode::InvalidHistorySignature));
+    }
+
+    /// Appends an entry with `transfer`, signed under `bound` with the
+    /// previous signature as the basename.
+    fn push_signed(ticket: &mut Token, mut transfer: Transfer, bound: &Vec<u8>, sk: &Vec<u8>) {
+        let previous = ticket.history.last().or(ticket.base.as_ref()).unwrap().signature.clone();
+        transfer.previous_signature = previous.clone();
+        let mut signature = vec![];
+        assert!(v0::sign(&transfer.encode_to_vec(), bound, sk, &Some(previous), false, &mut signature));
+        v0::deflate_signature(&mut signature);
+        transfer.previous_signature.clear();
+        ticket.history.push(History {
+            transfer: Some(transfer),
+            signature,
+        });
+    }
+
+    #[test]
+    fn a_tickets_entries_name_credentials_not_tickets() {
+        let s = setup();
+        // A base naming a recipient ticket.
+        let descriptor = Descriptor {
+            version: 0,
+            value: None,
+            ticket: Some(ticket_data(LIFETIME)),
+        };
+        let mut base = Transfer {
+            recipient: Some(SignedTicket::default()),
+            tags: vec![],
+            previous_signature: Sha256::digest(descriptor.encode_to_vec()).to_vec(),
+            recipient_credential: s.treasury.0.clone(),
+        };
+        let signature = sign_recoverable(&s.mint, &base.encode_to_vec());
+        base.previous_signature.clear();
+        let mut ticket = Token {
+            descriptor: Some(descriptor),
+            base: Some(History {
+                transfer: Some(base),
+                signature,
+            }),
+            history: vec![],
+        };
+        ticket.issue_ticket(&s.holder_credential, &s.treasury.1).unwrap();
+        assert_eq!(s.verify(&ticket), Err(BrioletteErrorCode::InvalidTicketToken));
+
+        // An issue naming a recipient ticket, or no credential.
+        for (recipient, credential) in [
+            (Some(SignedTicket::default()), s.holder_credential.clone()),
+            (None, vec![]),
+        ] {
+            let mut ticket = s.minted(LIFETIME);
+            let issue = Transfer {
+                recipient,
+                recipient_credential: credential,
+                ..Default::default()
+            };
+            push_signed(&mut ticket, issue, &s.treasury.0, &s.treasury.1);
+            assert_eq!(s.verify(&ticket), Err(BrioletteErrorCode::InvalidTicketToken));
+        }
+    }
+
+    #[test]
+    fn issuing_one_ticket_twice_is_a_detectable_fork() {
+        let s = setup();
+        let minted = s.minted(LIFETIME);
+        let (mut a, mut b) = (minted.clone(), minted);
+        let other_holder = s.ttc.member(b"second holder");
+        a.issue_ticket(&s.holder_credential, &s.treasury.1).unwrap();
+        b.issue_ticket(&other_holder.0, &s.treasury.1).unwrap();
+        assert!(s.verify(&a).is_ok() && s.verify(&b).is_ok());
+        // Both issues are the treasury's signatures under the base signature,
+        // so they carry the same pseudonym, like a double spend.
+        assert_ne!(a.history[0].signature, b.history[0].signature);
+        assert_eq!(
+            v0::pseudonym(&a.history[0].signature),
+            v0::pseudonym(&b.history[0].signature)
+        );
     }
 }

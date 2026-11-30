@@ -1754,6 +1754,7 @@ mod tests {
                 value: Some(token::tag::Value::SplitValue(split_amount)),
             }],
             previous_signature: last_sig.clone(),
+            recipient_credential: vec![],
         };
         let serialized_transfer = transfer.encode_to_vec();
         let basename = Some(last_sig);
