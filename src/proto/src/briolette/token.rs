@@ -302,6 +302,26 @@ impl Amount {
 }
 
 impl Token {
+    /// The ticket of the token's current holder: the recipient of its latest
+    /// transfer, or of its base if it hasn't been transferred.
+    pub fn holder_ticket(&self) -> Option<&Token> {
+        let latest = self.history.last().or(self.base.as_ref())?;
+        self.linked_token(latest.transfer.as_ref()?.recipient_ticket()?)
+    }
+
+    /// The ticket of the holder that signed the token's latest transfer: the
+    /// recipient of the transfer before it, or of the base. None if the token
+    /// hasn't been transferred.
+    pub fn sender_ticket(&self) -> Option<&Token> {
+        let n = self.history.len();
+        let signer = match n {
+            0 => return None,
+            1 => self.base.as_ref()?,
+            _ => &self.history[n - 2],
+        };
+        self.linked_token(signer.transfer.as_ref()?.recipient_ticket()?)
+    }
+
     /// Returns the effective amount of the token after applying any SplitValue
     /// tags across its transfer history, or None if the descriptor value or any
     /// split tag in the history is missing or invalid.
@@ -1165,6 +1185,52 @@ mod tests {
         let mut none = split_token(v, vec![]);
         none.descriptor.as_mut().unwrap().fields.clear();
         assert_eq!(none.effective_amount(), None);
+    }
+
+    /// An unsigned ticket token issued to `credential`.
+    fn ticket_for(credential: &[u8]) -> Token {
+        Token {
+            base: Some(History {
+                transfer: Some(Transfer::to_credential(b"treasury".to_vec(), vec![])),
+                signature: [b"minted for ".as_slice(), credential].concat(),
+            }),
+            history: vec![History {
+                transfer: Some(Transfer::to_credential(credential.to_vec(), vec![])),
+                signature: vec![],
+            }],
+            ..Default::default()
+        }
+    }
+
+    /// Moves `token` to a ticket issued to `credential`, which it then
+    /// carries.
+    fn to(token: &mut Token, credential: &[u8]) -> History {
+        let ticket = ticket_for(credential);
+        token.link(&ticket);
+        History {
+            transfer: Some(Transfer::to_ticket(ticket.id().unwrap(), vec![])),
+            signature: vec![],
+        }
+    }
+
+    #[test]
+    fn holder_and_sender_tickets() {
+        let credential = |t: Option<&Token>| t.and_then(|t| t.ticket_holder()).cloned();
+        let mut token = Token::default();
+        token.base = Some(to(&mut token, b"minted-to"));
+        assert_eq!(credential(token.holder_ticket()), Some(b"minted-to".to_vec()));
+        assert_eq!(token.sender_ticket(), None);
+        let first = to(&mut token, b"first");
+        token.history.push(first);
+        assert_eq!(credential(token.holder_ticket()), Some(b"first".to_vec()));
+        assert_eq!(credential(token.sender_ticket()), Some(b"minted-to".to_vec()));
+        let second = to(&mut token, b"second");
+        token.history.push(second);
+        assert_eq!(credential(token.holder_ticket()), Some(b"second".to_vec()));
+        assert_eq!(credential(token.sender_ticket()), Some(b"first".to_vec()));
+        // A ticket the coin doesn't carry isn't found.
+        token.linked.clear();
+        assert_eq!(token.holder_ticket(), None);
     }
 }
 

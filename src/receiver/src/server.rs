@@ -318,6 +318,11 @@ impl BrioletteReceiver {
                 reply.accept = false;
                 return Ok(reply);
             }
+            if self.wallet.read().unwrap().payer_ticket_revoked(&method.tokens, false) {
+                error!("proposal from a payer whose ticket group is revoked");
+                reply.accept = false;
+                return Ok(reply);
+            }
             for token in method.tokens.iter() {
                 let Some(effective) = token.effective_amount() else {
                     error!("proposal had token with invalid effective amount!");
@@ -392,6 +397,11 @@ impl BrioletteReceiver {
         // TODO: we forcibly validate, but that is not expected.
         if self.wallet.read().unwrap().verify_tokens(&request.tokens) == false {
             error!("proposal had invalid tokens!");
+            reply.accepted = false;
+            return Ok(reply);
+        }
+        if self.wallet.read().unwrap().payer_ticket_revoked(&request.tokens, true) {
+            error!("transfer from a payer whose ticket group is revoked");
             reply.accepted = false;
             return Ok(reply);
         }
