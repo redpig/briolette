@@ -1279,6 +1279,7 @@ mod tests {
                     group_number,
                     lifetime: 1,
                     created_on: 0,
+                    nonce: vec![],
                 }),
             }),
             signature: vec![],
@@ -1291,6 +1292,7 @@ mod tests {
                 recipient: Some(ticket),
                 tags: vec![],
                 previous_signature: vec![],
+                recipient_credential: vec![],
             }),
             signature: vec![],
         }
@@ -1314,6 +1316,7 @@ mod tests {
             descriptor: None,
             base: Some(transferred_to(ticket_in_group(b"earlier", 3))),
             history: vec![transferred_to(ticket_in_group(b"payer", 7))],
+            linked: vec![],
         };
         let mut transferred = proposed.clone();
         transferred.history.push(transferred_to(ticket_in_group(b"us", 9)));
@@ -1329,6 +1332,7 @@ mod tests {
             descriptor: None,
             base: Some(transferred_to(ticket_in_group(b"payer", 7))),
             history: vec![],
+            linked: vec![],
         };
         assert!(!open.payer_ticket_revoked(&[token], false));
     }

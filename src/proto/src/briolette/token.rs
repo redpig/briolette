@@ -1385,6 +1385,7 @@ mod tests {
                 recipient: Some(ticket_for(credential)),
                 tags: vec![],
                 previous_signature: vec![],
+                recipient_credential: vec![],
             }),
             signature: vec![],
         }
@@ -1397,6 +1398,7 @@ mod tests {
             descriptor: None,
             base: Some(to(b"minted-to")),
             history: vec![],
+            linked: vec![],
         };
         assert_eq!(credential(token.holder_ticket()), Some(b"minted-to".to_vec()));
         assert_eq!(token.sender_ticket(), None);
