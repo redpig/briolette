@@ -20,7 +20,8 @@ use briolette_proto::briolette::clerk::{
 use briolette_proto::briolette::Version;
 use briolette_proto::briolette::{Error as BrioletteError, ErrorCode as BrioletteErrorCode};
 use briolette_proto::BrioletteClientHelper;
-use rand::Rng;
+use briolette_proto::group_bitfield;
+use rand::seq::SliceRandom;
 
 use prost::Message;
 use std::path::{Path, PathBuf};
@@ -143,9 +144,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             v0::randomize_credential(&ttc_cred, &mut credential),
             "failed to randomize the wallet ttc credential!"
         );
-        // Group count
-        let max_groups = eu.data.clone().unwrap().group_bitfield.len() * 8;
-        let group_number: u32 = rng.gen_range(0..max_groups) as u32;
+        // A random group that isn't revoked.
+        let group_number = *group_bitfield::usable_groups(&eu.data.clone().unwrap().group_bitfield)
+            .choose(&mut rng)
+            .expect("every ticket group is revoked");
         let tr = TicketRequest {
             credential,
             group_number,

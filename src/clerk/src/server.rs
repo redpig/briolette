@@ -20,6 +20,7 @@ use briolette_proto::briolette::token::{SignedTicket, Ticket, TicketData};
 use briolette_proto::briolette::tokenmap::token_map_client::TokenMapClient;
 use briolette_proto::briolette::tokenmap::{LinkableSignature, StoreTicketsRequest};
 use briolette_proto::briolette::{Error as BrioletteError, ErrorCode as BrioletteErrorCode};
+use briolette_proto::group_bitfield;
 use briolette_proto::BrioletteClientHelper;
 
 use briolette_proto::briolette::Version;
@@ -229,6 +230,17 @@ impl BrioletteClerk {
         // A. Check if it is in the TTC GPK
         // B. Create and sign a ticket!
         for ticket_req in &request.requests.clone().unwrap().request {
+            // The group must be one the epoch covers, and not revoked.
+            if ticket_req.group_number >= group_bitfield::group_count(&ed.group_bitfield) {
+                return Err(BrioletteError {
+                    code: BrioletteErrorCode::InvalidTicketGroup.into(),
+                });
+            }
+            if group_bitfield::is_revoked(&ed.group_bitfield, ticket_req.group_number) {
+                return Err(BrioletteError {
+                    code: BrioletteErrorCode::TicketGroupRevoked.into(),
+                });
+            }
             let ticket = Ticket {
                 credential: ticket_req.credential.clone(),
                 tags: Some(TicketData {
@@ -492,5 +504,78 @@ mod tests {
             .await
             .unwrap_err();
         assert_ne!(err.code, refused);
+    }
+
+    /// A NAC group, and a ticket request signed by one of its members.
+    fn signed_ticket_request(ttc_gpk: &[u8], groups: &[u32]) -> (Vec<u8>, GetTicketsRequest) {
+        let (mut isk, mut gpk, mut sk, mut pk) = (vec![], vec![], vec![], vec![]);
+        assert!(v0::generate_issuer_keypair(&mut isk, &mut gpk));
+        let nonce = b"nac-member".to_vec();
+        assert!(v0::generate_wallet_keypair(&nonce, &mut sk, &mut pk));
+        let (mut cred, mut cred_sig) = (vec![], vec![]);
+        assert!(v0::issue_credential(
+            &pk,
+            &isk,
+            &nonce,
+            &mut cred,
+            &mut cred_sig
+        ));
+        let requests = TicketRequests {
+            request: groups
+                .iter()
+                .map(|g| TicketRequest {
+                    credential: vec![],
+                    group_number: *g,
+                })
+                .collect(),
+        };
+        let basename = Some(0u64.to_le_bytes().to_vec());
+        let mut nac_signature = vec![];
+        assert!(v0::sign(
+            &requests.encode_to_vec(),
+            &cred,
+            &sk,
+            &basename,
+            true,
+            &mut nac_signature
+        ));
+        let request = GetTicketsRequest {
+            version: Version::Current.into(),
+            known_epoch: 0,
+            nac_public_key: gpk.clone(),
+            ttc_public_key: ttc_gpk.to_vec(),
+            requests: Some(requests),
+            nac_signature,
+        };
+        (gpk, request)
+    }
+
+    #[tokio::test]
+    async fn tickets_are_refused_in_revoked_or_uncovered_groups() {
+        let ttc_gpk = b"ttc-group".to_vec();
+        let mut bitfield = vec![0u8; group_bitfield::bytes_for(64)];
+        assert!(group_bitfield::revoke(&mut bitfield, 3));
+        for (group, expected) in [
+            (3, BrioletteErrorCode::TicketGroupRevoked),
+            (64, BrioletteErrorCode::InvalidTicketGroup),
+            // Past the group checks, the empty credential isn't in the TTC group.
+            (4, BrioletteErrorCode::CredentialInvalidForGroup),
+        ] {
+            let (nac_gpk, request) = signed_ticket_request(&ttc_gpk, &[group]);
+            let clerk = clerk_with(
+                vec![GroupPolicy {
+                    nac_group_public_key: nac_gpk,
+                    ticket_lifetime: 7,
+                }],
+                &ttc_gpk,
+            );
+            clerk.epoch_update.write().unwrap().as_mut().unwrap().data = Some(EpochData {
+                epoch: 0,
+                group_bitfield: bitfield.clone(),
+                ..Default::default()
+            });
+            let err = clerk.get_tickets_impl(&request).await.unwrap_err();
+            assert_eq!(err.code, i32::from(expected), "group {group}");
+        }
     }
 }

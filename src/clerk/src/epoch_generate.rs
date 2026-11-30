@@ -21,6 +21,7 @@ use briolette_proto::briolette::tokenmap::token_map_client::TokenMapClient;
 use briolette_proto::briolette::tokenmap::{RevocationDataRequest, SelectGroup};
 use briolette_proto::briolette::{Error as BrioletteError, ErrorCode as BrioletteErrorCode};
 use briolette_proto::briolette::{ServiceMapInterface, ServiceName};
+use briolette_proto::group_bitfield;
 use briolette_proto::BrioletteClientHelper;
 use clap::Parser as ClapParser;
 use log::*;
@@ -51,18 +52,16 @@ async fn get_revoked_groups(
         trace!("Calling tokenmap: {:?}", request);
         let response = client.revocation_data(request).await?;
         debug!("Response: {:?}", response);
-        let mut groups: Vec<u8> = vec![];
-        groups.resize(group_max as usize, 0);
+        let mut groups = vec![0u8; group_bitfield::bytes_for(group_max)];
         let msg = response.into_inner();
         for entry in msg.entries.iter() {
             if let Some(data) = entry.data.as_ref() {
                 for group in data.groups.iter() {
-                    if group.expiration > now {
-                        let byte: usize = (group.number % 8) as usize;
-                        let bit = group.number / 8;
-                        let mut val: u8 = groups[byte];
-                        val |= 1 << bit;
-                        groups[byte] = val;
+                    if group.expiration > now && !group_bitfield::revoke(&mut groups, group.number) {
+                        warn!(
+                            "ignoring revoked group {} outside 0..{}",
+                            group.number, group_max
+                        );
                     }
                 }
             }
@@ -136,7 +135,7 @@ async fn make_epoch_update(args: &Args) -> EpochUpdate {
         .add(ServiceName::Tokenmap, &args.tokenmap_uri);
 
     // Compute the ceil of the division.
-    let group_bytes: usize = ((args.group_max + u8::BITS - 1) / u8::BITS) as usize;
+    let group_bytes = group_bitfield::bytes_for(args.group_max);
     let group_bitfield: Vec<u8>;
     let window = now - (now % eed.epoch_seconds);
     if let Ok(groups) = get_revoked_groups(args.group_max, window, &args.tokenmap_uri).await {

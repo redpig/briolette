@@ -40,7 +40,8 @@ use p256::{
     pkcs8::DecodePublicKey,
     PublicKey,
 };
-use rand::Rng;
+use briolette_proto::group_bitfield;
+use rand::seq::SliceRandom;
 use sha2::{Digest, Sha256};
 
 use async_trait::async_trait;
@@ -405,11 +406,15 @@ impl Wallet for WalletData {
                 ),
                 "failed to randomize the wallet ttc credential!"
             );
-            // Group count
-            let max_groups = self.epoch.group_bitfield.len() * 8;
+            // A random group that isn't revoked.
             // TODO: Inject to seedable.
             let mut rng = rand::thread_rng();
-            let group_number: u32 = rng.gen_range(0..max_groups) as u32;
+            let Some(group_number) =
+                group_bitfield::usable_groups(&self.epoch.group_bitfield).choose(&mut rng).copied()
+            else {
+                error!("every ticket group is revoked");
+                return false;
+            };
             let tr = TicketRequest {
                 credential,
                 group_number,
