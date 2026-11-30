@@ -15,7 +15,8 @@
 use briolette_crypto::v0;
 use briolette_proto::briolette::clerk::clerk_client::ClerkClient;
 use briolette_proto::briolette::clerk::{
-    EpochRequest, EpochUpdate, EpochVerify, GetTicketsRequest, TicketRequest, TicketRequests,
+    ChallengeResponse, EpochRequest, EpochUpdate, EpochVerify, GetTicketsRequest, TicketRequest,
+    TicketRequests,
 };
 use briolette_proto::briolette::mint::mint_client::MintClient;
 use briolette_proto::briolette::mint::GetTokensRequest;
@@ -119,6 +120,52 @@ pub struct Epoch {
     epoch_signing_keys: Vec<Vec<u8>>,
     ticket_signing_keys: Vec<Vec<u8>>,
     mint_signing_keys: Vec<Vec<u8>>,
+    // Open double-spend challenges the wallet must answer to get tickets.
+    #[serde(default)]
+    double_spend_challenges: Vec<Challenge>,
+}
+
+/// An open double-spend challenge (DoubleSpendChallenge): the wallet answers
+/// it when its NAC group is the challenged one. The double spender's
+/// pseudonym isn't needed to answer, so it isn't kept.
+#[derive(Debug, PartialEq, Clone, Default, Serialize, Deserialize)]
+pub struct Challenge {
+    basename: Vec<u8>,
+    nac_group_public_key: Vec<u8>,
+    expires_on: u64,
+}
+
+/// Answers to the challenges open at `now` for `nac_group_public_key`: for
+/// each, one TTC signature per ticket request, under that request's
+/// credential, with the challenge's basename, over `requests`.
+fn double_spend_challenge_responses(
+    challenges: &[Challenge],
+    nac_group_public_key: &[u8],
+    now: u64,
+    requests: &TicketRequests,
+    ttc_secret_key: &Vec<u8>,
+) -> Option<Vec<ChallengeResponse>> {
+    let message = requests.encode_to_vec();
+    challenges
+        .iter()
+        .filter(|c| c.nac_group_public_key == nac_group_public_key && c.expires_on > now)
+        .map(|c| {
+            let basename = Some(c.basename.clone());
+            let signatures = requests
+                .request
+                .iter()
+                .map(|r| {
+                    let mut signature = vec![];
+                    v0::sign(&message, &r.credential, ttc_secret_key, &basename, false, &mut signature)
+                        .then_some(signature)
+                })
+                .collect::<Option<Vec<_>>>()?;
+            Some(ChallengeResponse {
+                basename: c.basename.clone(),
+                signatures,
+            })
+        })
+        .collect()
 }
 
 #[derive(Debug, PartialEq, Clone, Default, Serialize, Deserialize)]
@@ -424,13 +471,25 @@ impl Wallet for WalletData {
             &mut signature
         ));
 
+        let nac_public_key = self.network_credential.group_public_key.clone().unwrap();
+        let Some(challenge_responses) = double_spend_challenge_responses(
+            &self.epoch.double_spend_challenges,
+            &nac_public_key,
+            self.epoch.epoch,
+            &requests,
+            &self.transfer_credential.secret_key,
+        ) else {
+            error!("could not answer the double-spend challenges");
+            return false;
+        };
         let request = GetTicketsRequest {
             version: Version::Current.into(),
             known_epoch: self.epoch.epoch,
-            nac_public_key: self.network_credential.group_public_key.clone().unwrap(),
+            nac_public_key,
             ttc_public_key: self.transfer_credential.group_public_key.clone().unwrap(),
             requests: Some(requests),
             nac_signature: signature,
+            challenge_responses,
         };
         if let Ok(mut client) = ClerkClient::multiconnect(&self.clerk_uri).await {
             match client.get_tickets(request).await {
@@ -564,6 +623,15 @@ impl Wallet for WalletData {
             self.epoch.epoch_signing_keys = extended.epoch_signing_keys.clone();
             self.epoch.ticket_signing_keys = extended.ticket_signing_keys.clone();
             self.epoch.mint_signing_keys = extended.mint_signing_keys.clone();
+            self.epoch.double_spend_challenges = extended
+                .double_spend_challenges
+                .iter()
+                .map(|c| Challenge {
+                    basename: c.basename.clone(),
+                    nac_group_public_key: c.nac_group_public_key.clone(),
+                    expires_on: c.expires_on,
+                })
+                .collect();
         }
         return true;
     }
@@ -1092,6 +1160,69 @@ mod tests {
         wd.clerk_uri = setup_clerk(&tmp, &tokenmap_uri).await.unwrap();
         assert_eq!(wd.synchronize().await, true);
         teardown();
+    }
+
+    #[test]
+    fn wallet_answers_pass_the_clerks_double_spend_check() {
+        use briolette_clerk::server::check_double_spend_challenges;
+        use briolette_proto::briolette::clerk::DoubleSpendChallenge;
+        let (mut isk, mut gpk) = (vec![], vec![]);
+        assert!(v0::generate_issuer_keypair(&mut isk, &mut gpk));
+        let member = |nonce: &[u8]| {
+            let (mut sk, mut pk, mut cred, mut sig) = (vec![], vec![], vec![], vec![]);
+            assert!(v0::generate_wallet_keypair(&nonce.to_vec(), &mut sk, &mut pk));
+            assert!(v0::issue_credential(&pk, &isk, &nonce.to_vec(), &mut cred, &mut sig));
+            (cred, sk)
+        };
+        let (spender, honest) = (member(b"spender"), member(b"honest"));
+        let basename = b"sig-before-the-double-spend".to_vec();
+        let mut ds = vec![];
+        assert!(v0::sign(&b"x".to_vec(), &spender.0, &spender.1, &Some(basename.clone()), true, &mut ds));
+        let nac_group = b"nac-group".to_vec();
+        let challenge = DoubleSpendChallenge {
+            basename: basename.clone(),
+            pseudonym: v0::pseudonym(&ds).unwrap(),
+            nac_group_public_key: nac_group.clone(),
+            expires_on: 2_000,
+        };
+        let stored = vec![Challenge {
+            basename: basename.clone(),
+            nac_group_public_key: nac_group.clone(),
+            expires_on: 2_000,
+        }];
+        let request_from = |(cred, sk): &(Vec<u8>, Vec<u8>)| {
+            let requests = TicketRequests {
+                request: (0..3)
+                    .map(|_| {
+                        let mut credential = vec![];
+                        assert!(v0::randomize_credential(cred, &mut credential));
+                        TicketRequest { credential, group_number: 0 }
+                    })
+                    .collect(),
+            };
+            let challenge_responses =
+                double_spend_challenge_responses(&stored, &nac_group, 1_000, &requests, sk).unwrap();
+            GetTicketsRequest {
+                version: Version::Current.into(),
+                known_epoch: 1_000,
+                nac_public_key: nac_group.clone(),
+                ttc_public_key: gpk.clone(),
+                requests: Some(requests),
+                nac_signature: vec![],
+                challenge_responses,
+            }
+        };
+        assert_eq!(check_double_spend_challenges(&[challenge.clone()], 1_000, &request_from(&honest)), Ok(()));
+        assert_eq!(
+            check_double_spend_challenges(&[challenge], 1_000, &request_from(&spender)),
+            Err(BrioletteErrorCode::DoubleSpenderDetected)
+        );
+        // No challenge for the wallet's NAC group: nothing to answer.
+        let requests = TicketRequests::default();
+        assert_eq!(
+            double_spend_challenge_responses(&stored, b"other-group", 1_000, &requests, &honest.1),
+            Some(vec![])
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]

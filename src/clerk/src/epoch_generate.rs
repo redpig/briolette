@@ -14,8 +14,9 @@
 
 use briolette_proto::briolette::clerk::clerk_client::ClerkClient;
 use briolette_proto::briolette::clerk::{
-    EpochData, EpochRequest, EpochUpdate, ExtendedEpochData, GroupPolicy,
+    DoubleSpendChallenge, EpochData, EpochRequest, EpochUpdate, ExtendedEpochData, GroupPolicy,
 };
+use briolette_clerk::server::double_spend_challenges;
 use briolette_proto::briolette::tokenmap::revocation_data_request::Select;
 use briolette_proto::briolette::tokenmap::token_map_client::TokenMapClient;
 use briolette_proto::briolette::tokenmap::{RevocationDataRequest, SelectGroup};
@@ -42,7 +43,7 @@ async fn get_revoked_groups(
     group_max: u32,
     now: u64,
     uri: &String,
-) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+) -> Result<(Vec<u8>, Vec<DoubleSpendChallenge>), Box<dyn std::error::Error>> {
     // TODO: Parameterize
     if let Ok(mut client) = TokenMapClient::multiconnect(&Uri::try_from(uri.clone())?).await {
         trace!("Connected to tokenmap!");
@@ -66,7 +67,8 @@ async fn get_revoked_groups(
                 }
             }
         }
-        return Ok(groups);
+        let challenges = double_spend_challenges(&msg.entries, now);
+        return Ok((groups, challenges));
     }
     return Err(Box::new(tonic::Status::failed_precondition(
         "failed to connect",
@@ -138,8 +140,11 @@ async fn make_epoch_update(args: &Args) -> EpochUpdate {
     let group_bytes = group_bitfield::bytes_for(args.group_max);
     let group_bitfield: Vec<u8>;
     let window = now - (now % eed.epoch_seconds);
-    if let Ok(groups) = get_revoked_groups(args.group_max, window, &args.tokenmap_uri).await {
+    if let Ok((groups, challenges)) =
+        get_revoked_groups(args.group_max, window, &args.tokenmap_uri).await
+    {
         group_bitfield = groups;
+        eed.double_spend_challenges = challenges;
     } else {
         group_bitfield = vec![0; group_bytes];
     }

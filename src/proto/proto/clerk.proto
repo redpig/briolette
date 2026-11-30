@@ -83,6 +83,35 @@ message ExtendedEpochData {
   // of the tickets it gets. A ticket request signed by a NAC group that isn't
   // listed is refused.
   repeated GroupPolicy group_policies = 7;
+  // Open double-spend challenges. A ticket request from a challenged NAC group
+  // must answer each of them (GetTicketsRequest.challenge_responses).
+  repeated DoubleSpendChallenge double_spend_challenges = 8;
+}
+
+// A challenge that identifies a double spender without linking anyone else.
+// The basename is one only the double spender has signed with, so an honest
+// wallet's TTC pseudonym under it is new and links to nothing, while the
+// double spender's equals `pseudonym`.
+message DoubleSpendChallenge {
+  // The double spend's basename: the signature of the token history entry
+  // before the double-spent one.
+  bytes basename = 1;
+  // The double spender's TTC pseudonym under that basename.
+  bytes pseudonym = 2;
+  // The double spender's NAC group. Ticket requests from it must answer.
+  bytes nac_group_public_key = 3;
+  // When the double spender's linked tickets have all expired (seconds since
+  // 1970). The challenge is dropped after that.
+  uint64 expires_on = 4;
+}
+
+// The answer to one DoubleSpendChallenge.
+message ChallengeResponse {
+  bytes basename = 1;
+  // One TTC signature per TicketRequest, in the same order: each made under
+  // that request's credential (not randomized), with the challenge's
+  // basename, over the serialized TicketRequests.
+  repeated bytes signatures = 2;
 }
 
 // Ticket policy for one NAC issuer group. The registrar decides which NAC
@@ -170,6 +199,8 @@ message GetTicketsRequest {
   // binding is enforced at registration.
   // bytes ttc_signature = 3;
   bytes nac_signature = 6;
+  // Answers to the epoch's double-spend challenges for this NAC group.
+  repeated ChallengeResponse challenge_responses = 7;
 }
 
 message GetTicketsReply {

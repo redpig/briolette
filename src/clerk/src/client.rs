@@ -168,6 +168,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         ttc_public_key: ttc_gpk,
         requests: Some(requests),
         nac_signature: signature,
+        // The demo client doesn't answer double-spend challenges.
+        challenge_responses: vec![],
     };
     let response = client.get_tickets(request).await?;
     println!("RESPONSE={:?}", response);
