@@ -726,6 +726,18 @@ pub fn credential_from_signature(signature: &Vec<u8>, credential: &mut Vec<u8>) 
 }
 
 // Removes the credential saving 260 bytes
+/// The pseudonym K of a signature made with a basename, from a full or
+/// deflated signature, or None if the signature has no basename. Signatures
+/// by the same member with the same basename share K.
+pub fn pseudonym(signature: &[u8]) -> Option<Vec<u8>> {
+    let full = native::SIGNATURE_WITH_NYM_LENGTH;
+    let deflated = full - native::CREDENTIAL_LENGTH;
+    if signature.len() != full && signature.len() != deflated {
+        return None;
+    }
+    Some(signature[signature.len() - 65..].to_vec())
+}
+
 pub fn deflate_signature(signature: &mut Vec<u8>) {
     if signature.len() < native::SIGNATURE_LENGTH {
         return;
@@ -1664,6 +1676,31 @@ mod tests {
 
         // And it still verifies
         assert!(verify(&ctx.group_pk, &None, &None, &sig, &message));
+    }
+
+    #[test]
+    fn pseudonym_links_signatures_with_the_same_basename() {
+        let ctx = setup();
+        let other = setup_with_nonce(b"test-wallet-2");
+        let bsn = Some(b"epoch-1".to_vec());
+        let sign_with = |ctx: &TestContext, message: &[u8], basename: &Option<Vec<u8>>| {
+            let mut sig = Vec::new();
+            assert!(sign(&message.to_vec(), &ctx.credential, &ctx.member_sk, basename, true, &mut sig));
+            sig
+        };
+        let a = sign_with(&ctx, b"request a", &bsn);
+        let b = sign_with(&ctx, b"request b", &bsn);
+        let k = pseudonym(&a).unwrap();
+        assert_eq!(pseudonym(&b), Some(k.clone()));
+        // Another member, or another basename, gives another pseudonym.
+        assert_ne!(pseudonym(&sign_with(&other, b"request a", &bsn)), Some(k.clone()));
+        assert_ne!(pseudonym(&sign_with(&ctx, b"request a", &Some(b"epoch-2".to_vec()))), Some(k.clone()));
+        // No basename, no pseudonym; deflating keeps it.
+        assert_eq!(pseudonym(&sign_with(&ctx, b"request a", &None)), None);
+        let mut deflated = a.clone();
+        deflate_signature(&mut deflated);
+        assert_eq!(pseudonym(&deflated), Some(k));
+        assert_eq!(pseudonym(&a[..a.len() - 1]), None);
     }
 
     #[test]
