@@ -30,7 +30,7 @@ message GetTokensRequest {
   // Number of notes
   uint32 count = 4;
   // Binding for the TokenBase
-  .briolette.token.SignedTicket ticket = 5;  // Receiver's ticket.
+  .briolette.token.Token ticket = 5;  // The receiver's ticket token.
 }
 
 message GetTokensReply {

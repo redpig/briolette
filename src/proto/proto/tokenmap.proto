@@ -29,8 +29,9 @@ service TokenMap {
 }
 
 message StoreTicketsRequest {
-  // Contains groups and the TTC credential
-  repeated .briolette.token.SignedTicket tickets = 1;
+  // The ticket tokens issued for one request, each naming its group and
+  // its holder's TTC credential.
+  repeated .briolette.token.Token tickets = 1;
   // The signature over all the ticket requests
   LinkableSignature nac = 2;
 }

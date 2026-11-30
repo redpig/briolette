@@ -72,13 +72,23 @@ impl DoubleSpendChallenge {
         &self,
         ttc_group_public_keys: &[Vec<u8>],
         mint_signing_keys: &Vec<Vec<u8>>,
-        ticket_signing_keys: &Vec<Vec<u8>>,
+        tickets: &crate::briolette::token::TicketTrust,
     ) -> bool {
         self.evidence.as_ref().map_or(false, |evidence| {
             evidence.basename == self.basename
                 && evidence
-                    .verify(ttc_group_public_keys, mint_signing_keys, ticket_signing_keys)
+                    .verify(ttc_group_public_keys, mint_signing_keys, tickets)
                     .map_or(false, |pseudonym| pseudonym == self.pseudonym)
         })
+    }
+}
+
+impl ExtendedEpochData {
+    /// What the epoch trusts for ticket tokens.
+    pub fn ticket_trust(&self) -> crate::briolette::token::TicketTrust {
+        crate::briolette::token::TicketTrust {
+            classes: self.ticket_classes.clone(),
+            treasury_group_public_keys: self.treasury_group_public_keys.clone(),
+        }
     }
 }

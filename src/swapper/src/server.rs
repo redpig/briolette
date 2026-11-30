@@ -15,7 +15,7 @@
 use briolette_proto::briolette::swapper::{
     GetDestinationReply, GetDestinationRequest, SwapTokensReply, SwapTokensRequest,
 };
-use briolette_proto::briolette::token::{SignedTicket, Token};
+use briolette_proto::briolette::token::Token;
 use briolette_proto::briolette::Version;
 use briolette_proto::briolette::{Error as BrioletteError, ErrorCode as BrioletteErrorCode};
 use briolette_wallet::{Wallet, WalletData};
@@ -25,7 +25,7 @@ use std::sync::{Arc, RwLock};
 
 #[derive(Debug, Clone)]
 pub struct BrioletteSwapper {
-    ticket: SignedTicket,
+    ticket: Token,
     wallet: Arc<RwLock<WalletData>>,
 }
 impl BrioletteSwapper {
@@ -93,46 +93,28 @@ impl BrioletteSwapper {
                         code: BrioletteErrorCode::InvalidMissingFields.into(),
                     });
                 }
-                let sender;
-                let destination;
-                if token.history.len() > 1 {
-                    sender = token
-                        .history
-                        .get(token.history.len() - 2)
-                        .unwrap()
-                        .transfer
-                        .as_ref()
-                        .unwrap()
-                        .recipient
-                        .as_ref()
-                        .unwrap();
+                // The sender's ticket is the one the transfer before the last
+                // (or the base) named; the destination is the last one's.
+                let ticket_of = |entry: Option<&briolette_proto::briolette::token::History>| {
+                    entry
+                        .and_then(|h| h.transfer.as_ref())
+                        .and_then(|t| t.recipient_ticket())
+                        .and_then(|id| token.linked_token(id))
+                };
+                let sender_entry = if token.history.len() > 1 {
+                    token.history.get(token.history.len() - 2)
                 } else {
-                    sender = token
-                        .base
-                        .as_ref()
-                        .unwrap()
-                        .transfer
-                        .as_ref()
-                        .unwrap()
-                        .recipient
-                        .as_ref()
-                        .unwrap();
-                }
-                destination = token
-                    .history
-                    .iter()
-                    .last()
-                    .unwrap()
-                    .transfer
-                    .as_ref()
-                    .unwrap()
-                    .recipient
-                    .as_ref()
-                    .unwrap();
+                    token.base.as_ref()
+                };
+                let (Some(sender), Some(destination)) =
+                    (ticket_of(sender_entry), ticket_of(token.history.last()))
+                else {
+                    return Err(BrioletteError {
+                        code: BrioletteErrorCode::InvalidTicketToken.into(),
+                    });
+                };
                 // 4. For each token transferred to the swapper, transfer a token to the sender.
-                if destination.ticket.as_ref().unwrap().credential
-                    == self.ticket.ticket.as_ref().unwrap().credential
-                {
+                if destination.id() == self.ticket.id() {
                     // Determine the effective value of the received token. The
                     // descriptor carries the original mint value, while SplitValue
                     // tags in the transfer history reduce the value carried along

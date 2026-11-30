@@ -20,6 +20,7 @@ use briolette_proto::briolette::registrar::{
     NacGroupsReply, NacGroupsRequest, RegisterReply, RegisterRequest, RejoinReply, RejoinRequest,
     SecurityLevel, Signature,
 };
+use briolette_proto::briolette::token::TicketTrust;
 use briolette_proto::briolette::Version;
 use briolette_proto::briolette::{Error as BrioletteError, ErrorCode as BrioletteErrorCode};
 
@@ -84,10 +85,9 @@ pub struct BrioletteRegistrar {
     pub require_attestation: bool,
     /// Registered devices, NAC groups and double-spend challenges.
     pub store: Store,
-    /// The mint and ticket signing public keys, for checking the evidence in
-    /// double-spend challenges.
-    pub mint_public_key_path: Option<PathBuf>,
-    pub ticket_public_key_path: Option<PathBuf>,
+    /// The epoch public key. The epoch it signed supplies the keys that
+    /// check the evidence in double-spend challenges.
+    pub epoch_public_key_path: Option<PathBuf>,
 }
 
 impl BrioletteRegistrar {
@@ -547,7 +547,7 @@ impl BrioletteRegistrar {
         &self,
         request: &NacGroupsRequest,
         mint_signing_keys: &Vec<Vec<u8>>,
-        ticket_signing_keys: &Vec<Vec<u8>>,
+        tickets: &TicketTrust,
     ) -> Result<NacGroupsReply, BrioletteError> {
         let now = now_seconds();
         // Open every level's first group before replacing any, so a key
@@ -570,7 +570,7 @@ impl BrioletteRegistrar {
             if !challenge.is_proven(
                 &[self.transfer_group_public_key.clone()],
                 mint_signing_keys,
-                ticket_signing_keys,
+                tickets,
             ) {
                 warn!("ignoring a double-spend challenge without proof");
                 continue;
@@ -950,9 +950,12 @@ mod tests {
     ) -> Vec<u8> {
         let reply = registrar
             .nac_groups_call_impl(
-                &NacGroupsRequest { challenges },
+                &NacGroupsRequest {
+                    challenges,
+                    ..Default::default()
+                },
                 &authorities.mint_keys(),
-                &authorities.ticket_keys(),
+                &authorities.ticket_trust(),
             )
             .unwrap();
         reply.groups[0].group_public_key.clone()
@@ -980,7 +983,7 @@ mod tests {
         let authorities = Authorities::new();
         let spender = register(&registrar, b"spender");
         let before = registrar
-            .nac_groups_call_impl(&NacGroupsRequest::default(), &vec![], &vec![])
+            .nac_groups_call_impl(&NacGroupsRequest::default(), &vec![], &TicketTrust::default())
             .unwrap();
         assert_eq!(before.groups[0].group_public_key, spender.nac_group());
 
@@ -996,9 +999,10 @@ mod tests {
             .nac_groups_call_impl(
                 &NacGroupsRequest {
                     challenges: vec![challenge.clone()],
+                    ..Default::default()
                 },
                 &authorities.mint_keys(),
-                &authorities.ticket_keys(),
+                &authorities.ticket_trust(),
             )
             .unwrap();
         // A challenge already recorded doesn't replace the group again, and
@@ -1143,9 +1147,10 @@ mod tests {
             .nac_groups_call_impl(
                 &NacGroupsRequest {
                     challenges: vec![challenge.clone()],
+                    ..Default::default()
                 },
                 &authorities.mint_keys(),
-                &authorities.ticket_keys(),
+                &authorities.ticket_trust(),
             )
             .unwrap();
         // Each level got its own replacement.
@@ -1158,7 +1163,7 @@ mod tests {
             ..tiered_registrar()
         };
         let reply = shared
-            .nac_groups_call_impl(&NacGroupsRequest::default(), &vec![], &vec![])
+            .nac_groups_call_impl(&NacGroupsRequest::default(), &vec![], &TicketTrust::default())
             .unwrap();
         assert_eq!(reply.groups.len(), 1);
         assert_eq!(reply.groups[0].security, SecurityLevel::Low as i32);

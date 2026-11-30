@@ -13,4 +13,5 @@
 // limitations under the License.
 
 pub mod server;
+pub mod tickets;
 pub mod tonic_support;

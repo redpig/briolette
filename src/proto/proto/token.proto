@@ -17,15 +17,14 @@ package briolette.token;
 
 import "amount_type.proto";
 
-message Ticket {
-  bytes credential = 1;
-  TicketData tags = 2;
-}
-
+// A ticket token's data: what Descriptor.ticket carries.
 message TicketData {
-  uint32 group_number = 1;  // Initially, a number in the range [0, 64).
-  uint32 lifetime = 2; // # of epochs (currently 86400 second periods) it is valid.
-  uint64 created_on = 3;  // currrent epoch value and the required ticket request signature basename.
+  // The ticket's revocation group, chosen by the wallet that requested it.
+  uint32 group_number = 1;
+  // How many epochs the ticket is valid for, from `created_on`.
+  uint32 lifetime = 2;
+  // The epoch the ticket starts in.
+  uint64 created_on = 3;
   // For a ticket token: random bytes the mint chooses, so that tickets
   // minted with the same group, lifetime and start epoch to the same
   // treasury are different tokens. Random, not a serial number, so tickets
@@ -33,11 +32,6 @@ message TicketData {
   bytes nonce = 4;
 }
 
-message SignedTicket {
-  Ticket ticket = 1;
-  // Signature over a serialized ticket with a recovery byte appended.
-  bytes signature = 2;
-}
 
 message Amount {
   int32 whole = 1;
@@ -83,16 +77,22 @@ message Tag {
 }
 
 message Transfer {
-  // Credential commitment with policy.
-  SignedTicket recipient = 1;
+  // Where the token moves.
+  oneof to {
+    // For a coin: the ID of the recipient's ticket token, which the coin
+    // carries in Token.linked. The ticket's holder signs the next transfer.
+    bytes recipient_ticket = 5;
+    // For a ticket token: the credential it moves to. The base mints it to
+    // its class's treasury, the first history entry issues it to its
+    // holder's credential (signed by the treasury), and any later entries
+    // are amendments by the holder, to the same credential.
+    bytes recipient_credential = 4;
+  }
   repeated Tag tags = 2;
   // This is only populated during signing or verification, not for transport.
   bytes previous_signature = 3;  // Or digest(descriptor) for the 0th.
-  // For a ticket token, in place of `recipient`: the credential it moves to.
-  // The base mints it to its class's treasury, the first history entry
-  // issues it to its holder's credential (signed by the treasury), and any
-  // later entries are amendments by the holder, to the same credential.
-  bytes recipient_credential = 4;
+  // The recipient was a SignedTicket.
+  reserved 1;
 }
 
 message History {
@@ -130,9 +130,9 @@ message Token {
 // out: two transfers of which at least one isn't a split, more than two, or
 // two splits that don't add up to the token's value before them.
 message DoubleSpendEvidence {
-  // The double spender's ticket: the recipient of the transfer before the
-  // conflicting ones.
-  SignedTicket ticket = 1;
+  // The double spender's ticket token: the recipient of the transfer before
+  // the conflicting ones.
+  Token ticket = 1;
   // The basename the conflicting transfers are signed with: the signature of
   // the transfer before them.
   bytes basename = 2;

@@ -35,11 +35,6 @@ use briolette_proto::BrioletteClientHelper;
 use chrono::Utc;
 
 use log::*;
-use p256::{
-    ecdsa::{signature::Verifier, Signature, VerifyingKey},
-    pkcs8::DecodePublicKey,
-    PublicKey,
-};
 use briolette_proto::group_bitfield;
 use rand::seq::SliceRandom;
 use sha2::{Digest, Sha256};
@@ -93,7 +88,7 @@ pub trait Wallet: Clone + Serialize + DeserializeOwned + Send {
 
     // Presently this method will transfer |amount| tokens to
     // |recipient| and then hold them for tranmission.
-    // |recipient| is a serialized SignedTicket.
+    // |recipient| is a serialized ticket token.
     fn transfer(&mut self, amount: u32, recipient: Vec<u8>) -> bool;
 
     // Validate currently held tokens. Later this will enable recovery, but for
@@ -124,12 +119,33 @@ pub struct Epoch {
     group_bitfield: Vec<u8>,
     ttc_group_public_keys: Vec<Vec<u8>>,
     epoch_signing_keys: Vec<Vec<u8>>,
-    ticket_signing_keys: Vec<Vec<u8>>,
+    // The ticket classes (lifetime, mint keys) and the treasuries' groups.
+    #[serde(default)]
+    ticket_classes: Vec<(u32, Vec<Vec<u8>>)>,
+    #[serde(default)]
+    treasury_group_public_keys: Vec<Vec<u8>>,
     mint_signing_keys: Vec<Vec<u8>>,
     // The NAC groups whose members may request tickets. A wallet whose
     // group isn't listed rejoins.
     #[serde(default)]
     nac_groups: Vec<Vec<u8>>,
+}
+
+impl Epoch {
+    /// What the epoch trusts for ticket tokens.
+    pub fn ticket_trust(&self) -> token::TicketTrust {
+        token::TicketTrust {
+            classes: self
+                .ticket_classes
+                .iter()
+                .map(|(lifetime, mint_keys)| token::TicketClass {
+                    lifetime: *lifetime,
+                    mint_keys: mint_keys.clone(),
+                })
+                .collect(),
+            treasury_group_public_keys: self.treasury_group_public_keys.clone(),
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Clone, Default, Serialize, Deserialize)]
@@ -180,12 +196,13 @@ pub struct WalletData {
 
 #[derive(Debug, PartialEq, Clone, Default, Serialize, Deserialize)]
 pub struct TicketEntry {
+    // The ticket token.
     ticket: Vec<u8>,
+    // The credential it was issued to.
     credential: Vec<u8>,
     group_number: u32,
     created_on: u64,
     lifetime: u32,
-    signature: Vec<u8>,
 }
 
 #[derive(Debug, PartialEq, Clone, Default, Serialize, Deserialize)]
@@ -207,18 +224,15 @@ impl From<token::Token> for TokenEntry {
         } else {
             history = item.history.last().unwrap();
         }
+        // The holder of the ticket the coin was last transferred to.
         let credential: Vec<u8> = history
             .transfer
             .as_ref()
-            .unwrap()
-            .recipient
-            .as_ref()
-            .unwrap()
-            .ticket
-            .as_ref()
-            .unwrap()
-            .credential
-            .clone();
+            .and_then(|t| t.recipient_ticket())
+            .and_then(|id| item.linked_token(id))
+            .and_then(|ticket| ticket.ticket_holder())
+            .cloned()
+            .unwrap_or_default();
         let value = item
             .effective_amount()
             .unwrap_or_else(|| item.descriptor.as_ref().unwrap().value().cloned().unwrap());
@@ -232,20 +246,9 @@ impl From<token::Token> for TokenEntry {
     }
 }
 
-impl From<TicketEntry> for token::SignedTicket {
+impl From<TicketEntry> for token::Token {
     fn from(item: TicketEntry) -> Self {
-        Self {
-            ticket: Some(token::Ticket {
-                credential: item.credential,
-                tags: Some(token::TicketData {
-                    group_number: item.group_number,
-                    lifetime: item.lifetime,
-                    created_on: item.created_on,
-                    nonce: vec![],
-                }),
-            }),
-            signature: item.signature,
-        }
+        token::Token::decode(item.ticket.as_slice()).unwrap()
     }
 }
 
@@ -443,7 +446,7 @@ impl Wallet for WalletData {
             !c.is_proven(
                 &self.epoch.ttc_group_public_keys,
                 &self.epoch.mint_signing_keys,
-                &self.epoch.ticket_signing_keys,
+                &self.epoch.ticket_trust(),
             )
         });
         if unproven {
@@ -567,6 +570,7 @@ impl Wallet for WalletData {
             &mut signature
         ));
 
+        let requested = requests.request.clone();
         let request = GetTicketsRequest {
             version: Version::Current.into(),
             known_epoch: self.epoch.epoch,
@@ -580,59 +584,45 @@ impl Wallet for WalletData {
                 Ok(response) => {
                     println!("get_tickets response={:?}", response);
                     let msg = response.into_inner();
-                    // Ensure that the signing key is known.
-                    let mut vk: Option<Vec<u8>> = None;
-                    for key in &self.epoch.ticket_signing_keys {
-                        if vec_utils::vec_equal(key, &msg.signing_key) {
-                            vk = Some(key.clone());
-                        }
-                    }
-                    if vk.is_none() {
-                        eprintln!("Clerk presented unknown ticket signing key.");
+                    if msg.tickets.len() != requested.len() {
+                        eprintln!("the clerk returned {} tickets for {} requests", msg.tickets.len(), requested.len());
                         return false;
                     }
-                    let ticket_pk: PublicKey =
-                        PublicKey::from_public_key_der(vk.unwrap().as_slice()).unwrap();
-                    let ticket_vk: VerifyingKey = ticket_pk.into();
-
-                    // Validate and add each signature
-                    for signed_ticket in &msg.tickets {
-                        let mut sig = signed_ticket.signature.clone();
-                        sig.pop(); // Drop the RecId for now.
-
-                        if let Some(ticket) = signed_ticket.ticket.clone() {
-                            // Verify the ticket signature
-                            let serialized = ticket.encode_to_vec();
-                            match Signature::try_from(sig.as_slice()) {
-                                Ok(signature) => {
-                                    // Confirm signature over data
-                                    match ticket_vk.verify(serialized.as_slice(), &signature) {
-                                        Err(e) => {
-                                            eprintln!("failed to verify signed ticket: {:?}", e);
-                                            return false;
-                                        }
-                                        _ => {}
-                                    }
-                                }
-                                Err(e) => {
-                                    eprintln!("ticket signature field is invalid: {:?}", e);
-                                    return false;
-                                }
+                    // Each ticket must be a valid ticket token, issued to the
+                    // credential requested for it, in the group asked for,
+                    // starting this epoch.
+                    let trust = self.epoch.ticket_trust();
+                    let ttc_group = self.transfer_credential.group_public_key.clone().unwrap();
+                    let mut entries = vec![];
+                    for (ticket, asked) in msg.tickets.iter().zip(&requested) {
+                        let holder = match ticket.verify_ticket(
+                            &trust.classes,
+                            &trust.treasury_group_public_keys,
+                            std::slice::from_ref(&ttc_group),
+                        ) {
+                            Ok(holder) => holder,
+                            Err(e) => {
+                                eprintln!("the clerk returned an invalid ticket: {:?}", e);
+                                return false;
                             }
-                            // Ticket is valid
-                            let mut entry = TicketEntry::default();
-                            entry.ticket = serialized;
-                            entry.credential = ticket.credential.clone();
-                            if let Some(tags) = ticket.tags {
-                                entry.group_number = tags.group_number;
-                                entry.created_on = tags.created_on;
-                                entry.lifetime = tags.lifetime;
-                            }
-                            entry.signature = signed_ticket.signature.clone();
-                            // Import the ticket!
-                            self.tickets.push(entry);
+                        };
+                        let data = ticket.descriptor.as_ref().and_then(|d| d.ticket()).unwrap();
+                        if holder != asked.credential
+                            || data.group_number != asked.group_number
+                            || data.created_on != self.epoch.epoch
+                        {
+                            eprintln!("the clerk returned a ticket that wasn't requested");
+                            return false;
                         }
+                        entries.push(TicketEntry {
+                            ticket: ticket.encode_to_vec(),
+                            credential: holder,
+                            group_number: data.group_number,
+                            created_on: data.created_on,
+                            lifetime: data.lifetime,
+                        });
                     }
+                    self.tickets.extend(entries);
                     return true;
                 }
                 Err(e) => {
@@ -649,7 +639,7 @@ impl Wallet for WalletData {
             if let Err(e) = token.verify(
                 self.transfer_credential.group_public_key.as_ref().unwrap(),
                 &self.epoch.mint_signing_keys,
-                &self.epoch.ticket_signing_keys,
+                &self.epoch.ticket_trust(),
             ) {
                 error!("invalid token: {:?}", e);
                 return false;
@@ -705,7 +695,12 @@ impl Wallet for WalletData {
             // TODO: Unify naming of *signing keys
             self.epoch.ttc_group_public_keys = extended.ttc_group_public_keys.clone();
             self.epoch.epoch_signing_keys = extended.epoch_signing_keys.clone();
-            self.epoch.ticket_signing_keys = extended.ticket_signing_keys.clone();
+            self.epoch.ticket_classes = extended
+                .ticket_classes
+                .iter()
+                .map(|c| (c.lifetime, c.mint_keys.clone()))
+                .collect();
+            self.epoch.treasury_group_public_keys = extended.treasury_group_public_keys.clone();
             self.epoch.mint_signing_keys = extended.mint_signing_keys.clone();
             self.epoch.nac_groups = extended
                 .group_policies
@@ -798,7 +793,7 @@ impl Wallet for WalletData {
             warn!("transfer() called with insufficient tokens");
             return false;
         }
-        if let Ok(signed_ticket) = token::SignedTicket::decode(recipient.as_slice()) {
+        if let Ok(ticket) = token::Token::decode(recipient.as_slice()) {
             let mut tx_amt = amount;
             while let Some(token_entry) = self.tokens.pop() {
                 if tx_amt == 0 {
@@ -807,7 +802,7 @@ impl Wallet for WalletData {
                 tx_amt -= 1;
                 if let Ok(mut token) = token::Token::decode(token_entry.token.as_slice()) {
                     if let Err(e) =
-                        token.transfer(&signed_ticket, self.transfer_credential.secret_key.clone())
+                        token.transfer(&ticket, self.transfer_credential.secret_key.clone())
                     {
                         error!("transfer() failed to sign token transfer: {:?}", e);
                         return false;
@@ -1015,8 +1010,7 @@ mod tests {
             let tgpk = Path::new("../../data/registrar/ttc_issuer.gpk");
             let mut registrar = BrioletteRegistrar::new(true, nsk, ngpk, tsk, tgpk);
             // For checking the evidence in double-spend challenges.
-            registrar.mint_public_key_path = Some("../../data/mint/mint.pk".into());
-            registrar.ticket_public_key_path = Some("../../data/clerk/ticket.pk".into());
+            registrar.epoch_public_key_path = Some("../../data/clerk/epoch.pk".into());
 
             println!("Launching test registrar at {:?}...", socket);
             let uds = UnixListener::bind(socket).unwrap();
@@ -1066,6 +1060,8 @@ mod tests {
             let mut clerk =
                 BrioletteClerk::load(Path::new("../../data/clerk/clerk.state")).unwrap();
             clerk.tokenmap_uri = tokenmap_uri.clone();
+            // The treasuries and ticket stock, from the crate's directory.
+            clerk.ticket_dir = "../../data/clerk".into();
             info!(
                 "overriding clerk state tokenmap URI with {:?}",
                 clerk.tokenmap_uri
@@ -1115,10 +1111,13 @@ mod tests {
                 .expect("../../data/mint/mint.sk not populated yet");
             let ttc_gpk = std::fs::read("../../data/wallet/ttc.gpk")
                 .expect("../../data/wallet/ttc.gpk not populated yet");
-            let ticket_pk = std::fs::read("../../data/clerk/ticket.pk")
-                .expect("../../data/clerk not populated yet");
-            let mint = BrioletteMint::new(msk, ttc_gpk, vec![ticket_pk], tokenmap_uri.to_string())
-                .unwrap();
+            let mint = BrioletteMint::new(
+                msk,
+                ttc_gpk,
+                "../../data/clerk".into(),
+                tokenmap_uri.to_string(),
+            )
+            .unwrap();
             info!("Launching test mint at {:?}...", socket);
             let uds = UnixListener::bind(socket).unwrap();
             let uds_stream = UnixListenerStream::new(uds);
@@ -1303,8 +1302,10 @@ mod tests {
         assert_eq!(wd.synchronize().await, true);
         assert_eq!(wd.get_tickets(5).await, true);
         assert_eq!(wd.tickets.len(), 5);
-        // Drop the recovery byte.
-        wd.tickets[4].signature.pop();
+        // Drop the recovery byte from the ticket's mint signature.
+        corrupt_ticket(&mut wd.tickets[4], |t| {
+            t.base.as_mut().unwrap().signature.pop();
+        });
         assert_eq!(wd.withdraw(10).await, false);
         assert_eq!(wd.tokens.len(), 0);
         teardown();
@@ -1328,8 +1329,12 @@ mod tests {
         assert_eq!(wd.synchronize().await, true);
         assert_eq!(wd.get_tickets(5).await, true);
         assert_eq!(wd.tickets.len(), 5);
-        // Cause signature failure.
-        wd.tickets[4].group_number = 41414141;
+        // Change the group inside the ticket token, which its mint signed.
+        corrupt_ticket(&mut wd.tickets[4], |t| {
+            if let Some(token::descriptor::Kind::Ticket(data)) = &mut t.descriptor.as_mut().unwrap().kind {
+                data.group_number = 41414141;
+            }
+        });
         assert_eq!(wd.withdraw(10).await, false);
         assert_eq!(wd.tokens.len(), 0);
         teardown();
@@ -1353,10 +1358,13 @@ mod tests {
         assert_eq!(wd.synchronize().await, true);
         assert_eq!(wd.get_tickets(5).await, true);
         assert_eq!(wd.tickets.len(), 5);
-        // Cause signature failure.
-        wd.tickets[4].signature[1] = 0;
-        wd.tickets[4].signature[2] = 0;
-        wd.tickets[4].signature[3] = 0;
+        // Cause the treasury's issue signature to fail.
+        corrupt_ticket(&mut wd.tickets[4], |t| {
+            let signature = &mut t.history[0].signature;
+            signature[1] = 0;
+            signature[2] = 0;
+            signature[3] = 0;
+        });
         assert_eq!(wd.withdraw(10).await, false);
         assert_eq!(wd.tokens.len(), 0);
         teardown();
@@ -1383,23 +1391,25 @@ mod tests {
         assert_eq!(wd.tokens.len(), 10);
         assert_eq!(wd.tickets.len(), 4);
         // Not popping so we can easily reuse it.
-        let destination: token::SignedTicket = wd.tickets.last().unwrap().clone().into();
+        let destination: token::Token = wd.tickets.last().unwrap().clone().into();
         let destination_addr = destination.encode_to_vec();
         assert_eq!(wd.transfer(2, destination_addr), true);
         assert_eq!(wd.pending_tokens.len(), 2);
         let t = token::Token::decode(wd.pending_tokens[0].as_slice()).unwrap();
-        // A token with a token base and transfer is 987-989 bytes.
+        // A coin with its base and one transfer is about 1965 bytes: it
+        // carries its two ticket tokens, each with its treasury's credential
+        // and issue signature. Each ticket's group_number takes 0 bytes for
+        // group 0 (proto3 omits defaults), 2 bytes below 128 and 3 above, so
+        // the size varies a little.
         info!("token len: {}", wd.pending_tokens[0].len());
-        // Each ticket's group_number takes 0 bytes for group 0 (proto3 omits
-        // defaults), 2 bytes below 128 and 3 above, so the size varies a little.
-        assert!(wd.pending_tokens[0].len() >= 980);
-        assert!(wd.pending_tokens[0].len() <= 990);
+        assert!(wd.pending_tokens[0].len() >= 1955);
+        assert!(wd.pending_tokens[0].len() <= 1975);
         assert_eq!(
             Ok(true),
             t.verify(
                 wd.transfer_credential.group_public_key.as_ref().unwrap(),
                 &wd.epoch.mint_signing_keys,
-                &wd.epoch.ticket_signing_keys
+                &wd.epoch.ticket_trust()
             )
         );
         // TODO: need validate server now!
@@ -1428,24 +1438,25 @@ mod tests {
         assert_eq!(wd.tokens.len(), 10);
         assert_eq!(wd.tickets.len(), 4);
         // Not popping so we can easily reuse it.
-        let destination: token::SignedTicket = wd.tickets.last().unwrap().clone().into();
+        let destination: token::Token = wd.tickets.last().unwrap().clone().into();
         let destination_addr = destination.encode_to_vec();
         assert_eq!(wd.transfer(2, destination_addr), true);
         assert_eq!(wd.pending_tokens.len(), 2);
         let t = token::Token::decode(wd.pending_tokens.pop().unwrap().as_slice()).unwrap();
         wd.tokens.push(t.into());
         // Transfer that token again!
-        let next_dest: token::SignedTicket = wd.tickets[1].clone().into();
+        let next_dest: token::Token = wd.tickets[1].clone().into();
         assert_eq!(wd.transfer(1, next_dest.encode_to_vec()), true);
-        // A token with a token base and transfer is 987 bytes + the second transfer.
-        assert_ne!(wd.pending_tokens.last().unwrap().len(), 987);
+        // The second transfer makes the coin longer than one with a single
+        // transfer.
+        assert!(wd.pending_tokens.last().unwrap().len() > 1975);
         let mut t2 = token::Token::decode(wd.pending_tokens.last().unwrap().as_slice()).unwrap();
         assert_eq!(
             Ok(true),
             t2.verify(
                 wd.transfer_credential.group_public_key.as_ref().unwrap(),
                 &wd.epoch.mint_signing_keys,
-                &wd.epoch.ticket_signing_keys
+                &wd.epoch.ticket_trust()
             )
         );
         // change bits in the second history
@@ -1456,7 +1467,7 @@ mod tests {
             t2.verify(
                 wd.transfer_credential.group_public_key.as_ref().unwrap(),
                 &wd.epoch.mint_signing_keys,
-                &wd.epoch.ticket_signing_keys
+                &wd.epoch.ticket_trust()
             )
         );
         // Reset and change bits in the first history
@@ -1468,7 +1479,7 @@ mod tests {
             t2.verify(
                 wd.transfer_credential.group_public_key.as_ref().unwrap(),
                 &wd.epoch.mint_signing_keys,
-                &wd.epoch.ticket_signing_keys
+                &wd.epoch.ticket_trust()
             )
         );
         // Reset and change bits in the  base
@@ -1480,33 +1491,22 @@ mod tests {
             t2.verify(
                 wd.transfer_credential.group_public_key.as_ref().unwrap(),
                 &wd.epoch.mint_signing_keys,
-                &wd.epoch.ticket_signing_keys
+                &wd.epoch.ticket_trust()
             )
         );
-        // Reset and change the group in the signed ticket in base
+        // Reset and change the group in the ticket the base names
         t2 = token::Token::decode(wd.pending_tokens.last().unwrap().as_slice()).unwrap();
-        t2.base
-            .as_mut()
-            .unwrap()
-            .transfer
-            .as_mut()
-            .unwrap()
-            .recipient
-            .as_mut()
-            .unwrap()
-            .ticket
-            .as_mut()
-            .unwrap()
-            .tags
-            .as_mut()
-            .unwrap()
-            .group_number = 9999;
+        let base_ticket = t2.base.as_ref().unwrap().transfer.as_ref().unwrap().recipient_ticket().unwrap().clone();
+        let linked = t2.linked.iter_mut().find(|t| t.id().as_ref() == Some(&base_ticket)).unwrap();
+        if let Some(token::descriptor::Kind::Ticket(data)) = &mut linked.descriptor.as_mut().unwrap().kind {
+            data.group_number = 9999;
+        }
         assert_ne!(
             Ok(true),
             t2.verify(
                 wd.transfer_credential.group_public_key.as_ref().unwrap(),
                 &wd.epoch.mint_signing_keys,
-                &wd.epoch.ticket_signing_keys
+                &wd.epoch.ticket_trust()
             )
         );
         // Reset and change bits in the descriptor
@@ -1519,7 +1519,7 @@ mod tests {
             t2.verify(
                 wd.transfer_credential.group_public_key.as_ref().unwrap(),
                 &wd.epoch.mint_signing_keys,
-                &wd.epoch.ticket_signing_keys
+                &wd.epoch.ticket_trust()
             )
         );
         // Reset and change bits in the transfer tag
@@ -1537,7 +1537,7 @@ mod tests {
             t2.verify(
                 wd.transfer_credential.group_public_key.as_ref().unwrap(),
                 &wd.epoch.mint_signing_keys,
-                &wd.epoch.ticket_signing_keys
+                &wd.epoch.ticket_trust()
             )
         );
         t2 = token::Token::decode(wd.pending_tokens.last().unwrap().as_slice()).unwrap();
@@ -1546,7 +1546,7 @@ mod tests {
             t2.verify(
                 wd.transfer_credential.group_public_key.as_ref().unwrap(),
                 &wd.epoch.mint_signing_keys,
-                &wd.epoch.ticket_signing_keys
+                &wd.epoch.ticket_trust()
             )
         );
 
@@ -1579,7 +1579,7 @@ mod tests {
         assert_eq!(wd.tokens.len(), 10);
         assert_eq!(wd.tickets.len(), 4);
         // Not popping so we can easily reuse it.
-        let destination: token::SignedTicket = wd.tickets.last().unwrap().clone().into();
+        let destination: token::Token = wd.tickets.last().unwrap().clone().into();
         let destination_addr = destination.encode_to_vec();
         assert_eq!(wd.transfer(10, destination_addr), true);
         assert_eq!(wd.pending_tokens.len(), 10);
@@ -1596,7 +1596,7 @@ mod tests {
         let ds_id = ds_token.base.as_ref().unwrap().signature.clone();
         ds_token.history.clear();
         wd.tokens.push(ds_token.into());
-        let next_dest: token::SignedTicket = wd.tickets[1].clone().into();
+        let next_dest: token::Token = wd.tickets[1].clone().into();
         assert_eq!(wd.transfer(1, next_dest.encode_to_vec()), true);
         // Now move it back to our token list
         while let Some(tok) = wd.pending_tokens.pop() {
@@ -1626,7 +1626,7 @@ mod tests {
             evidence.verify(
                 &wd.epoch.ttc_group_public_keys,
                 &wd.epoch.mint_signing_keys,
-                &wd.epoch.ticket_signing_keys,
+                &wd.epoch.ticket_trust(),
             ),
             Ok(v0::pseudonym(&data.ttc.unwrap().signature).unwrap())
         );
@@ -1669,7 +1669,7 @@ mod tests {
         // The spender pays the same token twice.
         assert!(spender.get_tickets(3).await);
         assert!(spender.withdraw(1).await);
-        let to: token::SignedTicket = spender.tickets.last().unwrap().clone().into();
+        let to: token::Token = spender.tickets.last().unwrap().clone().into();
         assert!(spender.transfer(1, to.encode_to_vec()));
         let mut token = token::Token::decode(spender.pending_tokens.pop().unwrap().as_slice()).unwrap();
         spender.tokens.push(token.clone().into());
@@ -1677,7 +1677,7 @@ mod tests {
         let id = token.base.as_ref().unwrap().signature.clone();
         token.history.clear();
         spender.tokens.push(token.into());
-        let to: token::SignedTicket = spender.tickets[0].clone().into();
+        let to: token::Token = spender.tickets[0].clone().into();
         assert!(spender.transfer(1, to.encode_to_vec()));
         let token = token::Token::decode(spender.pending_tokens.pop().unwrap().as_slice()).unwrap();
         spender.tokens.push(token.into());
@@ -1700,7 +1700,10 @@ mod tests {
         assert_eq!(challenges[0].nac_group_public_key, first_group);
         let mut registrar = RegistrarClient::multiconnect(&registrar_uri).await.unwrap();
         let groups = registrar
-            .nac_groups_call(NacGroupsRequest { challenges })
+            .nac_groups_call(NacGroupsRequest {
+                challenges,
+                trusted_epoch: spender.epoch.epoch_update.clone(),
+            })
             .await
             .unwrap()
             .into_inner()
@@ -1722,37 +1725,30 @@ mod tests {
         teardown();
     }
 
+    /// Replaces a stored ticket token with `change` applied to it.
+    fn corrupt_ticket(entry: &mut TicketEntry, change: impl FnOnce(&mut token::Token)) {
+        let mut ticket = token::Token::decode(entry.ticket.as_slice()).unwrap();
+        change(&mut ticket);
+        entry.ticket = ticket.encode_to_vec();
+    }
+
     fn sign_split_transfer(
         base_token: &token::Token,
-        recipient: &token::SignedTicket,
+        recipient: &token::Token,
         split_amount: token::Amount,
         secret_key: &[u8],
     ) -> token::Token {
         let mut tok = base_token.clone();
         let last_sig = tok.base.as_ref().unwrap().signature.clone();
-        let committed_credential = tok
-            .base
-            .as_ref()
-            .unwrap()
-            .transfer
-            .as_ref()
-            .unwrap()
-            .recipient
-            .as_ref()
-            .unwrap()
-            .ticket
-            .as_ref()
-            .unwrap()
-            .credential
-            .clone();
-        let mut transfer = token::Transfer {
-            recipient: Some(recipient.clone()),
-            tags: vec![token::Tag {
+        let base_ticket = tok.base.as_ref().unwrap().transfer.as_ref().unwrap().recipient_ticket().unwrap();
+        let committed_credential = tok.linked_token(base_ticket).unwrap().ticket_holder().unwrap().clone();
+        let mut transfer = token::Transfer::to_ticket(
+            recipient.id().unwrap(),
+            vec![token::Tag {
                 value: Some(token::tag::Value::SplitValue(split_amount)),
             }],
-            previous_signature: last_sig.clone(),
-            recipient_credential: vec![],
-        };
+        );
+        transfer.previous_signature = last_sig.clone();
         let serialized_transfer = transfer.encode_to_vec();
         let basename = Some(last_sig);
         let mut signature = vec![];
@@ -1770,6 +1766,7 @@ mod tests {
             transfer: Some(transfer),
             signature,
         });
+        tok.link(recipient);
         tok
     }
 
@@ -1796,9 +1793,9 @@ mod tests {
         assert_eq!(wd.get_tickets(5).await, true);
         assert_eq!(wd.withdraw(1).await, true);
         let base_token = token::Token::decode(wd.tokens[0].token.as_slice()).unwrap();
-        let dest_a: token::SignedTicket = wd.tickets[0].clone().into();
-        let dest_b: token::SignedTicket = wd.tickets[1].clone().into();
-        let dest_c: token::SignedTicket = wd.tickets[2].clone().into();
+        let dest_a: token::Token = wd.tickets[0].clone().into();
+        let dest_b: token::Token = wd.tickets[1].clone().into();
+        let dest_c: token::Token = wd.tickets[2].clone().into();
 
         // An over-split (whole=2 on a 1-unit token) must fail TokenVerify::verify.
         let tok_over = sign_split_transfer(
@@ -1816,7 +1813,7 @@ mod tests {
             tok_over.verify(
                 wd.transfer_credential.group_public_key.as_ref().unwrap(),
                 &wd.epoch.mint_signing_keys,
-                &wd.epoch.ticket_signing_keys,
+                &wd.epoch.ticket_trust(),
             )
         );
         assert_eq!(wd.validate_tokens(&vec![tok_over]).await, false);

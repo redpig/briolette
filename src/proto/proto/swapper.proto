@@ -27,7 +27,7 @@ message GetDestinationRequest {
 }
 
 message GetDestinationReply {
-  .briolette.token.SignedTicket swap_ticket = 1;
+  .briolette.token.Token swap_ticket = 1;
 }
 
 message SwapTokensRequest {

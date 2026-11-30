@@ -84,11 +84,12 @@ impl BrioletteValidate {
             .extended_data
             .clone()
             .unwrap();
+        let tickets = extended_data.ticket_trust();
         for token in request.tokens.iter() {
             token.verify(
                 &extended_data.ttc_group_public_keys[0],
                 &extended_data.mint_signing_keys,
-                &extended_data.ticket_signing_keys,
+                &tickets,
             )?;
         }
         // 4. Check these cryptographically valid tokens against the tokenmap

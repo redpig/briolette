@@ -187,6 +187,9 @@ message ChallengesReply {
 message NacGroupsRequest {
    // The double-spend challenges for the next epoch.
    repeated briolette.clerk.DoubleSpendChallenge challenges = 1;
+   // The current epoch, whose keys check the challenges' evidence. The
+   // registrar checks its signature with the epoch public key it trusts.
+   briolette.clerk.EpochUpdate trusted_epoch = 2;
 }
 
 message NacGroup {

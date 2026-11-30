@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use crate::server::BrioletteRegistrar;
+use briolette_proto::briolette::clerk::EpochVerify;
 use briolette_proto::briolette::registrar::registrar_server::Registrar;
 use briolette_proto::briolette::registrar::{
     ChallengesReply, ChallengesRequest, NacGroupsReply, NacGroupsRequest, RegisterReply,
@@ -60,17 +61,27 @@ impl Registrar for BrioletteRegistrar {
         &self,
         request: Request<NacGroupsRequest>,
     ) -> Result<Response<NacGroupsReply>, Status> {
-        // The keys for checking challenge evidence. Without them, no
-        // challenge is proven and no group is replaced.
-        let read = |path: &Option<std::path::PathBuf>| -> Vec<Vec<u8>> {
-            path.as_ref()
-                .and_then(|p| std::fs::read(p).ok())
-                .into_iter()
-                .collect()
-        };
-        let mint_keys = read(&self.mint_public_key_path);
-        let ticket_keys = read(&self.ticket_public_key_path);
-        match self.nac_groups_call_impl(&request.into_inner(), &mint_keys, &ticket_keys) {
+        // The keys for checking challenge evidence come from the trusted
+        // epoch, if it is signed by the epoch key. Without them, no challenge
+        // is proven and no group is replaced.
+        let request = request.into_inner();
+        let epoch_key = self
+            .epoch_public_key_path
+            .as_ref()
+            .and_then(|p| std::fs::read(p).ok());
+        let trusted = match (&request.trusted_epoch, epoch_key) {
+            (Some(epoch), Some(key))
+                if epoch.data.is_some()
+                    && epoch.extended_data.is_some()
+                    && epoch.verify(&key).is_ok() =>
+            {
+                epoch.extended_data.clone()
+            }
+            _ => None,
+        }
+        .unwrap_or_default();
+        let tickets = trusted.ticket_trust();
+        match self.nac_groups_call_impl(&request, &trusted.mint_signing_keys, &tickets) {
             Ok(reply) => Ok(Response::new(reply)),
             Err(status) => Err(status.into()),
         }

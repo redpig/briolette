@@ -53,22 +53,9 @@ struct Args {
         default_value = "data/clerk/epoch.sk"
     )]
     epoch_signing_secret_key: PathBuf,
-    // Path to private/secret Ticket Signing Key
-    #[arg(
-        short = 't',
-        long,
-        value_name = "FILE",
-        default_value = "data/clerk/ticket.sk"
-    )]
-    ticket_signing_secret_key: PathBuf,
-    // Path to public Ticket Signing Key
-    #[arg(
-        short = 'T',
-        long,
-        value_name = "FILE",
-        default_value = "data/clerk/ticket.pk"
-    )]
-    ticket_signing_public_key: PathBuf,
+    // Directory with the treasuries and the stock of minted tickets.
+    #[arg(short = 't', long, value_name = "DIR", default_value = "data/clerk")]
+    ticket_dir: PathBuf,
     // TokenMap server URI
     #[arg(
         short = 'm',
@@ -151,25 +138,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         &mut pk,
         &mut epoch_sk,
     );
-    let mut ticket_pk: Vec<u8> = vec![];
-    let mut ticket_sk: Vec<u8> = vec![];
-    read_or_generate_key(
-        &args.ticket_signing_secret_key,
-        &args.ticket_signing_public_key,
-        &mut ticket_pk,
-        &mut ticket_sk,
-    );
     let epoch_pk = PublicKey::from_public_key_der(pk.as_slice()).unwrap();
     let epoch_vk: VerifyingKey = epoch_pk.into();
     let clerk;
     if let Ok(loaded_clerk) = BrioletteClerk::load(&args.epoch_data) {
         clerk = loaded_clerk;
     } else {
-        clerk = BrioletteClerk::new(&ticket_sk, &epoch_vk, args.tokenmap_uri);
+        clerk = BrioletteClerk::new(&args.ticket_dir, &epoch_vk, args.tokenmap_uri);
         clerk.store(&args.epoch_data).unwrap();
-        clerk
-            .write_public_key(&args.ticket_signing_public_key)
-            .unwrap();
     }
     tonic::transport::Server::builder()
         .add_service(ClerkServer::new(clerk))

@@ -17,6 +17,8 @@ use briolette_proto::briolette::clerk::{
     DoubleSpendChallenge, EpochData, EpochRequest, EpochUpdate, ExtendedEpochData, GroupPolicy,
 };
 use briolette_clerk::server::double_spend_challenges;
+use briolette_clerk::tickets;
+use briolette_proto::briolette::token::TicketClass;
 use briolette_proto::briolette::registrar::registrar_client::RegistrarClient;
 use briolette_proto::briolette::registrar::{NacGroupsRequest, SecurityLevel};
 use briolette_proto::briolette::tokenmap::revocation_data_request::Select;
@@ -78,7 +80,7 @@ async fn get_revoked_groups(
 }
 
 // TODO(redpig): Move this into a helper to make it easier for testing to use.
-async fn make_epoch_update(args: &Args) -> EpochUpdate {
+async fn make_epoch_update(args: &Args, previous: Option<EpochUpdate>) -> EpochUpdate {
     let mut epoch_update = EpochUpdate::default();
     let now = chrono::offset::Utc::now().timestamp() as u64;
     let mut eed = ExtendedEpochData::default();
@@ -93,11 +95,27 @@ async fn make_epoch_update(args: &Args) -> EpochUpdate {
     eed.epoch_signing_keys.push(pk_der.clone());
     epoch_update.signing_key = pk_der;
 
-    // Read ticket server public key
-    let ticket_pk_in = std::fs::read(&args.ticket_signing_public_key)
-        .expect("Please generate Clerk keys before running!");
-    // We'll need this to verify the response.
-    eed.ticket_signing_keys.push(ticket_pk_in);
+    // The ticket classes: a mint key for each ticket lifetime, generated if
+    // missing, and the treasuries' group.
+    let mut lifetimes = tier_lifetimes(&args.tier_lifetime).to_vec();
+    lifetimes.sort();
+    lifetimes.dedup();
+    for lifetime in lifetimes {
+        let mint_key = tickets::ticket_mint_key(&args.ticket_dir, lifetime)
+            .expect("could not read or generate a ticket mint key");
+        eed.ticket_classes.push(TicketClass {
+            lifetime,
+            mint_keys: vec![mint_key
+                .verifying_key()
+                .to_public_key_der()
+                .unwrap()
+                .as_bytes()
+                .to_vec()],
+        });
+    }
+    let (_, treasury_gpk) =
+        tickets::treasury_issuer(&args.ticket_dir).expect("could not read the treasury issuer");
+    eed.treasury_group_public_keys.push(treasury_gpk);
     // We need to establish trust
     let mint_pk_in =
         std::fs::read(&args.mint_public_key).expect("Please generate Mint keys before running!");
@@ -148,7 +166,10 @@ async fn make_epoch_update(args: &Args) -> EpochUpdate {
         .await
         .expect("the registrar must be reachable for its NAC groups");
     let groups = registrar
-        .nac_groups_call(NacGroupsRequest { challenges })
+        .nac_groups_call(NacGroupsRequest {
+            challenges,
+            trusted_epoch: previous,
+        })
         .await
         .expect("the registrar did not return its NAC groups")
         .into_inner()
@@ -211,14 +232,9 @@ struct Args {
         default_value = "data/clerk/epoch.sk"
     )]
     epoch_signing_secret_key: PathBuf,
-    // Path to public Ticket Signing Key
-    #[arg(
-        short = 'T',
-        long,
-        value_name = "FILE",
-        default_value = "data/clerk/ticket.pk"
-    )]
-    ticket_signing_public_key: PathBuf,
+    // Directory with the ticket mint keys and the treasuries' group.
+    #[arg(short = 'T', long, value_name = "DIR", default_value = "data/clerk")]
+    ticket_dir: PathBuf,
     // Path to public mint key
     // TODO(redpig) add list support
     #[arg(
@@ -370,7 +386,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         info!("Doing an epoch update for the clerk server...");
 
         // TODO: Use prior EU as a base!
-        let epoch_update = make_epoch_update(&args).await;
+        let epoch_update = make_epoch_update(&args, eu.clone()).await;
         let request = tonic::Request::new(epoch_update);
         info!("Sending the update...");
         let response = client.add_epoch(request).await?;

@@ -16,6 +16,10 @@ path = "src/client.rs"
 name = "briolette-clerk-generate-epoch"
 path = "src/epoch_generate.rs"
 
+[[bin]] # Job to run once every Epoch, after generate-epoch, to mint its tickets
+name = "briolette-clerk-mint-tickets"
+path = "src/mint_tickets.rs"
+
 
 [dependencies]
 tonic = { version = "0.12" }
