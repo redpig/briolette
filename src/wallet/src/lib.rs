@@ -1388,12 +1388,13 @@ mod tests {
         assert_eq!(wd.transfer(2, destination_addr), true);
         assert_eq!(wd.pending_tokens.len(), 2);
         let t = token::Token::decode(wd.pending_tokens[0].as_slice()).unwrap();
-        // A token with a token base and transfer is 987-989 bytes.
+        // A token with a token base and transfer is about 1024 bytes, 36 of
+        // them its descriptor's schema ID. Each ticket's group_number takes 0
+        // bytes for group 0 (proto3 omits defaults), 2 bytes below 128 and 3
+        // above, so the size varies a little.
         info!("token len: {}", wd.pending_tokens[0].len());
-        // Each ticket's group_number takes 0 bytes for group 0 (proto3 omits
-        // defaults), 2 bytes below 128 and 3 above, so the size varies a little.
-        assert!(wd.pending_tokens[0].len() >= 980);
-        assert!(wd.pending_tokens[0].len() <= 990);
+        assert!(wd.pending_tokens[0].len() >= 1017);
+        assert!(wd.pending_tokens[0].len() <= 1027);
         assert_eq!(
             Ok(true),
             t.verify(
@@ -1437,8 +1438,9 @@ mod tests {
         // Transfer that token again!
         let next_dest: token::SignedTicket = wd.tickets[1].clone().into();
         assert_eq!(wd.transfer(1, next_dest.encode_to_vec()), true);
-        // A token with a token base and transfer is 987 bytes + the second transfer.
-        assert_ne!(wd.pending_tokens.last().unwrap().len(), 987);
+        // The second transfer makes the coin longer than one with a single
+        // transfer.
+        assert!(wd.pending_tokens.last().unwrap().len() > 1027);
         let mut t2 = token::Token::decode(wd.pending_tokens.last().unwrap().as_slice()).unwrap();
         assert_eq!(
             Ok(true),
@@ -1511,7 +1513,8 @@ mod tests {
         );
         // Reset and change bits in the descriptor
         t2 = token::Token::decode(wd.pending_tokens.last().unwrap().as_slice()).unwrap();
-        if let Some(token::descriptor::Kind::Value(value)) = &mut t2.descriptor.as_mut().unwrap().kind {
+        let amount = t2.descriptor.as_mut().unwrap().field_mut(token::schemas::value::AMOUNT);
+        if let Some(token::field::Value::Amount(value)) = amount {
             value.whole = 100;
         }
         assert_ne!(

@@ -54,17 +54,52 @@ enum Version {
   V0 = 0;
 }
 
-// What a token is. Its kind decides how it is verified and which keys may
-// mint it.
+// What a token is: the schema it follows and its fields. New kinds of token
+// are new schemas, so they don't change this format.
 message Descriptor {
   Version version = 1;
-  oneof kind {
-    // A value token (a coin): the amount it was minted with.
-    Amount value = 2;
-    // A ticket token: its group, its lifetime and the epoch it starts in
-    // (`created_on`), so its expiry is checkable from the base alone.
-    TicketData ticket = 3;
+  // The ID of the token's schema: the hash of the schema's definition
+  // (Schema). A verifier refuses a schema it doesn't know.
+  bytes schema = 4;
+  // The token's fields, in increasing tag order, each at most once, each of
+  // the type its schema gives it.
+  repeated Field fields = 5;
+  // The kind was a oneof of a value and ticket data.
+  reserved 2, 3;
+}
+
+// One field of a descriptor: its tag in the token's schema, and a value of
+// one of a closed set of types.
+message Field {
+  uint32 tag = 1;
+  oneof value {
+    uint64 uint = 2;
+    bytes bytes = 3;
+    Amount amount = 4;
+    string text = 5;
   }
+}
+
+// The type of a schema's field.
+enum FieldType {
+  UINT = 0;
+  BYTES = 1;
+  AMOUNT = 2;
+  TEXT = 3;
+}
+
+// A schema: the fields a kind of token's descriptor holds. Its ID is the
+// hash of its encoding.
+message Schema {
+  string name = 1;
+  repeated FieldSpec fields = 2;
+}
+
+message FieldSpec {
+  uint32 tag = 1;
+  string name = 2;
+  FieldType type = 3;
+  bool required = 4;
 }
 
 // The ticket mint keys for one ticket lifetime. A ticket token minted by one

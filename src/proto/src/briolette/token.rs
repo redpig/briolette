@@ -71,12 +71,14 @@ impl Token {
         trusted_clerks: &Vec<Vec<u8>>,
         check_time: bool,
     ) -> Result<bool, BrioletteErrorCode> {
-        if self.base.is_none()
-            || self.descriptor.is_none()
-            || self.descriptor.as_ref().unwrap().value().is_none()
-        {
+        if self.base.is_none() || self.descriptor.is_none() {
             return Err(BrioletteErrorCode::InvalidMissingFields);
         }
+        // A coin follows the value schema.
+        self.descriptor
+            .as_ref()
+            .unwrap()
+            .check(schemas::value_id(), &schemas::value_schema())?;
         // 1. Verify the base
         self.base.as_ref().unwrap().check_base(
             self.descriptor.as_ref().unwrap(),
@@ -641,10 +643,7 @@ impl Token {
         use rand::RngCore;
         ticket.nonce = vec![0; 16];
         rand::thread_rng().fill_bytes(&mut ticket.nonce);
-        let descriptor = Descriptor {
-            version: Version::V0.into(),
-            kind: Some(descriptor::Kind::Ticket(ticket)),
-        };
+        let descriptor = Descriptor::for_ticket(&ticket);
         let mut transfer = Transfer {
             recipient: None,
             tags: vec![],
@@ -764,6 +763,12 @@ impl Token {
         let invalid = BrioletteErrorCode::InvalidTicketToken;
         let missing = BrioletteErrorCode::InvalidMissingFields;
         let descriptor = self.descriptor.as_ref().ok_or(missing)?;
+        // A ticket token follows the ticket schema, with well-formed fields.
+        match descriptor.check(schemas::ticket_id(), &schemas::ticket_schema()) {
+            Err(BrioletteErrorCode::UnknownTokenSchema) => return Err(invalid),
+            Err(code) => return Err(code),
+            Ok(()) => {}
+        }
         let ticket = descriptor.ticket().ok_or(invalid)?;
         let base = self.base.as_ref().ok_or(missing)?;
         let minted = base.transfer.as_ref().ok_or(missing)?;
@@ -817,29 +822,201 @@ impl Token {
     }
 }
 
+/// The built-in schemas and their fields' tags. A schema's ID is the hash of
+/// its definition.
+pub mod schemas {
+    use super::*;
+    use std::sync::OnceLock;
+
+    /// The fields of a value token (a coin).
+    pub mod value {
+        /// The amount it was minted with.
+        pub const AMOUNT: u32 = 1;
+    }
+
+    /// The fields of a ticket token.
+    pub mod ticket {
+        pub const GROUP_NUMBER: u32 = 1;
+        pub const LIFETIME: u32 = 2;
+        pub const CREATED_ON: u32 = 3;
+        pub const NONCE: u32 = 4;
+    }
+
+    fn required(tag: u32, name: &str, field_type: FieldType) -> FieldSpec {
+        FieldSpec {
+            tag,
+            name: name.to_string(),
+            r#type: field_type.into(),
+            required: true,
+        }
+    }
+
+    /// A value token: an amount.
+    pub fn value_schema() -> Schema {
+        Schema {
+            name: "value".to_string(),
+            fields: vec![required(value::AMOUNT, "amount", FieldType::Amount)],
+        }
+    }
+
+    /// A ticket token: its group, lifetime, start epoch and nonce.
+    pub fn ticket_schema() -> Schema {
+        Schema {
+            name: "ticket".to_string(),
+            fields: vec![
+                required(ticket::GROUP_NUMBER, "group_number", FieldType::Uint),
+                required(ticket::LIFETIME, "lifetime", FieldType::Uint),
+                required(ticket::CREATED_ON, "created_on", FieldType::Uint),
+                required(ticket::NONCE, "nonce", FieldType::Bytes),
+            ],
+        }
+    }
+
+    /// A schema's ID: the hash of its encoding.
+    pub fn id(schema: &Schema) -> Vec<u8> {
+        Sha256::new()
+            .chain_update(b"briolette.token.Schema\0")
+            .chain_update(schema.encode_to_vec())
+            .finalize()
+            .to_vec()
+    }
+
+    pub fn value_id() -> &'static [u8] {
+        static ID: OnceLock<Vec<u8>> = OnceLock::new();
+        ID.get_or_init(|| id(&value_schema()))
+    }
+
+    pub fn ticket_id() -> &'static [u8] {
+        static ID: OnceLock<Vec<u8>> = OnceLock::new();
+        ID.get_or_init(|| id(&ticket_schema()))
+    }
+}
+
 impl Descriptor {
-    /// The descriptor of a value token (a coin) of `amount`.
-    pub fn for_value(amount: Amount) -> Self {
+    /// A descriptor following the schema `schema_id`, with `fields` put in
+    /// tag order.
+    pub fn with_fields(schema_id: &[u8], mut fields: Vec<Field>) -> Self {
+        fields.sort_by_key(|f| f.tag);
         Descriptor {
             version: Version::V0.into(),
-            kind: Some(descriptor::Kind::Value(amount)),
+            schema: schema_id.to_vec(),
+            fields,
         }
     }
 
-    /// The amount of a value token.
+    /// The descriptor of a value token (a coin) of `amount`.
+    pub fn for_value(amount: Amount) -> Self {
+        Self::with_fields(
+            schemas::value_id(),
+            vec![Field {
+                tag: schemas::value::AMOUNT,
+                value: Some(field::Value::Amount(amount)),
+            }],
+        )
+    }
+
+    /// The descriptor of a ticket token.
+    pub fn for_ticket(ticket: &TicketData) -> Self {
+        let uint = |tag, value| Field {
+            tag,
+            value: Some(field::Value::Uint(value)),
+        };
+        Self::with_fields(
+            schemas::ticket_id(),
+            vec![
+                uint(schemas::ticket::GROUP_NUMBER, ticket.group_number as u64),
+                uint(schemas::ticket::LIFETIME, ticket.lifetime as u64),
+                uint(schemas::ticket::CREATED_ON, ticket.created_on),
+                Field {
+                    tag: schemas::ticket::NONCE,
+                    value: Some(field::Value::Bytes(ticket.nonce.clone())),
+                },
+            ],
+        )
+    }
+
+    /// Checks that the descriptor follows `schema`, whose ID is `schema_id`:
+    /// its fields are in increasing tag order, each one of the schema's with
+    /// its type, and every required field is present.
+    pub fn check(&self, schema_id: &[u8], schema: &Schema) -> Result<(), BrioletteErrorCode> {
+        if self.schema != schema_id {
+            return Err(BrioletteErrorCode::UnknownTokenSchema);
+        }
+        let invalid = BrioletteErrorCode::InvalidTokenFields;
+        let mut last_tag = None;
+        for field in &self.fields {
+            if last_tag.is_some_and(|last| field.tag <= last) {
+                return Err(invalid);
+            }
+            last_tag = Some(field.tag);
+            let spec = schema
+                .fields
+                .iter()
+                .find(|spec| spec.tag == field.tag)
+                .ok_or(invalid)?;
+            let typed = matches!(
+                (&field.value, FieldType::try_from(spec.r#type)),
+                (Some(field::Value::Uint(_)), Ok(FieldType::Uint))
+                    | (Some(field::Value::Bytes(_)), Ok(FieldType::Bytes))
+                    | (Some(field::Value::Amount(_)), Ok(FieldType::Amount))
+                    | (Some(field::Value::Text(_)), Ok(FieldType::Text))
+            );
+            if !typed {
+                return Err(invalid);
+            }
+        }
+        let missing = schema
+            .fields
+            .iter()
+            .any(|spec| spec.required && !self.fields.iter().any(|f| f.tag == spec.tag));
+        if missing {
+            return Err(invalid);
+        }
+        Ok(())
+    }
+
+    /// The value of the field with `tag`.
+    pub fn field(&self, tag: u32) -> Option<&field::Value> {
+        self.fields
+            .iter()
+            .find(|f| f.tag == tag)
+            .and_then(|f| f.value.as_ref())
+    }
+
+    /// The value of the field with `tag`, to change.
+    pub fn field_mut(&mut self, tag: u32) -> Option<&mut field::Value> {
+        self.fields
+            .iter_mut()
+            .find(|f| f.tag == tag)
+            .and_then(|f| f.value.as_mut())
+    }
+
+    /// The amount of a value token, if the descriptor is a valid one.
     pub fn value(&self) -> Option<&Amount> {
-        match &self.kind {
-            Some(descriptor::Kind::Value(amount)) => Some(amount),
+        self.check(schemas::value_id(), &schemas::value_schema()).ok()?;
+        match self.field(schemas::value::AMOUNT) {
+            Some(field::Value::Amount(amount)) => Some(amount),
             _ => None,
         }
     }
 
-    /// The ticket data of a ticket token.
-    pub fn ticket(&self) -> Option<&TicketData> {
-        match &self.kind {
-            Some(descriptor::Kind::Ticket(ticket)) => Some(ticket),
+    /// The fields of a ticket token, if the descriptor is a valid one.
+    pub fn ticket(&self) -> Option<TicketData> {
+        self.check(schemas::ticket_id(), &schemas::ticket_schema()).ok()?;
+        let uint = |tag| match self.field(tag) {
+            Some(field::Value::Uint(value)) => Some(*value),
             _ => None,
-        }
+        };
+        let nonce = match self.field(schemas::ticket::NONCE) {
+            Some(field::Value::Bytes(nonce)) => nonce.clone(),
+            _ => return None,
+        };
+        Some(TicketData {
+            group_number: u32::try_from(uint(schemas::ticket::GROUP_NUMBER)?).ok()?,
+            lifetime: u32::try_from(uint(schemas::ticket::LIFETIME)?).ok()?,
+            created_on: uint(schemas::ticket::CREATED_ON)?,
+            nonce,
+        })
     }
 }
 
@@ -1168,7 +1345,7 @@ mod tests {
             Err(BrioletteErrorCode::InvalidAmountType)
         );
         let mut none = split_token(v, vec![]);
-        none.descriptor.as_mut().unwrap().kind = None;
+        none.descriptor.as_mut().unwrap().fields.clear();
         assert_eq!(none.effective_amount(), None);
     }
 }
@@ -1486,7 +1663,8 @@ mod evidence_tests {
         assert_eq!(s.verify(&other_token), INVALID);
         let mut altered = honest.clone();
         let prefix = altered.prefix.as_mut().unwrap();
-        if let Some(descriptor::Kind::Value(value)) = &mut prefix.descriptor.as_mut().unwrap().kind {
+        let amount = prefix.descriptor.as_mut().unwrap().field_mut(schemas::value::AMOUNT);
+        if let Some(field::Value::Amount(value)) = amount {
             value.whole = 20;
         }
         assert_eq!(s.verify(&altered), INVALID);
@@ -1684,11 +1862,15 @@ mod ticket_tests {
         );
         // Nor can a lifetime be changed after minting.
         let mut altered = s.issued();
-        ticket_data_mut(&mut altered).lifetime = LIFETIME + 1;
+        set_uint(&mut altered, schemas::ticket::LIFETIME, (LIFETIME + 1) as u64);
         assert!(s.verify(&altered).is_err());
-        ticket_data_mut(&mut altered).lifetime = LIFETIME;
-        ticket_data_mut(&mut altered).created_on += 1;
+        set_uint(&mut altered, schemas::ticket::LIFETIME, LIFETIME as u64);
+        set_uint(&mut altered, schemas::ticket::CREATED_ON, 1_001);
         assert!(s.verify(&altered).is_err());
+        // Nor can its fields be malformed.
+        let mut malformed = s.issued();
+        malformed.descriptor.as_mut().unwrap().fields.swap(0, 1);
+        assert_eq!(s.verify(&malformed), Err(BrioletteErrorCode::InvalidTokenFields));
         // A coin isn't a ticket.
         let mut coin = s.issued();
         coin.descriptor = Some(Descriptor::for_value(Amount {
@@ -1699,10 +1881,11 @@ mod ticket_tests {
         assert_eq!(s.verify(&coin), Err(BrioletteErrorCode::InvalidTicketToken));
     }
 
-    fn ticket_data_mut(ticket: &mut Token) -> &mut TicketData {
-        match &mut ticket.descriptor.as_mut().unwrap().kind {
-            Some(descriptor::Kind::Ticket(data)) => data,
-            _ => panic!("not a ticket token"),
+    /// Sets a ticket token's uint field `tag` to `value`.
+    fn set_uint(ticket: &mut Token, tag: u32, value: u64) {
+        match ticket.descriptor.as_mut().unwrap().field_mut(tag) {
+            Some(field::Value::Uint(field)) => *field = value,
+            _ => panic!("no uint field {tag}"),
         }
     }
 
@@ -1775,10 +1958,7 @@ mod ticket_tests {
     fn a_tickets_entries_name_credentials_not_tickets() {
         let s = setup();
         // A base naming a recipient ticket.
-        let descriptor = Descriptor {
-            version: 0,
-            kind: Some(descriptor::Kind::Ticket(ticket_data(LIFETIME))),
-        };
+        let descriptor = Descriptor::for_ticket(&ticket_data(LIFETIME));
         let mut base = Transfer {
             recipient: Some(SignedTicket::default()),
             tags: vec![],
@@ -1855,5 +2035,114 @@ mod ticket_tests {
             v0::pseudonym(&a.history[0].signature),
             v0::pseudonym(&b.history[0].signature)
         );
+    }
+}
+
+#[cfg(test)]
+mod schema_tests {
+    use super::*;
+
+    fn data() -> TicketData {
+        TicketData {
+            group_number: 7,
+            lifetime: 3,
+            created_on: 1_000,
+            nonce: b"nonce".to_vec(),
+        }
+    }
+
+    fn uint(tag: u32, value: u64) -> Field {
+        Field {
+            tag,
+            value: Some(field::Value::Uint(value)),
+        }
+    }
+
+    #[test]
+    fn a_schemas_id_is_the_hash_of_its_definition() {
+        assert_eq!(schemas::value_id(), schemas::id(&schemas::value_schema()));
+        assert_eq!(schemas::ticket_id(), schemas::id(&schemas::ticket_schema()));
+        assert_ne!(schemas::value_id(), schemas::ticket_id());
+        let mut renamed = schemas::ticket_schema();
+        renamed.fields[0].name = "group".to_string();
+        assert_ne!(schemas::id(&renamed), schemas::ticket_id());
+        let mut optional = schemas::ticket_schema();
+        optional.fields[3].required = false;
+        assert_ne!(schemas::id(&optional), schemas::ticket_id());
+    }
+
+    #[test]
+    fn typed_accessors_read_only_their_own_schema() {
+        let amount = Amount {
+            whole: 4,
+            fractional: 5,
+            code: 0,
+        };
+        let coin = Descriptor::for_value(amount.clone());
+        let ticket = Descriptor::for_ticket(&data());
+        assert_eq!(coin.value(), Some(&amount));
+        assert_eq!(ticket.ticket(), Some(data()));
+        assert_eq!(coin.ticket(), None);
+        assert_eq!(ticket.value(), None);
+        // A group number that doesn't fit its type isn't a ticket.
+        let mut wide = ticket.clone();
+        *wide.field_mut(schemas::ticket::GROUP_NUMBER).unwrap() =
+            field::Value::Uint(u64::from(u32::MAX) + 1);
+        assert_eq!(wide.ticket(), None);
+    }
+
+    #[test]
+    fn fields_must_follow_the_schema() {
+        let schema = schemas::ticket_schema();
+        let id = schemas::ticket_id();
+        let check = |d: &Descriptor| d.check(id, &schema);
+        let good = Descriptor::for_ticket(&data());
+        assert_eq!(check(&good), Ok(()));
+        let invalid = Err(BrioletteErrorCode::InvalidTokenFields);
+
+        let mut out_of_order = good.clone();
+        out_of_order.fields.swap(0, 1);
+        assert_eq!(check(&out_of_order), invalid);
+        let mut duplicate = good.clone();
+        duplicate.fields.insert(1, uint(schemas::ticket::GROUP_NUMBER, 7));
+        assert_eq!(check(&duplicate), invalid);
+        let mut wrong_type = good.clone();
+        wrong_type.fields[3].value = Some(field::Value::Uint(1));
+        assert_eq!(check(&wrong_type), invalid);
+        let mut no_value = good.clone();
+        no_value.fields[0].value = None;
+        assert_eq!(check(&no_value), invalid);
+        let mut unknown = good.clone();
+        unknown.fields.push(uint(9, 1));
+        assert_eq!(check(&unknown), invalid);
+        let mut missing = good.clone();
+        missing.fields.remove(2);
+        assert_eq!(check(&missing), invalid);
+        // A field the schema doesn't require may be left out.
+        let mut optional = schemas::ticket_schema();
+        optional.fields[2].required = false;
+        missing.schema = schemas::id(&optional);
+        assert_eq!(missing.check(&missing.schema, &optional), Ok(()));
+
+        assert_eq!(
+            good.check(schemas::value_id(), &schemas::value_schema()),
+            Err(BrioletteErrorCode::UnknownTokenSchema)
+        );
+    }
+
+    #[test]
+    fn a_coin_of_another_schema_is_refused() {
+        let mut token = Token {
+            descriptor: Some(Descriptor::for_ticket(&data())),
+            base: Some(History::default()),
+            ..Default::default()
+        };
+        let refused = |t: &Token| t.verify(&vec![], &vec![], &vec![]);
+        assert_eq!(refused(&token), Err(BrioletteErrorCode::UnknownTokenSchema));
+        token.descriptor.as_mut().unwrap().schema = b"unknown".to_vec();
+        assert_eq!(refused(&token), Err(BrioletteErrorCode::UnknownTokenSchema));
+        token.descriptor = Some(Descriptor::for_value(Amount::default()));
+        token.descriptor.as_mut().unwrap().fields.clear();
+        assert_eq!(refused(&token), Err(BrioletteErrorCode::InvalidTokenFields));
     }
 }

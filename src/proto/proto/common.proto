@@ -67,6 +67,8 @@ enum ErrorCode {
   DEVICE_NOT_REGISTERED = 114;
   NAC_GROUP_STILL_OPEN = 115;
   INVALID_TICKET_TOKEN = 116;
+  UNKNOWN_TOKEN_SCHEMA = 117;
+  INVALID_TOKEN_FIELDS = 118;
 }
 message Error {
     ErrorCode code = 1;
