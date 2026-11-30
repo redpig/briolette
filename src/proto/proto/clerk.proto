@@ -83,10 +83,10 @@ message ExtendedEpochData {
   // of the tickets it gets. A ticket request signed by a NAC group that isn't
   // listed is refused.
   repeated GroupPolicy group_policies = 7;
-  // Open double-spend challenges, published so they can be audited. The
-  // registrar closes each challenged NAC group in the same epoch, and its
-  // members answer when they rejoin.
-  repeated DoubleSpendChallenge double_spend_challenges = 8;
+  // Double-spend challenges aren't published here: the epoch generator passes
+  // them to the registrar, which closes each challenged NAC group in the same
+  // epoch and serves the challenges to rejoining devices (ChallengesCall).
+  reserved 8;
 }
 
 // A challenge that identifies a double spender.
@@ -97,7 +97,8 @@ message ExtendedEpochData {
 // therefore answers only a challenge whose evidence proves that the basename
 // was double spent. Only the double spender signed with it, and its
 // pseudonym equals `pseudonym`; an honest wallet's matches nothing.
-// Challenges are public in the signed epoch data, so they are auditable.
+// The registrar keeps every challenge, with its evidence, for rejoining
+// devices and auditors.
 message DoubleSpendChallenge {
   // The double spend's basename: the signature of the token history entry
   // before the double-spent one.

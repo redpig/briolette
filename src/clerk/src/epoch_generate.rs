@@ -125,41 +125,30 @@ async fn make_epoch_update(args: &Args) -> EpochUpdate {
     // Compute the ceil of the division.
     let group_bytes = group_bitfield::bytes_for(args.group_max);
     let group_bitfield: Vec<u8>;
+    let challenges;
     let window = now - (now % eed.epoch_seconds);
-    if let Ok((groups, challenges)) =
+    if let Ok((groups, open_challenges)) =
         get_revoked_groups(args.group_max, window, &args.tokenmap_uri).await
     {
         group_bitfield = groups;
-        // Wallets answer only challenges they can check, so an unproven one
-        // would lock its whole NAC group out of tickets. The double spender's
-        // groups are still revoked through the bitfield.
-        eed.double_spend_challenges = challenges
-            .into_iter()
-            .filter(|c| {
-                c.is_proven(
-                    &eed.ttc_group_public_keys,
-                    &eed.mint_signing_keys,
-                    &eed.ticket_signing_keys,
-                )
-            })
-            .collect();
+        challenges = open_challenges;
     } else {
         group_bitfield = vec![0; group_bytes];
+        challenges = vec![];
     }
 
     // The NAC groups that may request tickets come from the registrar. It
-    // closes each group a new challenge implicates and opens a replacement
-    // in the same epoch, so the group's members rejoin, answering the
-    // challenge once. Each group gets its security level's ticket lifetime.
+    // records the double-spend challenges that its keys show are proven,
+    // closes each group a new one implicates and opens a replacement in the
+    // same epoch, so the group's members rejoin, answering the challenge
+    // once. Each group gets its security level's ticket lifetime.
     let lifetimes = tier_lifetimes(&args.tier_lifetime);
     let registrar_uri = Uri::try_from(args.registrar_uri.clone()).expect("--registrar-uri");
     let mut registrar = RegistrarClient::multiconnect(&registrar_uri)
         .await
         .expect("the registrar must be reachable for its NAC groups");
     let groups = registrar
-        .nac_groups_call(NacGroupsRequest {
-            challenges: eed.double_spend_challenges.clone(),
-        })
+        .nac_groups_call(NacGroupsRequest { challenges })
         .await
         .expect("the registrar did not return its NAC groups")
         .into_inner()
