@@ -426,6 +426,25 @@ pub fn sign_recoverable(key: &p256::ecdsa::SigningKey, message: &[u8]) -> Vec<u8
     bytes
 }
 
+/// The nonce of the `serial`-th ticket a mint key mints for `ticket`'s
+/// group, lifetime and start epoch: an HMAC-SHA256 under a key derived from
+/// the mint key, in the manner of RFC 6979. Without the mint key it looks
+/// random, so tickets minted together can't be linked by their nonces; with
+/// it, the mint can regenerate, and so account for, every ticket it minted.
+pub fn ticket_nonce(mint_key: &p256::ecdsa::SigningKey, ticket: &TicketData, serial: u64) -> Vec<u8> {
+    use hmac::{Hmac, Mac};
+    let key = Sha256::new()
+        .chain_update(b"briolette.token.ticket_nonce\0")
+        .chain_update(mint_key.to_bytes())
+        .finalize();
+    let mut mac = Hmac::<Sha256>::new_from_slice(&key).expect("HMAC takes any key length");
+    mac.update(&ticket.created_on.to_be_bytes());
+    mac.update(&ticket.lifetime.to_be_bytes());
+    mac.update(&ticket.group_number.to_be_bytes());
+    mac.update(&serial.to_be_bytes());
+    mac.finalize().into_bytes()[..16].to_vec()
+}
+
 /// Ticket tokens.
 ///
 /// A ticket token's descriptor carries its group, lifetime and start epoch.
@@ -436,16 +455,17 @@ pub fn sign_recoverable(key: &p256::ecdsa::SigningKey, message: &[u8]) -> Vec<u8
 /// is two entries under the base signature by the treasury, a fork like a
 /// double spend.
 impl Token {
-    /// Mints a ticket token to `treasury_credential`, with a fresh random
-    /// nonce in place of the one in `ticket`.
+    /// Mints the `serial`-th ticket token for `ticket`'s group, lifetime and
+    /// start epoch to `treasury_credential`, with the nonce ticket_nonce()
+    /// derives in place of the one in `ticket`. Minting is deterministic, so
+    /// a serial must be minted once: the same serial gives the same ticket.
     pub fn mint_ticket(
         mut ticket: TicketData,
+        serial: u64,
         treasury_credential: &[u8],
         mint_key: &p256::ecdsa::SigningKey,
     ) -> Token {
-        use rand::RngCore;
-        ticket.nonce = vec![0; 16];
-        rand::thread_rng().fill_bytes(&mut ticket.nonce);
+        ticket.nonce = ticket_nonce(mint_key, &ticket, serial);
         let descriptor = Descriptor::for_ticket(&ticket);
         let mut transfer = Transfer::to_credential(treasury_credential.to_vec(), vec![]);
         transfer.previous_signature = Sha256::digest(descriptor.encode_to_vec()).to_vec();
@@ -1670,6 +1690,8 @@ mod ticket_tests {
         ttc: Group,
         holder: (Vec<u8>, Vec<u8>),
         holder_credential: Vec<u8>,
+        // The next serial to mint.
+        serial: std::cell::Cell<u64>,
     }
 
     const LIFETIME: u32 = 7;
@@ -1694,6 +1716,7 @@ mod ticket_tests {
             ttc,
             holder,
             holder_credential,
+            serial: std::cell::Cell::new(0),
         }
     }
 
@@ -1708,7 +1731,9 @@ mod ticket_tests {
 
     impl Setup {
         fn minted(&self, lifetime: u32) -> Token {
-            Token::mint_ticket(ticket_data(lifetime), &self.treasury.0, &self.mint)
+            let serial = self.serial.get();
+            self.serial.set(serial + 1);
+            Token::mint_ticket(ticket_data(lifetime), serial, &self.treasury.0, &self.mint)
         }
 
         fn issued(&self) -> Token {
@@ -1914,6 +1939,37 @@ mod ticket_tests {
         let mut amended = first.clone();
         amended.amend_ticket(vec![], &s.holder.1).unwrap();
         assert_eq!(amended.id(), first.id());
+    }
+
+    #[test]
+    fn a_tickets_nonce_comes_from_its_mint_key_and_serial() {
+        let s = setup();
+        let data = ticket_data(LIFETIME);
+        let mint = |serial| Token::mint_ticket(data.clone(), serial, &s.treasury.0, &s.mint);
+        // Minting is deterministic, so a serial gives one ticket.
+        assert_eq!(mint(5), mint(5));
+        let nonce = |t: &Token| t.descriptor.as_ref().unwrap().ticket().unwrap().nonce;
+        assert_eq!(nonce(&mint(5)), ticket_nonce(&s.mint, &data, 5));
+        // Every input changes it.
+        let base = ticket_nonce(&s.mint, &data, 5);
+        assert_eq!(base.len(), 16);
+        assert_ne!(ticket_nonce(&s.mint, &data, 6), base);
+        for change in [
+            |d: &mut TicketData| d.group_number += 1,
+            |d: &mut TicketData| d.lifetime += 1,
+            |d: &mut TicketData| d.created_on += 1,
+        ] {
+            let mut other = data.clone();
+            change(&mut other);
+            assert_ne!(ticket_nonce(&s.mint, &other, 5), base);
+        }
+        let other_key = SigningKey::random(&mut OsRng);
+        assert_ne!(ticket_nonce(&other_key, &data, 5), base);
+        // The nonce in the given data is replaced.
+        let mut chosen = data.clone();
+        chosen.nonce = b"chosen".to_vec();
+        let minted = Token::mint_ticket(chosen, 5, &s.treasury.0, &s.mint);
+        assert_eq!(nonce(&minted), base);
     }
 
     #[test]
