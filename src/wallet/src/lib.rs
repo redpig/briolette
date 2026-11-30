@@ -1448,8 +1448,8 @@ mod tests {
             )
         );
         // change bits in the second history
-        t2.history[1].signature[2] = t2.history[1].signature[2] + 1;
-        t2.history[1].signature[3] = t2.history[1].signature[3] + 1;
+        t2.history[1].signature[2] ^= 1;
+        t2.history[1].signature[3] ^= 1;
         assert_eq!(
             Err(BrioletteErrorCode::InvalidHistorySignature),
             t2.verify(
@@ -1460,8 +1460,8 @@ mod tests {
         );
         // Reset and change bits in the first history
         t2 = token::Token::decode(wd.pending_tokens.last().unwrap().as_slice()).unwrap();
-        t2.history[0].signature[2] = t2.history[1].signature[2] + 1;
-        t2.history[0].signature[3] = t2.history[1].signature[3] + 1;
+        t2.history[0].signature[2] ^= 1;
+        t2.history[0].signature[3] ^= 1;
         assert_eq!(
             Err(BrioletteErrorCode::InvalidHistorySignature),
             t2.verify(
@@ -1472,8 +1472,8 @@ mod tests {
         );
         // Reset and change bits in the  base
         t2 = token::Token::decode(wd.pending_tokens.last().unwrap().as_slice()).unwrap();
-        t2.base.as_mut().unwrap().signature[2] = t2.base.as_mut().unwrap().signature[2] + 1;
-        t2.base.as_mut().unwrap().signature[3] = t2.base.as_mut().unwrap().signature[3] + 1;
+        t2.base.as_mut().unwrap().signature[2] ^= 1;
+        t2.base.as_mut().unwrap().signature[3] ^= 1;
         assert_ne!(
             Ok(true),
             t2.verify(

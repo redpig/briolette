@@ -756,8 +756,675 @@ pub fn credential_in_group(credential: &Vec<u8>, group_public_key: &Vec<u8>) -> 
     true
 }
 
+// ============================================================================
+// Split-key signing (Brickell & Li style) for BLS12-381
+// ============================================================================
+
+pub mod split {
+    use super::*;
+
+    pub struct CardSignCommitment {
+        pub u_card: Vec<u8>,
+        pub k_card: Option<Vec<u8>>,
+        pub k_u_card: Option<Vec<u8>>,
+    }
+
+    pub struct CardSignResponse {
+        pub s_card: Vec<u8>,
+    }
+
+    /// Trait representing the operations a smart card must support.
+    /// All operations are G1 scalar multiplications and Scalar arithmetic only.
+    /// No pairings, no G2 operations, no GT operations.
+    /// Interface is identical to v0::split::SmartCard.
+    pub trait SmartCard {
+        fn public_key_share(&self, base: &[u8]) -> Vec<u8>;
+        fn sign_commit(
+            &mut self,
+            s_point: &[u8],
+            basename_base: Option<&[u8]>,
+        ) -> Option<CardSignCommitment>;
+        fn sign_respond(&mut self, challenge: &[u8]) -> Option<CardSignResponse>;
+        /// Phase 1 of blind join: returns U_card = B * r_card.
+        fn join_commit(&mut self, base: &[u8]) -> Option<Vec<u8>>;
+        /// Phase 2 of blind join: returns s_card = r_card + c * card_sk.
+        fn join_respond(&mut self, challenge: &[u8]) -> Option<Vec<u8>>;
+    }
+
+    /// Mock smart card for testing with BLS12-381.
+    pub struct MockCard {
+        card_sk: Scalar,
+        r_card: Option<Scalar>,
+    }
+
+    impl MockCard {
+        /// The card's secret key share, serialized. Tests only: a card never
+        /// exports it, so it isn't part of SmartCard.
+        pub fn secret_key_share(&self) -> Vec<u8> {
+            serialize_scalar(&self.card_sk).to_vec()
+        }
+
+        pub fn new() -> Self {
+            MockCard {
+                card_sk: random_scalar(),
+                r_card: None,
+            }
+        }
+
+        pub fn from_secret(sk: Scalar) -> Self {
+            MockCard {
+                card_sk: sk,
+                r_card: None,
+            }
+        }
+    }
+
+    impl SmartCard for MockCard {
+        fn public_key_share(&self, base: &[u8]) -> Vec<u8> {
+            let b = deserialize_g1(base).expect("invalid base point");
+            let q_card = b * self.card_sk;
+            serialize_g1(&q_card).to_vec()
+        }
+
+        fn sign_commit(
+            &mut self,
+            s_point: &[u8],
+            basename_base: Option<&[u8]>,
+        ) -> Option<CardSignCommitment> {
+            let s = deserialize_g1(s_point)?;
+
+            let r = random_scalar();
+            self.r_card = Some(r);
+
+            let u_card = s * r;
+
+            let (k_card, k_u_card) = if let Some(bsn_base_bytes) = basename_base {
+                let bsn_base = deserialize_g1(bsn_base_bytes)?;
+                let k = bsn_base * self.card_sk;
+                let k_u = bsn_base * r;
+                (
+                    Some(serialize_g1(&k).to_vec()),
+                    Some(serialize_g1(&k_u).to_vec()),
+                )
+            } else {
+                (None, None)
+            };
+
+            Some(CardSignCommitment {
+                u_card: serialize_g1(&u_card).to_vec(),
+                k_card,
+                k_u_card,
+            })
+        }
+
+        fn sign_respond(&mut self, challenge: &[u8]) -> Option<CardSignResponse> {
+            let c = deserialize_scalar(challenge)?;
+            let r = self.r_card.take()?;
+            let s_card = r + c * self.card_sk;
+            Some(CardSignResponse {
+                s_card: serialize_scalar(&s_card).to_vec(),
+            })
+        }
+
+        fn join_commit(&mut self, base: &[u8]) -> Option<Vec<u8>> {
+            let b = deserialize_g1(base)?;
+            let r = random_scalar();
+            self.r_card = Some(r);
+            Some(serialize_g1(&(b * r)).to_vec())
+        }
+
+        fn join_respond(&mut self, challenge: &[u8]) -> Option<Vec<u8>> {
+            let c = deserialize_scalar(challenge)?;
+            let r = self.r_card.take()?;
+            let s_card = r + c * self.card_sk;
+            Some(serialize_scalar(&s_card).to_vec())
+        }
+    }
+
+    /// Generate a split wallet keypair using the blind join protocol.
+    /// The combined secret key never exists in one place.
+    /// Returns (host_sk, combined_pk).
+    pub fn generate_split_wallet_keypair(
+        card: &mut dyn SmartCard,
+        nonce: &Vec<u8>,
+    ) -> Option<(Vec<u8>, Vec<u8>)> {
+        if nonce.is_empty() {
+            return None;
+        }
+
+        let b = hash_to_g1(nonce);
+        let b_bytes = serialize_g1(&b);
+
+        let q_card_bytes = card.public_key_share(&b_bytes);
+        let q_card = deserialize_g1(&q_card_bytes)?;
+
+        let host_sk = random_scalar();
+        let q_host = b * host_sk;
+
+        let q = q_card + q_host;
+
+        // Blind Schnorr proof: split between card and host
+        let u_card_bytes = card.join_commit(&b_bytes)?;
+        let u_card = deserialize_g1(&u_card_bytes)?;
+
+        let r_host = random_scalar();
+        let u_host = b * r_host;
+
+        let u = u_card + u_host;
+        let c = schnorr_hash_member(&u, &b, &q, nonce);
+
+        let s_card_bytes = card.join_respond(&serialize_scalar(&c))?;
+        let s_card = deserialize_scalar(&s_card_bytes)?;
+
+        let s_host = r_host + c * host_sk;
+        let s = s_card + s_host;
+        let n = random_scalar();
+
+        let host_sk_bytes = serialize_scalar(&host_sk).to_vec();
+
+        let mut pk = Vec::with_capacity(native::WALLET_PUBLIC_KEY_LENGTH);
+        pk.extend_from_slice(&serialize_g1(&q));
+        pk.extend_from_slice(&serialize_scalar(&c));
+        pk.extend_from_slice(&serialize_scalar(&s));
+        pk.extend_from_slice(&serialize_scalar(&n));
+
+        Some((host_sk_bytes, pk))
+    }
+
+    pub fn sign_split(
+        card: &mut dyn SmartCard,
+        host_sk: &Vec<u8>,
+        message: &Vec<u8>,
+        credential: &Vec<u8>,
+        basename: &Option<Vec<u8>>,
+        randomize_cred: bool,
+        signature: &mut Vec<u8>,
+    ) -> bool {
+        if message.is_empty() || credential.is_empty() || host_sk.is_empty() {
+            return false;
+        }
+        if let Some(bsn) = basename {
+            if bsn.is_empty() {
+                return false;
+            }
+        }
+
+        let mut a = match credential_get_a(credential) {
+            Some(v) => v,
+            None => return false,
+        };
+        let mut b = match credential_get_b(credential) {
+            Some(v) => v,
+            None => return false,
+        };
+        let mut c_point = match credential_get_c(credential) {
+            Some(v) => v,
+            None => return false,
+        };
+        let mut d = match credential_get_d(credential) {
+            Some(v) => v,
+            None => return false,
+        };
+
+        let h_sk = match deserialize_scalar(host_sk) {
+            Some(v) => v,
+            None => return false,
+        };
+
+        if randomize_cred {
+            let l = random_scalar();
+            a = a * l;
+            b = b * l;
+            c_point = c_point * l;
+            d = d * l;
+        }
+
+        let s_bytes = serialize_g1(&b);
+
+        let bsn_base = basename.as_ref().map(|bsn| hash_to_g1(bsn));
+        let bsn_base_bytes = bsn_base.as_ref().map(|p| serialize_g1(p).to_vec());
+
+        // Phase 1: Card commits
+        let card_commit = match card.sign_commit(&s_bytes, bsn_base_bytes.as_deref()) {
+            Some(v) => v,
+            None => return false,
+        };
+
+        let u_card = match deserialize_g1(&card_commit.u_card) {
+            Some(v) => v,
+            None => return false,
+        };
+
+        // Host commits
+        let r_host = random_scalar();
+        let u_host = b * r_host;
+        let u = u_card + u_host;
+
+        let mut hash_data = Vec::new();
+        hash_data.extend_from_slice(&serialize_g1(&u));
+        hash_data.extend_from_slice(&serialize_g1(&b));
+        hash_data.extend_from_slice(&serialize_g1(&d));
+        hash_data.extend_from_slice(message);
+
+        let mut k_combined = G1Projective::identity();
+        if let Some(bsn_base_pt) = &bsn_base {
+            let k_card = match &card_commit.k_card {
+                Some(bytes) => match deserialize_g1(bytes) {
+                    Some(v) => v,
+                    None => return false,
+                },
+                None => return false,
+            };
+            let k_host = *bsn_base_pt * h_sk;
+            k_combined = k_card + k_host;
+
+            let k_u_card = match &card_commit.k_u_card {
+                Some(bytes) => match deserialize_g1(bytes) {
+                    Some(v) => v,
+                    None => return false,
+                },
+                None => return false,
+            };
+            let k_u_host = *bsn_base_pt * r_host;
+            let k_u = k_u_card + k_u_host;
+
+            hash_data.extend_from_slice(&serialize_g1(&k_u));
+            hash_data.extend_from_slice(&serialize_g1(&k_combined));
+            hash_data.extend_from_slice(&serialize_g1(bsn_base_pt));
+        }
+
+        let c2 = hash_to_scalar(&hash_data);
+        let n = random_scalar();
+
+        let mut final_hash_data = Vec::new();
+        final_hash_data.extend_from_slice(&serialize_scalar(&n));
+        final_hash_data.extend_from_slice(&serialize_scalar(&c2));
+        let sig_c = hash_to_scalar(&final_hash_data);
+
+        // Phase 2: Card responds
+        let card_response = match card.sign_respond(&serialize_scalar(&sig_c)) {
+            Some(v) => v,
+            None => return false,
+        };
+
+        let s_card = match deserialize_scalar(&card_response.s_card) {
+            Some(v) => v,
+            None => return false,
+        };
+
+        let s_host = r_host + sig_c * h_sk;
+        let sig_s = s_card + s_host;
+
+        signature.clear();
+        if basename.is_some() {
+            signature.reserve(native::SIGNATURE_WITH_NYM_LENGTH);
+        } else {
+            signature.reserve(native::SIGNATURE_LENGTH);
+        }
+
+        signature.extend_from_slice(&serialize_scalar(&sig_c));
+        signature.extend_from_slice(&serialize_scalar(&sig_s));
+        signature.extend_from_slice(&serialize_g1(&a));
+        signature.extend_from_slice(&serialize_g1(&b));
+        signature.extend_from_slice(&serialize_g1(&c_point));
+        signature.extend_from_slice(&serialize_g1(&d));
+        signature.extend_from_slice(&serialize_scalar(&n));
+
+        if basename.is_some() {
+            signature.extend_from_slice(&serialize_g1(&k_combined));
+        }
+
+        true
+    }
+
+    /// Errors from smart card operations that can be distinguished
+    /// for recovery (e.g., bloom filter hit → swap retry).
+    #[derive(Debug, Clone, PartialEq)]
+    pub enum SmartCardError {
+        /// The bloom filter rejected the basename (false positive or real double-spend).
+        /// Recovery: request swap authorization and retry with sign_commit_swap.
+        BloomFilterHit,
+        /// The swap authorization was invalid (bad Schnorr signature).
+        SwapAuthFailed,
+        /// The card doesn't have a swap public key set.
+        NoSwapKey,
+        /// Any other card error (bad version, wrong length, transport failure, etc.)
+        Other(u16),
+    }
+
+    /// Swap authorization token: a Schnorr signature from the swap server
+    /// binding to a specific basename. The card verifies this before allowing
+    /// a bloom-filter-bypassing swap signing operation.
+    pub struct SwapAuthorization {
+        /// Schnorr challenge: c = H(R || bsn_base || swap_pk)
+        pub c: Vec<u8>,
+        /// Schnorr response: s = r + c * swap_sk
+        pub s: Vec<u8>,
+    }
+
+    impl SwapAuthorization {
+        /// Serialize to 64 bytes: c (32 bytes) || s (32 bytes).
+        pub fn to_bytes(&self) -> Vec<u8> {
+            let mut out = Vec::with_capacity(64);
+            out.extend_from_slice(&self.c);
+            out.extend_from_slice(&self.s);
+            out
+        }
+
+        /// Deserialize from 64 bytes.
+        pub fn from_bytes(data: &[u8]) -> Option<Self> {
+            if data.len() != 64 {
+                return None;
+            }
+            Some(SwapAuthorization {
+                c: data[..32].to_vec(),
+                s: data[32..64].to_vec(),
+            })
+        }
+    }
+
+    /// Hash function for swap authorization Schnorr signatures.
+    /// c = H(R || bsn_base || swap_pk)
+    fn swap_auth_hash(
+        r_point: &G1Projective,
+        bsn_base: &G1Projective,
+        swap_pk: &G1Projective,
+    ) -> Scalar {
+        let mut data = Vec::new();
+        data.extend_from_slice(&serialize_g1(r_point));
+        data.extend_from_slice(&serialize_g1(bsn_base));
+        data.extend_from_slice(&serialize_g1(swap_pk));
+        hash_to_scalar(&data)
+    }
+
+    /// Create a swap authorization token.
+    ///
+    /// Called by the swap server when a wallet requests to swap tokens.
+    /// The server signs the basename (derived from the token's previous signature)
+    /// with its private key, producing a token the card can verify.
+    pub fn swap_auth_create(
+        swap_sk: &[u8],
+        swap_pk: &[u8],
+        bsn_base_bytes: &[u8],
+    ) -> Option<SwapAuthorization> {
+        let sk = deserialize_scalar(swap_sk)?;
+        let pk = deserialize_g1(swap_pk)?;
+        let bsn = deserialize_g1(bsn_base_bytes)?;
+
+        let r = random_scalar();
+        let r_point = G1Projective::generator() * r;
+        let c = swap_auth_hash(&r_point, &bsn, &pk);
+        let s = r + c * sk;
+
+        Some(SwapAuthorization {
+            c: serialize_scalar(&c).to_vec(),
+            s: serialize_scalar(&s).to_vec(),
+        })
+    }
+
+    /// Verify a swap authorization token.
+    pub fn swap_auth_verify(
+        swap_pk: &[u8],
+        bsn_base_bytes: &[u8],
+        auth: &SwapAuthorization,
+    ) -> bool {
+        let pk = match deserialize_g1(swap_pk) {
+            Some(v) => v,
+            None => return false,
+        };
+        let bsn = match deserialize_g1(bsn_base_bytes) {
+            Some(v) => v,
+            None => return false,
+        };
+        let c = match deserialize_scalar(&auth.c) {
+            Some(v) => v,
+            None => return false,
+        };
+        let s = match deserialize_scalar(&auth.s) {
+            Some(v) => v,
+            None => return false,
+        };
+
+        // Reconstruct R' = G1 * s - swap_pk * c
+        let r_prime = G1Projective::generator() * s + pk * (-c);
+
+        // Recompute challenge
+        let c_prime = swap_auth_hash(&r_prime, &bsn, &pk);
+
+        c == c_prime
+    }
+
+    /// Generate a swap server keypair: (secret_key, public_key).
+    ///
+    /// Returns (swap_sk: 32 bytes, swap_pk: 48 bytes) where swap_pk = G1 * swap_sk.
+    pub fn generate_swap_keypair() -> (Vec<u8>, Vec<u8>) {
+        let sk = random_scalar();
+        let pk = G1Projective::generator() * sk;
+        (serialize_scalar(&sk).to_vec(), serialize_g1(&pk).to_vec())
+    }
+
+    /// Compute the base point B = hash_to_g1(nonce) for split key generation.
+    /// Returns the serialized G1 point (48 bytes, compressed).
+    pub fn split_base_point(nonce: &[u8]) -> Vec<u8> {
+        let b = hash_to_g1(nonce);
+        serialize_g1(&b).to_vec()
+    }
+
+    /// Host-side Phase 1+Challenge of the blind join protocol.
+    ///
+    /// Given the card's public key share Q_card and commitment U_card,
+    /// generates the host's share and computes the Schnorr challenge.
+    ///
+    /// Returns: (host_sk, host_r, challenge, q_combined) all as serialized bytes.
+    pub fn split_join_host_commit_and_challenge(
+        nonce: &[u8],
+        q_card_bytes: &[u8],
+        u_card_bytes: &[u8],
+    ) -> Option<(Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>)> {
+        let b = hash_to_g1(nonce);
+        let q_card = deserialize_g1(q_card_bytes)?;
+        let u_card = deserialize_g1(u_card_bytes)?;
+
+        // Host generates its share
+        let host_sk = random_scalar();
+        let q_host = b * host_sk;
+        let q = q_card + q_host;
+
+        // Host commits
+        let r_host = random_scalar();
+        let u_host = b * r_host;
+        let u = u_card + u_host;
+
+        // Challenge
+        let c = schnorr_hash_member(&u, &b, &q, nonce);
+
+        // Serialize the combined public key as raw G1 (for use as NAC nonce)
+        let q_combined_bytes = serialize_g1(&q).to_vec();
+
+        Some((
+            serialize_scalar(&host_sk).to_vec(),
+            serialize_scalar(&r_host).to_vec(),
+            serialize_scalar(&c).to_vec(),
+            q_combined_bytes,
+        ))
+    }
+
+    /// Finalize the split blind join protocol.
+    ///
+    /// Given all intermediate values and the card's Schnorr response,
+    /// produces the combined public key (Q, c, s, n).
+    ///
+    /// Returns the serialized combined public key.
+    pub fn split_join_finalize(
+        nonce: &[u8],
+        q_card_bytes: &[u8],
+        _u_card_bytes: &[u8],
+        host_sk_bytes: &[u8],
+        host_r_bytes: &[u8],
+        c_bytes: &[u8],
+        s_card_bytes: &[u8],
+    ) -> Option<Vec<u8>> {
+        let b = hash_to_g1(nonce);
+        let q_card = deserialize_g1(q_card_bytes)?;
+        let host_sk = deserialize_scalar(host_sk_bytes)?;
+        let q_host = b * host_sk;
+        let q = q_card + q_host;
+
+        let host_r = deserialize_scalar(host_r_bytes)?;
+        let c = deserialize_scalar(c_bytes)?;
+        let s_card = deserialize_scalar(s_card_bytes)?;
+
+        // Host's response
+        let s_host = host_r + c * host_sk;
+        // Combined response
+        let s = s_card + s_host;
+        let n = random_scalar();
+
+        // Serialize combined public key
+        let mut pk = Vec::with_capacity(native::WALLET_PUBLIC_KEY_LENGTH);
+        pk.extend_from_slice(&serialize_g1(&q));
+        pk.extend_from_slice(&serialize_scalar(&c));
+        pk.extend_from_slice(&serialize_scalar(&s));
+        pk.extend_from_slice(&serialize_scalar(&n));
+
+        Some(pk)
+    }
+
+    /// Extended sign_split that accepts optional swap authorization and returns
+    /// SmartCardError on failure, allowing callers to distinguish bloom filter
+    /// hits from other errors.
+    pub fn sign_split_ext(
+        card: &mut dyn SmartCard,
+        host_sk: &Vec<u8>,
+        message: &Vec<u8>,
+        credential: &Vec<u8>,
+        basename: &Option<Vec<u8>>,
+        randomize_cred: bool,
+        signature: &mut Vec<u8>,
+        swap_auth: Option<&SwapAuthorization>,
+    ) -> Result<(), SmartCardError> {
+        let other_err = || SmartCardError::Other(0);
+        if message.is_empty() || credential.is_empty() || host_sk.is_empty() {
+            return Err(other_err());
+        }
+        if let Some(bsn) = basename {
+            if bsn.is_empty() {
+                return Err(other_err());
+            }
+        }
+
+        // Deserialize credential (A, B, C, D)
+        let mut a = credential_get_a(credential).ok_or_else(other_err)?;
+        let mut b = credential_get_b(credential).ok_or_else(other_err)?;
+        let mut c_point = credential_get_c(credential).ok_or_else(other_err)?;
+        let mut d = credential_get_d(credential).ok_or_else(other_err)?;
+
+        // Deserialize host secret key share
+        let h_sk = deserialize_scalar(host_sk).ok_or_else(other_err)?;
+
+        // Randomize credential if requested
+        if randomize_cred {
+            let l = random_scalar();
+            a = a * l;
+            b = b * l;
+            c_point = c_point * l;
+            d = d * l;
+        }
+
+        // S point (randomized B)
+        let s_bytes = serialize_g1(&b);
+
+        // Compute basename base point if needed
+        let bsn_base = basename.as_ref().map(|bsn| hash_to_g1(bsn));
+        let bsn_base_bytes = bsn_base.as_ref().map(|p| serialize_g1(p).to_vec());
+
+        // Phase 1: Card commits
+        // For now, swap auth uses same path as normal (MockCard has no bloom filter)
+        let card_commit = if let Some(_auth) = swap_auth {
+            // With swap auth — for MockCard just does normal commit
+            card.sign_commit(&s_bytes, bsn_base_bytes.as_deref())
+                .ok_or_else(other_err)?
+        } else {
+            card.sign_commit(&s_bytes, bsn_base_bytes.as_deref())
+                .ok_or_else(other_err)?
+        };
+
+        let u_card = deserialize_g1(&card_commit.u_card).ok_or_else(other_err)?;
+
+        // Host commits
+        let r_host = random_scalar();
+        let u_host = b * r_host;
+        let u = u_card + u_host;
+
+        // Build hash for c2
+        let mut hash_data = Vec::new();
+        hash_data.extend_from_slice(&serialize_g1(&u));
+        hash_data.extend_from_slice(&serialize_g1(&b));
+        hash_data.extend_from_slice(&serialize_g1(&d));
+        hash_data.extend_from_slice(message);
+
+        // Handle basename/pseudonym
+        let mut k_combined = G1Projective::identity();
+        if let Some(bsn_base_pt) = &bsn_base {
+            let k_card_bytes = card_commit.k_card.as_ref().ok_or_else(other_err)?;
+            let k_card = deserialize_g1(k_card_bytes).ok_or_else(other_err)?;
+            let k_host = *bsn_base_pt * h_sk;
+            k_combined = k_card + k_host;
+
+            let k_u_card_bytes = card_commit.k_u_card.as_ref().ok_or_else(other_err)?;
+            let k_u_card = deserialize_g1(k_u_card_bytes).ok_or_else(other_err)?;
+            let k_u_host = *bsn_base_pt * r_host;
+            let k_u = k_u_card + k_u_host;
+
+            hash_data.extend_from_slice(&serialize_g1(&k_u));
+            hash_data.extend_from_slice(&serialize_g1(&k_combined));
+            hash_data.extend_from_slice(&serialize_g1(bsn_base_pt));
+        }
+
+        let c2 = hash_to_scalar(&hash_data);
+        let n = random_scalar();
+
+        let mut final_hash_data = Vec::new();
+        final_hash_data.extend_from_slice(&serialize_scalar(&n));
+        final_hash_data.extend_from_slice(&serialize_scalar(&c2));
+        let sig_c = hash_to_scalar(&final_hash_data);
+
+        // Phase 2: Card responds
+        let card_response = card
+            .sign_respond(&serialize_scalar(&sig_c))
+            .ok_or_else(other_err)?;
+        let s_card = deserialize_scalar(&card_response.s_card).ok_or_else(other_err)?;
+
+        let s_host = r_host + sig_c * h_sk;
+        let sig_s = s_card + s_host;
+
+        // Serialize signature
+        signature.clear();
+        if basename.is_some() {
+            signature.reserve(native::SIGNATURE_WITH_NYM_LENGTH);
+        } else {
+            signature.reserve(native::SIGNATURE_LENGTH);
+        }
+
+        signature.extend_from_slice(&serialize_scalar(&sig_c));
+        signature.extend_from_slice(&serialize_scalar(&sig_s));
+        signature.extend_from_slice(&serialize_g1(&a));
+        signature.extend_from_slice(&serialize_g1(&b));
+        signature.extend_from_slice(&serialize_g1(&c_point));
+        signature.extend_from_slice(&serialize_g1(&d));
+        signature.extend_from_slice(&serialize_scalar(&n));
+
+        if basename.is_some() {
+            signature.extend_from_slice(&serialize_g1(&k_combined));
+        }
+
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::split::*;
     use super::*;
 
     #[test]
@@ -997,6 +1664,74 @@ mod tests {
             identity_cred.extend_from_slice(&identity);
         }
         assert!(!credential_in_group(&identity_cred, &gpk));
+    }
+
+    #[test]
+    fn test_split_key_sign() {
+        let nonce = b"test-split-v1".to_vec();
+        let mut isk = vec![];
+        let mut gpk = vec![];
+        assert!(generate_issuer_keypair(&mut isk, &mut gpk));
+
+        // Generate split keypair using blind join
+        let mut card = MockCard::new();
+        let card_sk_bytes = card.secret_key_share();
+        let (host_sk, pk) = generate_split_wallet_keypair(&mut card, &nonce).unwrap();
+
+        // Issue credential using combined public key
+        let mut cred = vec![];
+        let mut cred_sig = vec![];
+        assert!(issue_credential(
+            &pk,
+            &isk,
+            &nonce,
+            &mut cred,
+            &mut cred_sig
+        ));
+
+        // Sign with split key (with basename, like token transfers)
+        let message = b"transfer data".to_vec();
+        let basename = Some(b"previous-signature".to_vec());
+        let mut sig = vec![];
+        let mut card = MockCard::from_secret(deserialize_scalar(&card_sk_bytes).unwrap());
+        assert!(split::sign_split(
+            &mut card, &host_sk, &message, &cred, &basename, false, &mut sig,
+        ));
+
+        // Verify with standard verify — verifier doesn't know about the split
+        assert!(verify(&gpk, &basename, &None, &sig, &message));
+    }
+
+    #[test]
+    fn test_split_key_no_basename() {
+        let nonce = b"test-split-no-bsn-v1".to_vec();
+        let mut isk = vec![];
+        let mut gpk = vec![];
+        assert!(generate_issuer_keypair(&mut isk, &mut gpk));
+
+        let mut card = MockCard::new();
+        let card_sk_bytes = card.secret_key_share();
+        let (host_sk, pk) = generate_split_wallet_keypair(&mut card, &nonce).unwrap();
+
+        let mut cred = vec![];
+        let mut cred_sig = vec![];
+        assert!(issue_credential(
+            &pk,
+            &isk,
+            &nonce,
+            &mut cred,
+            &mut cred_sig
+        ));
+
+        let message = b"test".to_vec();
+        let mut sig = vec![];
+        let mut card = MockCard::from_secret(deserialize_scalar(&card_sk_bytes).unwrap());
+        assert!(split::sign_split(
+            &mut card, &host_sk, &message, &cred, &None, true, // with randomization
+            &mut sig,
+        ));
+
+        assert!(verify(&gpk, &None, &None, &sig, &message));
     }
 
     #[test]
