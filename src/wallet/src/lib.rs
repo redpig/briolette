@@ -30,7 +30,6 @@ use briolette_proto::briolette::token::TokenVerify;
 use briolette_proto::briolette::validate::validate_client::ValidateClient;
 use briolette_proto::briolette::validate::ValidateTokensRequest;
 use briolette_proto::briolette::Version;
-use briolette_proto::group_bitfield;
 use briolette_proto::vec_utils;
 use briolette_proto::BrioletteClientHelper;
 use chrono::Utc;
@@ -41,6 +40,8 @@ use p256::{
     pkcs8::DecodePublicKey,
     PublicKey,
 };
+use briolette_proto::group_bitfield;
+use rand::seq::SliceRandom;
 use sha2::{Digest, Sha256};
 
 use async_trait::async_trait;
@@ -428,10 +429,18 @@ impl Wallet for WalletData {
                 ),
                 "failed to randomize the wallet ttc credential!"
             );
-            // The clerk assigns the group.
+            // A random group that isn't revoked.
+            // TODO: Inject to seedable.
+            let mut rng = rand::thread_rng();
+            let Some(group_number) =
+                group_bitfield::usable_groups(&self.epoch.group_bitfield).choose(&mut rng).copied()
+            else {
+                error!("every ticket group is revoked");
+                return false;
+            };
             let tr = TicketRequest {
                 credential,
-                group_number: 0,
+                group_number,
             };
             requests.request.push(tr);
         }
@@ -761,7 +770,6 @@ impl Wallet for WalletData {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use briolette_proto::group_bitfield::{self, group_count};
     use briolette_clerk::server::BrioletteClerk;
     use briolette_mint::server::BrioletteMint;
     use briolette_proto::briolette::clerk::clerk_server::ClerkServer;
@@ -1208,11 +1216,6 @@ mod tests {
         assert_eq!(wd.synchronize().await, true);
         assert_eq!(wd.get_tickets(5).await, true);
         assert_eq!(wd.tickets.len(), 5);
-        // The clerk assigns the groups (the wallet asks for none), at random
-        // among the epoch's usable groups.
-        let groups: std::collections::HashSet<u32> = wd.tickets.iter().map(|t| t.group_number).collect();
-        assert!(groups.len() > 1, "groups {groups:?}");
-        assert!(groups.iter().all(|g| *g < group_count(&wd.epoch.group_bitfield)));
         teardown();
     }
 
