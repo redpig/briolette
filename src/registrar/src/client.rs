@@ -33,7 +33,20 @@ struct KeyRequest {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mut client = RegistrarClient::multiconnect(&Uri::try_from("http://[::1]:50051")?).await?;
+    // The registrar server may still be starting, so retry for a while.
+    let uri = Uri::try_from("http://[::1]:50051")?;
+    let mut attempts = 0;
+    let mut client = loop {
+        match RegistrarClient::multiconnect(&uri).await {
+            Ok(client) => break client,
+            Err(e) if attempts < 60 => {
+                attempts += 1;
+                eprintln!("waiting for the registrar: {e}");
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            }
+            Err(e) => return Err(e.into()),
+        }
+    };
 
     let mut network_req = KeyRequest::default();
     let mut transfer_req = KeyRequest::default();
