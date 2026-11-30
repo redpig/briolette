@@ -1,0 +1,18 @@
+[package]
+name = "briolette-stick-epoch"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Authenticated epoch updates for the credstick GOSSIP command"
+
+[dependencies]
+p256 = { version = "0.13", default-features = false, features = ["ecdsa"] }
+
+[dev-dependencies]
+# Build and sign real EpochUpdates the same way the clerk does
+# (src/clerk/src/epoch_generate.rs) and cross-check with EpochVerify.
+briolette-proto = { path = "../../../src/proto" }
+prost = "0.11"
+clerk-p256 = { package = "p256", version = "0.12", features = ["ecdsa", "pkcs8"] }
+rand_core = { version = "0.6.4", features = ["getrandom"] }
+sha2 = "0.10.6"

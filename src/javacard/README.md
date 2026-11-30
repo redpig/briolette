@@ -80,7 +80,7 @@ CLA = `0x80`. P1 = curve version (`0x00` = BN254, `0x01` = BLS12-381). P2 = `0x0
 | `0x13` | SIGN_COMMIT_BSN_SWAP | 194B S ‖ bsn ‖ auth_c ‖ auth_s | 195B (verified swap auth)  |
 | `0x20` | JOIN_COMMIT          | 65B base point B           | 65B U_card                     |
 | `0x21` | JOIN_RESPOND         | 32B challenge              | 32B s_card                     |
-| `0x30` | RESET_BLOOM          | 4B epoch (BE u32)          | SW 9000                        |
+| `0x30` | RESET_BLOOM          | 4B epoch (BE u32) ‖ 64B Schnorr c ‖ s | SW 9000 (`6A89` if no reset key) |
 | `0x31` | SET_SWAP_PUBKEY      | 65B G1 point               | SW 9000                        |
 | `0x40` | GET_STATUS           | —                          | 6B flags‖epoch‖version         |
 

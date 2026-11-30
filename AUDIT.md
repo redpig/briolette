@@ -49,7 +49,7 @@ and impact in the context of eventual production deployment.
 | M-7 | **Remediated** | `Amount::add` returns `Result` instead of panicking; all callers updated |
 | L-1 | **Remediated** | Merged with M-4 — 0o600 permissions on all key files |
 | L-2 | **Remediated** | `epoch_generate` gains `--additional-*-key` CLI flags for rotation transitions |
-| L-3 | **Remediated** | RESET_BLOOM requires Schnorr auth when `resetPubkey` is set; new `SET_RESET_PUBKEY` INS 0x32 |
+| L-3 | **Remediated** | RESET_BLOOM always requires Schnorr auth from the `SET_RESET_PUBKEY` (INS 0x32) key; refused if none is set |
 | L-4 | **Remediated** | `personalized` flag locks `SET_SWAP_PUBKEY` and `SET_RESET_PUBKEY` after first signing/join operation |
 | L-5 | **Remediated** | `RECOVERABLE_SIG_BYTES` constant, length checks, proto + inline docs |
 | L-6 | **Remediated** | Simulation crates added to workspace members |
@@ -624,7 +624,9 @@ filter.
 authorization public key on the card. When set, `RESET_BLOOM` requires a
 Schnorr signature (c || s, 64 bytes) over the 4-byte epoch number, verified
 via the generalized `verifySchnorrAuth()` method. Without a reset key set,
-RESET_BLOOM continues to accept plain epoch data for backward compatibility.
+RESET_BLOOM is refused with `SW_NO_RESET_KEY` (6A89); an earlier version
+accepted a plain epoch in that case, which left the card's double-spend
+defense open to any NFC peer.
 
 ### L-4: SET_SWAP_PUBKEY Has No Access Control
 

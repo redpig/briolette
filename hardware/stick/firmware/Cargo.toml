@@ -25,6 +25,9 @@ sha2 = { version = "0.10", default-features = false }
 # Serialization (no-std protobuf would be heavy; use manual serialization)
 heapless = "0.8"
 
+# GOSSIP epoch update verification (host-tested, no_std).
+briolette-stick-epoch = { path = "../epoch" }
+
 # Logging
 defmt = "0.3"
 defmt-rtt = "0.4"

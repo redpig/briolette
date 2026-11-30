@@ -1,6 +1,6 @@
 [workspace]
-members = ["src/*/", "src/simulation/*/", "hardware/relay/drivers"]
-exclude = ["src/javacard", "src/simulation", "hardware/relay/firmware"]
+members = ["src/*/", "src/simulation/*/", "hardware/relay/drivers", "hardware/stick/epoch"]
+exclude = ["src/javacard", "src/simulation", "hardware/relay/firmware", "hardware/stick/firmware"]
 resolver = "2"
 
 [workspace.package]

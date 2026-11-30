@@ -100,9 +100,31 @@ message formats.
 | Command | INS | Maps to | Data In | Data Out |
 |---------|-----|---------|---------|----------|
 | INITIATE | 0x10 | `InitiateReply` | ticket + items + epoch | tx_id + epoch |
-| GOSSIP | 0x12 | `Gossip` | EpochUpdate | EpochUpdate |
+| GOSSIP | 0x12 | `Gossip` | signed EpochUpdate | stored EpochUpdate |
 | TRANSACT | 0x20 | `TransactRequest` | tx_id | unsigned Token[] (proposal) |
 | TRANSFER | 0x30 | `TransferRequest` | tx_id + accept/reject | signed Token[] (if accepted) |
+
+**GOSSIP and the bloom filter.** A new epoch clears the credstick's basename
+bloom filter, its own guard against signing the same basename twice. So the
+credstick only moves to a new epoch on a clerk-signed update:
+
+- Data in is an encoded `EpochUpdate` (`clerk.proto`) carrying `data`
+  (field 2, the encoded `EpochData`) and `epoch_signature` (field 4, 64-byte
+  ECDSA P-256 `r || s` over the `EpochData` bytes, as `EpochVerify` checks on
+  the host). Leave out `extended_data` and `signing_key` to fit a short APDU
+  (Lc ≤ 255); `EpochData` already commits to the extended data's hash. Other
+  fields are ignored.
+- The signature is checked against the clerk's epoch verifying key,
+  provisioned into flash with the ticket. The key is never taken from a
+  GOSSIP payload. A credstick with no key refuses every update.
+- Only a valid signature on a strictly newer epoch that fits the 32-bit epoch
+  counter is stored and resets the bloom filter.
+- A validly signed update that is not newer returns the credstick's stored
+  `EpochUpdate` with `90 00`. Any other refusal (no key, bad signature,
+  malformed payload, epoch out of range) returns `69 82`.
+
+Verification lives in `hardware/stick/epoch`, a `no_std` crate with host
+tests (`cargo test -p briolette-stick-epoch`).
 
 **Receiver credstick APDUs:**
 
