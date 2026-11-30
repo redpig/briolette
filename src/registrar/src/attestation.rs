@@ -64,6 +64,9 @@ use briolette_proto::briolette::registrar::{HardwareId, SecurityLevel, Signature
 pub struct AttestationResult {
     /// The hardware security level determined from attestation.
     pub security_level: SecurityLevel,
+    /// A key the attestation shows belongs to this one device, which
+    /// identifies it across registrations.
+    pub device_key: Option<Vec<u8>>,
 }
 
 /// Errors during attestation verification.
@@ -484,6 +487,7 @@ pub fn verify_android_attestation(
     // smartcard split-key proof, which the registrar checks.
     Ok(AttestationResult {
         security_level: SecurityLevel::Medium,
+        device_key: None,
     })
 }
 
@@ -601,6 +605,7 @@ pub fn verify_ios_attestation(
     // Phone-only attestation caps at Medium; High needs a smartcard split-key proof.
     Ok(AttestationResult {
         security_level: SecurityLevel::Medium,
+        device_key: None,
     })
 }
 
@@ -718,6 +723,8 @@ pub fn verify_card_p256_attestation(
     // Return Medium as the baseline; the caller upgrades to High/High+.
     Ok(AttestationResult {
         security_level: SecurityLevel::Medium,
+        // The manufacturer certified this key for one card.
+        device_key: Some(pubkey_bytes.to_vec()),
     })
 }
 

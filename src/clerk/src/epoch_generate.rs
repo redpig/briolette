@@ -17,6 +17,8 @@ use briolette_proto::briolette::clerk::{
     DoubleSpendChallenge, EpochData, EpochRequest, EpochUpdate, ExtendedEpochData, GroupPolicy,
 };
 use briolette_clerk::server::double_spend_challenges;
+use briolette_proto::briolette::registrar::registrar_client::RegistrarClient;
+use briolette_proto::briolette::registrar::{NacGroupsRequest, SecurityLevel};
 use briolette_proto::briolette::tokenmap::revocation_data_request::Select;
 use briolette_proto::briolette::tokenmap::token_map_client::TokenMapClient;
 use briolette_proto::briolette::tokenmap::{RevocationDataRequest, SelectGroup};
@@ -106,22 +108,6 @@ async fn make_epoch_update(args: &Args) -> EpochUpdate {
         .expect("Please generate wallet group keys before running!");
     eed.ttc_group_public_keys.push(ttc_gpk);
 
-    // The NAC groups that may request tickets, with their ticket lifetimes.
-    for entry in &args.nac_group_policy {
-        let (path, lifetime) = entry
-            .rsplit_once(':')
-            .unwrap_or_else(|| panic!("--nac-group-policy {entry}: expected FILE:LIFETIME"));
-        let ticket_lifetime: u32 = lifetime
-            .parse()
-            .unwrap_or_else(|_| panic!("--nac-group-policy {entry}: invalid lifetime"));
-        let nac_group_public_key = std::fs::read(path)
-            .unwrap_or_else(|_| panic!("--nac-group-policy {entry}: could not read {path}"));
-        eed.group_policies.push(GroupPolicy {
-            nac_group_public_key,
-            ticket_lifetime,
-        });
-    }
-
     // Add the service URIs
     // TODO(redpig): Populate via config server message or commandline args
     eed.service_map
@@ -159,6 +145,31 @@ async fn make_epoch_update(args: &Args) -> EpochUpdate {
             .collect();
     } else {
         group_bitfield = vec![0; group_bytes];
+    }
+
+    // The NAC groups that may request tickets come from the registrar. It
+    // closes each group a new challenge implicates and opens a replacement
+    // in the same epoch, so the group's members rejoin, answering the
+    // challenge once. Each group gets its security level's ticket lifetime.
+    let lifetimes = tier_lifetimes(&args.tier_lifetime);
+    let registrar_uri = Uri::try_from(args.registrar_uri.clone()).expect("--registrar-uri");
+    let mut registrar = RegistrarClient::multiconnect(&registrar_uri)
+        .await
+        .expect("the registrar must be reachable for its NAC groups");
+    let groups = registrar
+        .nac_groups_call(NacGroupsRequest {
+            challenges: eed.double_spend_challenges.clone(),
+        })
+        .await
+        .expect("the registrar did not return its NAC groups")
+        .into_inner()
+        .groups;
+    for group in groups {
+        let level = SecurityLevel::try_from(group.security).unwrap_or(SecurityLevel::Low);
+        eed.group_policies.push(GroupPolicy {
+            nac_group_public_key: group.group_public_key,
+            ticket_lifetime: lifetimes[level as usize],
+        });
     }
 
     epoch_update.data = Some(EpochData {
@@ -279,15 +290,33 @@ struct Args {
         default_value = "http://[::1]:50052"
     )]
     clerk_uri: String,
-    // A NAC group whose members may request tickets, and the lifetime (in
-    // epochs) of their tickets, as GROUP_PUBLIC_KEY_FILE:LIFETIME. Repeat for
-    // each NAC group; ticket requests from other groups are refused.
+    // The lifetime (in epochs) of the tickets issued to a security level's
+    // NAC groups, as LEVEL:LIFETIME (low, medium or high). Repeat for each
+    // level.
     #[arg(
         long,
-        value_name = "FILE:LIFETIME",
-        default_value = "data/registrar/nac_issuer.gpk:7"
+        value_name = "LEVEL:LIFETIME",
+        default_values = ["low:7", "medium:7", "high:7"]
     )]
-    nac_group_policy: Vec<String>,
+    tier_lifetime: Vec<String>,
+}
+
+/// The ticket lifetime per security level (indexed by SecurityLevel) from
+/// LEVEL:LIFETIME entries. Every level must be given.
+fn tier_lifetimes(entries: &[String]) -> [u32; 3] {
+    let mut lifetimes = [None; 3];
+    for entry in entries {
+        let (level, lifetime) = entry
+            .split_once(':')
+            .unwrap_or_else(|| panic!("--tier-lifetime {entry}: expected LEVEL:LIFETIME"));
+        let level = SecurityLevel::from_str_name(&level.to_uppercase())
+            .unwrap_or_else(|| panic!("--tier-lifetime {entry}: unknown level"));
+        let lifetime: u32 = lifetime
+            .parse()
+            .unwrap_or_else(|_| panic!("--tier-lifetime {entry}: invalid lifetime"));
+        lifetimes[level as usize] = Some(lifetime);
+    }
+    lifetimes.map(|l| l.expect("--tier-lifetime must give every level"))
 }
 
 #[tokio::main]

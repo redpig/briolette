@@ -16,6 +16,7 @@ syntax = "proto3";
 package briolette.registrar;
 
 import "common.proto";
+import "clerk.proto";
 
 service Registrar {
     // Registration returns two credentials, one for participation in the
@@ -32,10 +33,20 @@ service Registrar {
     //          offered a URI to ask for help.
     //        If it is ok in the group, it will receive new tickets with random (non-revoked) ids w/expirations.
     rpc RegisterCall (RegisterRequest) returns (RegisterReply);
-    // TODO: Add re-issuance call in case of a revocation
-    // It will either check TTC basename for a bad txn, if a TTC migration is happening.
-    // Or it will check the NAC basename for the ticket issuance request to determine if bad requestor.
-    // rpc MigrateCall (MigrateRequest) returns (MigrateReply);
+
+    // Moves a registered device out of a closed NAC group into the open group
+    // for its security level. The device first answers every double-spend
+    // challenge on the NAC groups it has been in; the double spender's answer
+    // matches the challenge's pseudonym, and it is evicted instead.
+    rpc RejoinCall (RejoinRequest) returns (RejoinReply);
+    // The double-spend challenges the registrar holds for the given NAC
+    // groups, so a rejoining device knows what to answer. These include
+    // challenges no longer in the epoch.
+    rpc ChallengesCall (ChallengesRequest) returns (ChallengesReply);
+    // Called by the epoch generator. Closes the NAC groups that new
+    // double-spend challenges implicate, opens a replacement for each of
+    // their security levels, and returns the open groups.
+    rpc NacGroupsCall (NacGroupsRequest) returns (NacGroupsReply);
 
     // TODO: Add new register calls for each protocol implementation!
     // TODO: Add FetchTrustBundle() to get all public keys/group keys needed to operate.
@@ -126,4 +137,64 @@ message RegisterReply {
    CredentialReply network_credential = 1;
    CredentialReply transfer_credential = 2;
    // TODO: Include epoch signing key and URI!  Wallet can hard code initially.
+}
+
+// Proof that a device registered with the registrar has the TTC secret key
+// of the credential it was issued, and answers to double-spend challenges.
+message RejoinRequest {
+   briolette.Version version = 1;
+   HardwareId hwid = 2;
+   // Attests as RegisterRequest.hwid_signature does, binding hw_id, the new
+   // NAC public key and the registered TTC public key.
+   Signature hwid_signature = 3;
+   // The new NAC public key.
+   CredentialRequest network_credential = 4;
+   // A signature without a basename over the new NAC public key, made under
+   // the device's registered TTC credential (not randomized).
+   bytes ttc_signature = 5;
+   // One answer per double-spend challenge on the NAC groups the device has
+   // been in (ChallengesCall).
+   repeated ChallengeResponse challenge_responses = 6;
+   // The TTC public key the device registered.
+   CredentialRequest transfer_credential = 7;
+}
+
+// The answer to one DoubleSpendChallenge: a signature with the challenge's
+// basename over the new NAC public key, made under the device's registered
+// TTC credential (not randomized).
+//
+// Its pseudonym under the basename is deterministic, so answering identifies
+// the double spender. Only the double spender has signed with a proven
+// challenge's basename, so an honest device's answer matches nothing. A
+// device answers each challenge once, when it rejoins.
+message ChallengeResponse {
+  bytes basename = 1;
+  bytes signature = 2;
+}
+
+message RejoinReply {
+   CredentialReply network_credential = 1;
+}
+
+message ChallengesRequest {
+   repeated bytes nac_group_public_keys = 1;
+}
+
+message ChallengesReply {
+   repeated briolette.clerk.DoubleSpendChallenge challenges = 1;
+}
+
+message NacGroupsRequest {
+   // The double-spend challenges for the next epoch.
+   repeated briolette.clerk.DoubleSpendChallenge challenges = 1;
+}
+
+message NacGroup {
+   bytes group_public_key = 1;
+   SecurityLevel security = 2;
+}
+
+message NacGroupsReply {
+   // The open NAC groups, at most one per security level.
+   repeated NacGroup groups = 1;
 }

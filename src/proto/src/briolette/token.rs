@@ -881,55 +881,45 @@ mod tests {
     }
 }
 
-#[cfg(test)]
-mod evidence_tests {
+/// Builders for signed tokens and double spends, for tests here and in
+/// other crates (the `test-support` feature).
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support {
     use super::*;
+    use crate::briolette::clerk::DoubleSpendChallenge;
     use p256::ecdsa::signature::Signer;
     use p256::ecdsa::SigningKey;
     use rand::rngs::OsRng;
 
-    /// A mint, a clerk and a TTC issuer.
-    struct Keys {
-        mint: SigningKey,
-        clerk: SigningKey,
-        isk: Vec<u8>,
-        gpk: Vec<u8>,
+    /// A mint and a clerk.
+    pub struct Authorities {
+        pub mint: SigningKey,
+        pub clerk: SigningKey,
     }
 
-    impl Keys {
-        fn new() -> Self {
-            let (mut isk, mut gpk) = (vec![], vec![]);
-            assert!(v0::generate_issuer_keypair(&mut isk, &mut gpk));
-            Keys {
+    impl Authorities {
+        pub fn new() -> Self {
+            Authorities {
                 mint: SigningKey::random(&mut OsRng),
                 clerk: SigningKey::random(&mut OsRng),
-                isk,
-                gpk,
             }
         }
 
-        fn mint_keys(&self) -> Vec<Vec<u8>> {
+        pub fn mint_keys(&self) -> Vec<Vec<u8>> {
             vec![der(&self.mint)]
         }
 
-        fn ticket_keys(&self) -> Vec<Vec<u8>> {
+        pub fn ticket_keys(&self) -> Vec<Vec<u8>> {
             vec![der(&self.clerk)]
         }
 
-        /// A TTC member: its credential and secret key.
-        fn member(&self, nonce: &[u8]) -> (Vec<u8>, Vec<u8>) {
-            let (mut sk, mut pk, mut cred, mut sig) = (vec![], vec![], vec![], vec![]);
-            assert!(v0::generate_wallet_keypair(&nonce.to_vec(), &mut sk, &mut pk));
-            assert!(v0::issue_credential(&pk, &self.isk, &nonce.to_vec(), &mut cred, &mut sig));
-            (cred, sk)
-        }
-
-        /// A ticket for `member`, already expired.
-        fn ticket(&self, member: &(Vec<u8>, Vec<u8>)) -> SignedTicket {
-            let mut credential = vec![];
-            assert!(v0::randomize_credential(&member.0, &mut credential));
+        /// A ticket for a randomization of the TTC `credential`, already
+        /// expired.
+        pub fn ticket(&self, credential: &Vec<u8>) -> SignedTicket {
+            let mut randomized = vec![];
+            assert!(v0::randomize_credential(credential, &mut randomized));
             let ticket = Ticket {
-                credential,
+                credential: randomized,
                 tags: Some(TicketData {
                     group_number: 0,
                     lifetime: 1,
@@ -943,10 +933,14 @@ mod evidence_tests {
         }
 
         /// A token of `whole` units minted to `to`.
-        fn mint(&self, whole: i32, to: &SignedTicket) -> Token {
+        pub fn mint(&self, whole: i32, to: &SignedTicket) -> Token {
             let descriptor = Descriptor {
                 version: 0,
-                value: Some(Amount { whole, fractional: 0, code: 0 }),
+                value: Some(Amount {
+                    whole,
+                    fractional: 0,
+                    code: 0,
+                }),
             };
             let mut transfer = Transfer {
                 recipient: Some(to.clone()),
@@ -957,19 +951,58 @@ mod evidence_tests {
             transfer.previous_signature.clear();
             Token {
                 descriptor: Some(descriptor),
-                base: Some(History { transfer: Some(transfer), signature }),
+                base: Some(History {
+                    transfer: Some(transfer),
+                    signature,
+                }),
                 history: vec![],
+            }
+        }
+
+        /// A proven challenge on `nac_group` for a double spend by the TTC
+        /// member (`credential`, `secret_key`): a token minted to it, paid
+        /// to two recipients.
+        pub fn double_spend_challenge(
+            &self,
+            credential: &Vec<u8>,
+            secret_key: &Vec<u8>,
+            nac_group: &[u8],
+        ) -> DoubleSpendChallenge {
+            let ticket = self.ticket(credential);
+            let token = self.mint(10, &ticket);
+            let (a, b) = (self.ticket(credential), self.ticket(credential));
+            let conflicting = vec![
+                spend(&token, &a, None, secret_key),
+                spend(&token, &b, None, secret_key),
+            ];
+            let basename = token.base.as_ref().unwrap().signature.clone();
+            DoubleSpendChallenge {
+                basename: basename.clone(),
+                pseudonym: v0::pseudonym(&conflicting[0].signature).unwrap(),
+                nac_group_public_key: nac_group.to_vec(),
+                expires_on: 0,
+                evidence: Some(DoubleSpendEvidence {
+                    ticket: Some(ticket),
+                    basename,
+                    conflicting,
+                    prefix: None,
+                }),
             }
         }
     }
 
-    fn der(key: &SigningKey) -> Vec<u8> {
-        key.verifying_key().to_public_key_der().unwrap().as_bytes().to_vec()
+    pub fn der(key: &SigningKey) -> Vec<u8> {
+        key.verifying_key()
+            .to_public_key_der()
+            .unwrap()
+            .as_bytes()
+            .to_vec()
     }
 
-    fn ecdsa_sign(key: &SigningKey, message: &[u8]) -> Vec<u8> {
+    pub fn ecdsa_sign(key: &SigningKey, message: &[u8]) -> Vec<u8> {
         let signature: Signature = key.sign(message);
-        let id = RecoveryId::trial_recovery_from_msg(key.verifying_key(), message, &signature).unwrap();
+        let id =
+            RecoveryId::trial_recovery_from_msg(key.verifying_key(), message, &signature).unwrap();
         let mut bytes = signature.to_vec();
         bytes.push(id.to_byte());
         bytes
@@ -977,12 +1010,16 @@ mod evidence_tests {
 
     /// The next transfer of `token` to `to`, signed by `sk`, optionally a
     /// split of `split` whole units. The token itself is left as it is.
-    fn spend(token: &Token, to: &SignedTicket, split: Option<i32>, sk: &Vec<u8>) -> History {
+    pub fn spend(token: &Token, to: &SignedTicket, split: Option<i32>, sk: &Vec<u8>) -> History {
         let last = token.history.last().or(token.base.as_ref()).unwrap();
         let holder = &last.transfer.as_ref().unwrap().recipient.as_ref().unwrap();
         let tags = split
             .map(|whole| Tag {
-                value: Some(tag::Value::SplitValue(Amount { whole, fractional: 0, code: 0 })),
+                value: Some(tag::Value::SplitValue(Amount {
+                    whole,
+                    fractional: 0,
+                    code: 0,
+                })),
             })
             .into_iter()
             .collect();
@@ -1002,7 +1039,61 @@ mod evidence_tests {
         ));
         v0::deflate_signature(&mut signature);
         transfer.previous_signature.clear();
-        History { transfer: Some(transfer), signature }
+        History {
+            transfer: Some(transfer),
+            signature,
+        }
+    }
+}
+
+#[cfg(test)]
+mod evidence_tests {
+    use super::test_support::{spend, Authorities};
+    use super::*;
+
+    /// A mint and a clerk, and a TTC issuer.
+    struct Keys {
+        authorities: Authorities,
+        isk: Vec<u8>,
+        gpk: Vec<u8>,
+    }
+
+    impl Keys {
+        fn new() -> Self {
+            let (mut isk, mut gpk) = (vec![], vec![]);
+            assert!(v0::generate_issuer_keypair(&mut isk, &mut gpk));
+            Keys {
+                authorities: Authorities::new(),
+                isk,
+                gpk,
+            }
+        }
+
+        fn mint_keys(&self) -> Vec<Vec<u8>> {
+            self.authorities.mint_keys()
+        }
+
+        fn ticket_keys(&self) -> Vec<Vec<u8>> {
+            self.authorities.ticket_keys()
+        }
+
+        /// A TTC member: its credential and secret key.
+        fn member(&self, nonce: &[u8]) -> (Vec<u8>, Vec<u8>) {
+            let (mut sk, mut pk, mut cred, mut sig) = (vec![], vec![], vec![], vec![]);
+            assert!(v0::generate_wallet_keypair(&nonce.to_vec(), &mut sk, &mut pk));
+            assert!(v0::issue_credential(&pk, &self.isk, &nonce.to_vec(), &mut cred, &mut sig));
+            (cred, sk)
+        }
+
+        /// A ticket for `member`, already expired.
+        fn ticket(&self, member: &(Vec<u8>, Vec<u8>)) -> SignedTicket {
+            self.authorities.ticket(&member.0)
+        }
+
+        /// A token of `whole` units minted to `to`.
+        fn mint(&self, whole: i32, to: &SignedTicket) -> Token {
+            self.authorities.mint(whole, to)
+        }
     }
 
     /// A token held by a spender, after one transfer to it, and the spender.

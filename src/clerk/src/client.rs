@@ -175,7 +175,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         requests: Some(requests),
         nac_signature: signature,
         // The demo client doesn't answer double-spend challenges.
-        challenge_responses: vec![],
     };
     let response = client.get_tickets(request).await?;
     println!("RESPONSE={:?}", response);

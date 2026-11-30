@@ -3,6 +3,10 @@ name = "briolette-proto"
 version = "0.1.0"
 edition = "2021"
 
+[features]
+# Builders for signed tokens and double spends, for other crates' tests.
+test-support = []
+
 [dependencies]
 tonic = "0.12"
 prost = "0.13.5"
