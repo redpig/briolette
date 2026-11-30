@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use briolette_crypto::v0;
 use briolette_proto::briolette::token;
 use briolette_proto::briolette::token::TicketExpiry;
 use briolette_proto::briolette::token::Token;
@@ -52,12 +53,24 @@ impl BrioletteTokenMap {
              credential blob primary key,
              signed_ticket blob not null,
              nac_signature blob not null,
-             expires_on integer
+             expires_on integer,
+             nac_pseudonym blob
             )",
             )?;
             stmt.execute([])?;
+            // Databases made before nac_pseudonym existed get the column added.
+            let has_pseudonym = conn
+                .prepare("SELECT 1 FROM pragma_table_info('tickets') WHERE name = 'nac_pseudonym'")?
+                .exists([])?;
+            if !has_pseudonym {
+                conn.execute("ALTER TABLE tickets ADD COLUMN nac_pseudonym blob", [])?;
+            }
             let mut stmt = conn.prepare(
                 "create index if not exists ticket_request_signature ON tickets (nac_signature)",
+            )?;
+            stmt.execute([])?;
+            let mut stmt = conn.prepare(
+                "create index if not exists ticket_request_pseudonym ON tickets (nac_pseudonym)",
             )?;
             stmt.execute([])?;
             // Revocation data is keyed on token id.
@@ -214,16 +227,22 @@ impl BrioletteTokenMap {
             });
         }
 
-        // TODO: Support two modes:
-        // 1. Fetch all tickets from the request that issued the ds ticket and revoke those groups.
-        //    Also store the pseudonym for the epoch to link any other ticket requests.
-        // 2. Pull all active groups for the given NAC and their expirations.
-        // The choice would be on whether it is a class-break or a specific device.  In most case,
-        // I would expect the plan to start small and expand with more incidence.
-        //
-        // For now, this is just the current ticket group.
+        // Revoke the groups of every unexpired ticket from the double
+        // spender's linked ticket requests: those with the same NAC
+        // pseudonym, or, for a signature without one, the same request.
+        // TODO: Revoking all active groups for the NAC group (a class break)
+        // is the stronger option.
         let ticket_tags = ticket.tags.as_ref().unwrap();
         let ticket_expiration = signed_ticket.expires_on();
+        let mut groups = self
+            .linked_ticket_groups(nac_sig.as_ref().unwrap(), now)
+            .await?;
+        if !groups.iter().any(|g| g.number == ticket_tags.group_number) {
+            groups.push(tokenmap::Group {
+                number: ticket_tags.group_number,
+                expiration: ticket_expiration,
+            });
+        }
         // TODO: Should we not add a new entry if abuses.len() > 0?
         let revocation_data = tokenmap::RevocationData {
             timestamp: now,
@@ -235,10 +254,7 @@ impl BrioletteTokenMap {
             }),
             token_id: request.id.clone(),
             token_expiry: token_expiry.unwrap(),
-            groups: vec![tokenmap::Group {
-                number: ticket_tags.group_number,
-                expiration: ticket_expiration,
-            }],
+            groups,
             abuse: tokenmap::AbuseType::DoubleSpend.into(),
         };
 
@@ -395,15 +411,64 @@ impl BrioletteTokenMap {
     ) -> Result<(), BrioletteError> {
         let key = credential.clone();
         trace!("inserting signed ticket {}...", hex::encode(credential));
+        // The pseudonym links the ticket requests a NAC member made with the
+        // same basename.
+        let pseudonym = v0::pseudonym(&nac_signature.signature);
         Ok(self
             .conn
             .call(move |conn| {
                 let mut stmt = conn
-                    .prepare("INSERT INTO tickets (credential, signed_ticket, nac_signature, expires_on) values (?1, ?2, ?3, ?4)")?;
-                stmt.execute((key, data.encode_to_vec(), nac_signature.encode_to_vec(), expiration))?;
+                    .prepare("INSERT INTO tickets (credential, signed_ticket, nac_signature, expires_on, nac_pseudonym) values (?1, ?2, ?3, ?4, ?5)")?;
+                stmt.execute((key, data.encode_to_vec(), nac_signature.encode_to_vec(), expiration, pseudonym))?;
                 Ok::<_, rusqlite::Error>(())
             })
             .await?)
+    }
+
+    /// The groups of the unexpired tickets requested with `nac`'s pseudonym
+    /// (or, without one, in the same request), each with its latest
+    /// expiration, ordered by group.
+    async fn linked_ticket_groups(
+        &self,
+        nac: &tokenmap::LinkableSignature,
+        now: u64,
+    ) -> Result<Vec<tokenmap::Group>, BrioletteError> {
+        let (query, key) = match v0::pseudonym(&nac.signature) {
+            Some(k) => (
+                "SELECT signed_ticket, expires_on FROM tickets WHERE nac_pseudonym = ?1 AND expires_on > ?2",
+                k,
+            ),
+            None => (
+                "SELECT signed_ticket, expires_on FROM tickets WHERE nac_signature = ?1 AND expires_on > ?2",
+                nac.encode_to_vec(),
+            ),
+        };
+        let rows: Vec<(Vec<u8>, u64)> = self
+            .conn
+            .call(move |conn| {
+                let mut stmt = conn.prepare(query)?;
+                let rows = stmt
+                    .query_map((key, now), |row| Ok((row.get(0)?, row.get(1)?)))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok::<_, rusqlite::Error>(rows)
+            })
+            .await?;
+        let mut groups = std::collections::BTreeMap::<u32, u64>::new();
+        for (signed_ticket, expires_on) in rows {
+            let Some(tags) = token::SignedTicket::decode(signed_ticket.as_slice())
+                .ok()
+                .and_then(|t| t.ticket)
+                .and_then(|t| t.tags)
+            else {
+                continue;
+            };
+            let expiration = groups.entry(tags.group_number).or_insert(0);
+            *expiration = (*expiration).max(expires_on);
+        }
+        Ok(groups
+            .into_iter()
+            .map(|(number, expiration)| tokenmap::Group { number, expiration })
+            .collect())
     }
 
     async fn get_revocation_data(
@@ -1032,5 +1097,141 @@ mod tests {
             })
             .await;
         assert!(result.is_err());
+    }
+
+    /// A v0 NAC member, which signs ticket requests with a basename.
+    struct NacMember {
+        credential: Vec<u8>,
+        secret_key: Vec<u8>,
+        group_public_key: Vec<u8>,
+    }
+
+    fn nac_members(count: usize) -> Vec<NacMember> {
+        let (mut isk, mut gpk) = (vec![], vec![]);
+        assert!(v0::generate_issuer_keypair(&mut isk, &mut gpk));
+        (0..count)
+            .map(|i| {
+                let nonce = format!("nac-member-{i}").into_bytes();
+                let (mut sk, mut pk, mut cred, mut cred_sig) = (vec![], vec![], vec![], vec![]);
+                assert!(v0::generate_wallet_keypair(&nonce, &mut sk, &mut pk));
+                assert!(v0::issue_credential(&pk, &isk, &nonce, &mut cred, &mut cred_sig));
+                NacMember {
+                    credential: cred,
+                    secret_key: sk,
+                    group_public_key: gpk.clone(),
+                }
+            })
+            .collect()
+    }
+
+    fn ticket_at(credential: &[u8], group_number: u32, created_on: u64) -> SignedTicket {
+        let mut t = signed_ticket(credential, group_number);
+        t.ticket.as_mut().unwrap().tags.as_mut().unwrap().created_on = created_on;
+        t
+    }
+
+    /// Store `tickets` as one ticket request, NAC-signed by `member` with
+    /// `basename`.
+    async fn store_request(tokenmap: &BrioletteTokenMap, member: &NacMember, basename: &[u8], tickets: Vec<SignedTicket>) {
+        let message: Vec<u8> = tickets.iter().flat_map(|t| t.encode_to_vec()).collect();
+        let mut signature = vec![];
+        let bsn = Some(basename.to_vec());
+        assert!(v0::sign(&message, &member.credential, &member.secret_key, &bsn, true, &mut signature));
+        tokenmap
+            .store_tickets_impl(&StoreTicketsRequest {
+                tickets,
+                nac: Some(tokenmap::LinkableSignature {
+                    signature,
+                    basename: basename.to_vec(),
+                    group_public_key: member.group_public_key.clone(),
+                }),
+            })
+            .await
+            .expect("store tickets");
+    }
+
+    #[tokio::test]
+    async fn double_spend_revokes_the_groups_of_linked_ticket_requests() {
+        let tokenmap = BrioletteTokenMap::new(&":memory:".to_string())
+            .await
+            .expect("in-memory tokenmap");
+        let now = Utc::now().timestamp() as u64;
+        let members = nac_members(2);
+        let (spender, honest) = (&members[0], &members[1]);
+        let spent = ticket_at(b"cred-spender-a1", 7, now);
+        // Two requests in one epoch share the spender's pseudonym.
+        store_request(&tokenmap, spender, b"epoch-1", vec![spent.clone(), ticket_at(b"cred-spender-a2", 8, now)]).await;
+        store_request(&tokenmap, spender, b"epoch-1", vec![ticket_at(b"cred-spender-b", 9, now)]).await;
+        // Another epoch's request isn't linked, and an expired ticket is skipped.
+        store_request(&tokenmap, spender, b"epoch-2", vec![ticket_at(b"cred-spender-c", 12, now)]).await;
+        store_request(&tokenmap, spender, b"epoch-1", vec![ticket_at(b"cred-spender-old", 10, 1_000)]).await;
+        // An honest wallet in the same epoch.
+        store_request(&tokenmap, honest, b"epoch-1", vec![ticket_at(b"cred-honest", 11, now)]).await;
+        let payee_a = signed_ticket(b"cred-payee-a", 20);
+        let payee_b = signed_ticket(b"cred-payee-b", 21);
+
+        let base = transfer_to(
+            b"sig-base",
+            &spent,
+            vec![Tag {
+                value: Some(tag::Value::ValidUntil(9_999_999_999)),
+            }],
+        );
+        let paid_to = |signature: &[u8], payee: &SignedTicket| Token {
+            descriptor: Some(Descriptor {
+                version: 0,
+                value: Some(amt(1, 0)),
+            }),
+            base: Some(base.clone()),
+            history: vec![transfer_to(signature, payee, vec![])],
+        };
+        let id = b"sig-base".to_vec();
+        for (signature, payee) in [(b"sig-spender-to-a", &payee_a), (b"sig-spender-to-b", &payee_b)] {
+            tokenmap
+                .update_impl(&UpdateRequest {
+                    id: id.clone(),
+                    token: Some(paid_to(signature, payee)),
+                })
+                .await
+                .expect("update");
+        }
+        let reply = tokenmap
+            .revocation_data_impl(&RevocationDataRequest {
+                select: Some(tokenmap::revocation_data_request::Select::Id(id.clone())),
+            })
+            .await
+            .expect("revocation data");
+        let groups: Vec<u32> = reply.entries[0]
+            .data
+            .as_ref()
+            .unwrap()
+            .groups
+            .iter()
+            .map(|g| g.number)
+            .collect();
+        assert_eq!(groups, vec![7, 8, 9]);
+    }
+
+    #[tokio::test]
+    async fn an_existing_database_gains_the_pseudonym_column() {
+        let path = std::env::temp_dir().join(format!("briolette-tokenmap-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        {
+            let old = rusqlite::Connection::open(&path).unwrap();
+            old.execute(
+                "create table tickets (credential blob primary key, signed_ticket blob not null, nac_signature blob not null, expires_on integer)",
+                [],
+            )
+            .unwrap();
+        }
+        let path_str = path.to_str().unwrap().to_string();
+        let tokenmap = BrioletteTokenMap::new(&path_str).await.expect("open old database");
+        let member = &nac_members(1)[0];
+        let now = Utc::now().timestamp() as u64;
+        store_request(&tokenmap, member, b"epoch-1", vec![ticket_at(b"cred", 5, now)]).await;
+        // Opening it again leaves the column alone.
+        drop(tokenmap);
+        BrioletteTokenMap::new(&path_str).await.expect("reopen");
+        std::fs::remove_file(&path).unwrap();
     }
 }
