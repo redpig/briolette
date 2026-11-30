@@ -99,9 +99,11 @@ message EpochData {
   // utc time in 24 hours, or 86400 second, increments.
   // For v0, the length of the epoch determines linkability across ticket requests.
   uint64 epoch = 1;
-  // Each bit represents a valid group. If the bit is 1, it has been revoked.
-  // Group stay revoked until all references to the group have expired.  At
-  // that point, a group may move back in to circulation.
+  // The ticket groups, one bit each: group n is bit n % 8 (least significant
+  // first) of byte n / 8, so N bytes cover groups 0..8N. A set bit means the
+  // group is revoked. A group stays revoked until all references to it have
+  // expired; it may then move back into circulation. Tickets may only be
+  // requested in groups the bitfield covers and that aren't revoked.
   // TODO: Explore unique id revocations.
   bytes group_bitfield = 2;
   // For now, SHA256 of serialized ExtendedEpochData.

@@ -50,6 +50,48 @@ pub fn write_secret_file<P: AsRef<std::path::Path>, D: AsRef<[u8]>>(
     file.write_all(data.as_ref())
 }
 
+/// The revoked ticket groups in `EpochData.group_bitfield`: group `n` is bit
+/// `n % 8` (least significant first) of byte `n / 8`, and a set bit means
+/// the group is revoked. A bitfield of `len` bytes covers groups
+/// `0..len * 8`.
+pub mod group_bitfield {
+    /// The number of bytes a bitfield needs for `group_count` groups.
+    pub fn bytes_for(group_count: u32) -> usize {
+        group_count.div_ceil(8) as usize
+    }
+
+    /// The number of groups a bitfield covers.
+    pub fn group_count(bitfield: &[u8]) -> u32 {
+        (bitfield.len() * 8) as u32
+    }
+
+    /// Mark `group` revoked. Returns false if the bitfield doesn't cover it.
+    pub fn revoke(bitfield: &mut [u8], group: u32) -> bool {
+        match bitfield.get_mut((group / 8) as usize) {
+            Some(byte) => {
+                *byte |= 1 << (group % 8);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Whether `group` is revoked. A group the bitfield doesn't cover is not
+    /// valid at all; check it with `group_count` first.
+    pub fn is_revoked(bitfield: &[u8], group: u32) -> bool {
+        bitfield
+            .get((group / 8) as usize)
+            .is_some_and(|byte| byte & (1 << (group % 8)) != 0)
+    }
+
+    /// The groups that may be used: covered by the bitfield and not revoked.
+    pub fn usable_groups(bitfield: &[u8]) -> Vec<u32> {
+        (0..group_count(bitfield))
+            .filter(|g| !is_revoked(bitfield, *g))
+            .collect()
+    }
+}
+
 pub mod vec_utils {
     pub fn vec_equal(l: &Vec<u8>, r: &Vec<u8>) -> bool {
         l.len() == r.len() && l.iter().zip(r).all(|(a, b)| *a == *b)
@@ -116,5 +158,29 @@ mod tests {
         assert_eq!(mode, 0o600);
         assert_eq!(std::fs::read(&path).unwrap(), b"new");
         std::fs::remove_file(&path).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod group_bitfield_tests {
+    #[test]
+    fn group_bitfield_layout() {
+        use super::group_bitfield::*;
+        assert_eq!(bytes_for(64), 8);
+        assert_eq!(bytes_for(65), 9);
+        assert_eq!(bytes_for(0), 0);
+        let mut bits = vec![0u8; bytes_for(64)];
+        assert_eq!(group_count(&bits), 64);
+        assert!(revoke(&mut bits, 0));
+        assert!(revoke(&mut bits, 9));
+        assert!(revoke(&mut bits, 63));
+        assert!(!revoke(&mut bits, 64));
+        assert_eq!(bits, vec![0b0000_0001, 0b0000_0010, 0, 0, 0, 0, 0, 0b1000_0000]);
+        assert!(is_revoked(&bits, 9));
+        assert!(!is_revoked(&bits, 8));
+        assert!(!is_revoked(&bits, 64));
+        let usable = usable_groups(&bits);
+        assert_eq!(usable.len(), 61);
+        assert!(!usable.contains(&9) && usable.contains(&10));
     }
 }

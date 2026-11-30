@@ -40,7 +40,8 @@ use p256::{
     pkcs8::DecodePublicKey,
     PublicKey,
 };
-use rand::Rng;
+use briolette_proto::group_bitfield;
+use rand::seq::SliceRandom;
 use sha2::{Digest, Sha256};
 
 use async_trait::async_trait;
@@ -405,11 +406,15 @@ impl Wallet for WalletData {
                 ),
                 "failed to randomize the wallet ttc credential!"
             );
-            // Group count
-            let max_groups = self.epoch.group_bitfield.len() * 8;
+            // A random group that isn't revoked.
             // TODO: Inject to seedable.
             let mut rng = rand::thread_rng();
-            let group_number: u32 = rng.gen_range(0..max_groups) as u32;
+            let Some(group_number) =
+                group_bitfield::usable_groups(&self.epoch.group_bitfield).choose(&mut rng).copied()
+            else {
+                error!("every ticket group is revoked");
+                return false;
+            };
             let tr = TicketRequest {
                 credential,
                 group_number,
@@ -1244,7 +1249,9 @@ mod tests {
         let t = token::Token::decode(wd.pending_tokens[0].as_slice()).unwrap();
         // A token with a token base and transfer is 987-989 bytes.
         info!("token len: {}", wd.pending_tokens[0].len());
-        assert!(wd.pending_tokens[0].len() >= 987);
+        // Each ticket's group_number takes 0 bytes for group 0 (proto3 omits
+        // defaults), 2 bytes below 128 and 3 above, so the size varies a little.
+        assert!(wd.pending_tokens[0].len() >= 980);
         assert!(wd.pending_tokens[0].len() <= 990);
         assert_eq!(
             Ok(true),
