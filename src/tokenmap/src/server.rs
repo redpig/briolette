@@ -978,10 +978,7 @@ mod tests {
             nonce: vec![],
         };
         Token {
-            descriptor: Some(Descriptor {
-                version: 0,
-                kind: Some(token::descriptor::Kind::Ticket(ticket)),
-            }),
+            descriptor: Some(Descriptor::for_ticket(&ticket)),
             base: Some(History {
                 transfer: Some(Transfer::to_credential(b"treasury".to_vec(), vec![])),
                 signature: [b"minted for ".as_slice(), credential].concat(),
@@ -1266,8 +1263,9 @@ mod tests {
 
     fn ticket_at(credential: &[u8], group_number: u32, created_on: u64) -> Token {
         let mut t = signed_ticket(credential, group_number);
-        if let Some(token::descriptor::Kind::Ticket(data)) = &mut t.descriptor.as_mut().unwrap().kind {
-            data.created_on = created_on;
+        let field = t.descriptor.as_mut().unwrap().field_mut(token::schemas::ticket::CREATED_ON);
+        if let Some(token::field::Value::Uint(value)) = field {
+            *value = created_on;
         }
         t
     }

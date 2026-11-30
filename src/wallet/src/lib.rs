@@ -1331,8 +1331,9 @@ mod tests {
         assert_eq!(wd.tickets.len(), 5);
         // Change the group inside the ticket token, which its mint signed.
         corrupt_ticket(&mut wd.tickets[4], |t| {
-            if let Some(token::descriptor::Kind::Ticket(data)) = &mut t.descriptor.as_mut().unwrap().kind {
-                data.group_number = 41414141;
+            let field = t.descriptor.as_mut().unwrap().field_mut(token::schemas::ticket::GROUP_NUMBER);
+            if let Some(token::field::Value::Uint(value)) = field {
+                *value = 41414141;
             }
         });
         assert_eq!(wd.withdraw(10).await, false);
@@ -1396,14 +1397,13 @@ mod tests {
         assert_eq!(wd.transfer(2, destination_addr), true);
         assert_eq!(wd.pending_tokens.len(), 2);
         let t = token::Token::decode(wd.pending_tokens[0].as_slice()).unwrap();
-        // A coin with its base and one transfer is about 1965 bytes: it
+        // A coin with its base and one transfer is about 2099 bytes: it
         // carries its two ticket tokens, each with its treasury's credential
-        // and issue signature. Each ticket's group_number takes 0 bytes for
-        // group 0 (proto3 omits defaults), 2 bytes below 128 and 3 above, so
-        // the size varies a little.
+        // and issue signature, and each descriptor has a 36-byte schema ID.
+        // A ticket's group number is a varint, so the size varies a little.
         info!("token len: {}", wd.pending_tokens[0].len());
-        assert!(wd.pending_tokens[0].len() >= 1955);
-        assert!(wd.pending_tokens[0].len() <= 1975);
+        assert!(wd.pending_tokens[0].len() >= 2090);
+        assert!(wd.pending_tokens[0].len() <= 2105);
         assert_eq!(
             Ok(true),
             t.verify(
@@ -1449,7 +1449,7 @@ mod tests {
         assert_eq!(wd.transfer(1, next_dest.encode_to_vec()), true);
         // The second transfer makes the coin longer than one with a single
         // transfer.
-        assert!(wd.pending_tokens.last().unwrap().len() > 1975);
+        assert!(wd.pending_tokens.last().unwrap().len() > 2105);
         let mut t2 = token::Token::decode(wd.pending_tokens.last().unwrap().as_slice()).unwrap();
         assert_eq!(
             Ok(true),
@@ -1498,8 +1498,9 @@ mod tests {
         t2 = token::Token::decode(wd.pending_tokens.last().unwrap().as_slice()).unwrap();
         let base_ticket = t2.base.as_ref().unwrap().transfer.as_ref().unwrap().recipient_ticket().unwrap().clone();
         let linked = t2.linked.iter_mut().find(|t| t.id().as_ref() == Some(&base_ticket)).unwrap();
-        if let Some(token::descriptor::Kind::Ticket(data)) = &mut linked.descriptor.as_mut().unwrap().kind {
-            data.group_number = 9999;
+        let field = linked.descriptor.as_mut().unwrap().field_mut(token::schemas::ticket::GROUP_NUMBER);
+        if let Some(token::field::Value::Uint(value)) = field {
+            *value = 9999;
         }
         assert_ne!(
             Ok(true),
@@ -1511,7 +1512,8 @@ mod tests {
         );
         // Reset and change bits in the descriptor
         t2 = token::Token::decode(wd.pending_tokens.last().unwrap().as_slice()).unwrap();
-        if let Some(token::descriptor::Kind::Value(value)) = &mut t2.descriptor.as_mut().unwrap().kind {
+        let amount = t2.descriptor.as_mut().unwrap().field_mut(token::schemas::value::AMOUNT);
+        if let Some(token::field::Value::Amount(value)) = amount {
             value.whole = 100;
         }
         assert_ne!(
