@@ -14,7 +14,7 @@
 
 use briolette_proto::briolette::clerk::{
     AddEpochReply, EpochReply, EpochRequest, EpochUpdate, EpochVerify, GetTicketsReply,
-    GetTicketsRequest,
+    GetTicketsRequest, GroupPolicy,
 };
 use briolette_proto::briolette::token::{SignedTicket, Ticket, TicketData};
 use briolette_proto::briolette::tokenmap::token_map_client::TokenMapClient;
@@ -178,8 +178,16 @@ impl BrioletteClerk {
                 code: BrioletteErrorCode::UnknownTokenTransferGroupPublicKey.into(),
             });
         }
-        // TODO Add trusted NAC checking
-        // let nac_ok = self.trusted_nac_gpks.contains(&request.nac_public_key);
+        // Only NAC groups listed in the epoch may request tickets, and each
+        // gets its own ticket lifetime.
+        let Some(lifetime) =
+            ticket_lifetime_for_nac_group(&eed.group_policies, &request.nac_public_key)
+        else {
+            trace!("ticket request from a NAC group the epoch doesn't list");
+            return Err(BrioletteError {
+                code: BrioletteErrorCode::UnknownNetworkAccessGroupPublicKey.into(),
+            });
+        };
         // TODO Add error that redirects the caller back to their registrar to get
         //      a new credential after signing with a revoked pseudonym. The other
         //      option is to do that here as well.
@@ -225,7 +233,7 @@ impl BrioletteClerk {
                 credential: ticket_req.credential.clone(),
                 tags: Some(TicketData {
                     group_number: ticket_req.group_number,
-                    lifetime: 7, // TODO: make dynamic
+                    lifetime,
                     created_on: ed.epoch,
                 }),
             };
@@ -377,4 +385,112 @@ async fn update_ticket_store(
     }
     error!("update_ticket_store: RPC store_tickets call failed!");
     return false;
+}
+
+/// The ticket lifetime for a NAC group, or None if the group may not
+/// request tickets.
+fn ticket_lifetime_for_nac_group(
+    policies: &[GroupPolicy],
+    nac_group_public_key: &[u8],
+) -> Option<u32> {
+    policies
+        .iter()
+        .find(|p| p.nac_group_public_key == nac_group_public_key)
+        .map(|p| p.ticket_lifetime)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use briolette_proto::briolette::clerk::{
+        EpochData, ExtendedEpochData, TicketRequest, TicketRequests,
+    };
+    use p256::SecretKey;
+
+    fn clerk_with(policies: Vec<GroupPolicy>, ttc_gpk: &[u8]) -> BrioletteClerk {
+        let epoch_key = SecretKey::random(&mut OsRng);
+        let extended_data = ExtendedEpochData {
+            ttc_group_public_keys: vec![ttc_gpk.to_vec()],
+            group_policies: policies,
+            ..Default::default()
+        };
+        BrioletteClerk {
+            ticket_signing_key: SecretKey::random(&mut OsRng).into(),
+            epoch_verifying_key: epoch_key.public_key().into(),
+            epoch_update: Arc::new(RwLock::new(Some(EpochUpdate {
+                data: Some(EpochData::default()),
+                extended_data: Some(extended_data),
+                ..Default::default()
+            }))),
+            tokenmap_uri: Uri::from_static("http://[::1]:1"),
+        }
+    }
+
+    #[test]
+    fn ticket_lifetime_is_per_nac_group() {
+        let policies = vec![
+            GroupPolicy {
+                nac_group_public_key: b"low".to_vec(),
+                ticket_lifetime: 1,
+            },
+            GroupPolicy {
+                nac_group_public_key: b"high".to_vec(),
+                ticket_lifetime: 30,
+            },
+        ];
+        assert_eq!(ticket_lifetime_for_nac_group(&policies, b"low"), Some(1));
+        assert_eq!(ticket_lifetime_for_nac_group(&policies, b"high"), Some(30));
+        assert_eq!(ticket_lifetime_for_nac_group(&policies, b"other"), None);
+        assert_eq!(ticket_lifetime_for_nac_group(&[], b"low"), None);
+    }
+
+    #[tokio::test]
+    async fn tickets_are_refused_to_an_unlisted_nac_group() {
+        let ttc_gpk = b"ttc-group".to_vec();
+        let policies = vec![GroupPolicy {
+            nac_group_public_key: b"listed".to_vec(),
+            ticket_lifetime: 7,
+        }];
+        let request = |nac: &[u8]| GetTicketsRequest {
+            version: Version::Current.into(),
+            known_epoch: 0,
+            nac_public_key: nac.to_vec(),
+            ttc_public_key: ttc_gpk.clone(),
+            requests: Some(TicketRequests {
+                request: vec![TicketRequest {
+                    credential: vec![],
+                    group_number: 0,
+                }],
+            }),
+            nac_signature: vec![],
+        };
+        let refused = i32::from(BrioletteErrorCode::UnknownNetworkAccessGroupPublicKey);
+        // A group the epoch doesn't list is refused before anything else.
+        let clerk = clerk_with(policies.clone(), &ttc_gpk);
+        assert_eq!(
+            clerk
+                .get_tickets_impl(&request(b"self-made"))
+                .await
+                .unwrap_err()
+                .code,
+            refused
+        );
+        // With no policies at all, every group is refused.
+        let clerk = clerk_with(vec![], &ttc_gpk);
+        assert_eq!(
+            clerk
+                .get_tickets_impl(&request(b"listed"))
+                .await
+                .unwrap_err()
+                .code,
+            refused
+        );
+        // A listed group gets past the check (and then fails on its empty signature).
+        let clerk = clerk_with(policies, &ttc_gpk);
+        let err = clerk
+            .get_tickets_impl(&request(b"listed"))
+            .await
+            .unwrap_err();
+        assert_ne!(err.code, refused);
+    }
 }

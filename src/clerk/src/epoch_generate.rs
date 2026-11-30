@@ -13,7 +13,9 @@
 // limitations under the License.
 
 use briolette_proto::briolette::clerk::clerk_client::ClerkClient;
-use briolette_proto::briolette::clerk::{EpochData, EpochRequest, EpochUpdate, ExtendedEpochData};
+use briolette_proto::briolette::clerk::{
+    EpochData, EpochRequest, EpochUpdate, ExtendedEpochData, GroupPolicy,
+};
 use briolette_proto::briolette::tokenmap::revocation_data_request::Select;
 use briolette_proto::briolette::tokenmap::token_map_client::TokenMapClient;
 use briolette_proto::briolette::tokenmap::{RevocationDataRequest, SelectGroup};
@@ -102,8 +104,22 @@ async fn make_epoch_update(args: &Args) -> EpochUpdate {
     let ttc_gpk = std::fs::read(&args.ttc_group_public_key)
         .expect("Please generate wallet group keys before running!");
     eed.ttc_group_public_keys.push(ttc_gpk);
-    // TODO: Provide an out of bands mean for the servers to track acceptable NAC GPKs
-    // let nac_gpk = std::fs::read(&Path::new("../registar/data/wallet.nac.gpk")).unwrap();
+
+    // The NAC groups that may request tickets, with their ticket lifetimes.
+    for entry in &args.nac_group_policy {
+        let (path, lifetime) = entry
+            .rsplit_once(':')
+            .unwrap_or_else(|| panic!("--nac-group-policy {entry}: expected FILE:LIFETIME"));
+        let ticket_lifetime: u32 = lifetime
+            .parse()
+            .unwrap_or_else(|_| panic!("--nac-group-policy {entry}: invalid lifetime"));
+        let nac_group_public_key = std::fs::read(path)
+            .unwrap_or_else(|_| panic!("--nac-group-policy {entry}: could not read {path}"));
+        eed.group_policies.push(GroupPolicy {
+            nac_group_public_key,
+            ticket_lifetime,
+        });
+    }
 
     // Add the service URIs
     // TODO(redpig): Populate via config server message or commandline args
@@ -247,6 +263,15 @@ struct Args {
         default_value = "http://[::1]:50052"
     )]
     clerk_uri: String,
+    // A NAC group whose members may request tickets, and the lifetime (in
+    // epochs) of their tickets, as GROUP_PUBLIC_KEY_FILE:LIFETIME. Repeat for
+    // each NAC group; ticket requests from other groups are refused.
+    #[arg(
+        long,
+        value_name = "FILE:LIFETIME",
+        default_value = "data/registrar/nac_issuer.gpk:7"
+    )]
+    nac_group_policy: Vec<String>,
 }
 
 #[tokio::main]
