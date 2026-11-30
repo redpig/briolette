@@ -24,6 +24,19 @@ sha256 = "1.1.2"
 bytes = "1.4.0"
 clap = { version = "4.3.2", features = ["derive"] }
 stderrlog = "0.5.4"
+# Attestation verification
+sha2 = "0.10"
+x509-cert = "0.2"
+der = "0.7"
+p256 = { version = "0.13", features = ["ecdsa"] }
+p384 = { version = "0.13", features = ["ecdsa"] }
+rsa = { version = "0.9", features = ["sha2"] }
+ecdsa = { version = "0.16", features = ["signing", "verifying", "der"] }
+thiserror = "1.0"
+ciborium = "0.2"
+
+[dev-dependencies]
+rand = "0.8"
 
 [build-dependencies]
 tonic-build = "0.8"

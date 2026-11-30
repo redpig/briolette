@@ -78,17 +78,34 @@ message CredentialReply {
 enum Algorithm {
   // There is no verification and the hwid bytes are used as the token cred nonce.
   NONE = 0;
-  // The "signature" is a X.509 certificate chain proving the "public_key"
-  // was generated in hardware. The "public_key" is the attested to key.
-  // For the token credential, this key is used to sign the token and the signature
-  // is in the nonce.
-  // The certificate chain will validate the HardwareId information.
+  // Android Key Attestation. The registrar verifies the certificate chain to
+  // a trusted root, and that the leaf's KeyDescription carries the challenge
+  // SHA-256(hw_id || nac_pk || ttc_pk), a TEE or StrongBox key, a verified
+  // boot with a locked bootloader, and a trusted app.
   ANDROID_KM_ATTESTATION = 1;
+  // Apple App Attest. The registrar verifies the certificate chain to a
+  // trusted root, the nonce SHA-256(authData || SHA-256(hw_id || key_id ||
+  // nac_pk || ttc_pk)), the key id, the app id, a zero counter and the
+  // production environment.
+  IOS_APP_ATTEST = 2;
+  // Card manufacturer attestation. The card signs the challenge
+  // SHA-256(hw_id || nac_pk || ttc_pk) with a P-256 key certified by a trusted
+  // manufacturer CA.
+  CARD_P256_ATTESTATION = 3;
 }
 
 message Signature {
   Algorithm algorithm = 1;
+  // NONE: empty.
+  // ANDROID_KM_ATTESTATION: the certificate chain, leaf first, each
+  //   certificate as [u32-be length][DER bytes].
+  // IOS_APP_ATTEST: the CBOR attestation object from
+  //   DCAppAttestService.attestKey().
+  // CARD_P256_ATTESTATION: the card's attestation response,
+  //   [1B sig_len][DER signature][1B cert_len][DER certificate][65B public key].
   bytes signature = 2;
+  // ANDROID_KM_ATTESTATION: the attested public key.
+  // IOS_APP_ATTEST: the attested key id.
   bytes public_key = 3;
 }
 
