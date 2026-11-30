@@ -285,6 +285,29 @@ impl WalletData {
         }
     }
 
+    /// Whether `ticket`'s group is revoked in the wallet's current epoch.
+    pub fn ticket_group_revoked(&self, ticket: &token::SignedTicket) -> bool {
+        ticket
+            .ticket
+            .as_ref()
+            .and_then(|t| t.tags.as_ref())
+            .is_some_and(|tags| group_bitfield::is_revoked(&self.epoch.group_bitfield, tags.group_number))
+    }
+
+    /// Whether any of `tokens` comes from a payer whose ticket group is
+    /// revoked. Proposed tokens (`transferred` false) are still held by the
+    /// payer; transferred tokens' latest transfer was signed by the payer.
+    pub fn payer_ticket_revoked(&self, tokens: &[token::Token], transferred: bool) -> bool {
+        tokens.iter().any(|t| {
+            let payer = if transferred {
+                t.sender_ticket()
+            } else {
+                t.holder_ticket()
+            };
+            payer.is_some_and(|ticket| self.ticket_group_revoked(ticket))
+        })
+    }
+
     pub fn new(
         issuer_uri_s: String,
         clerk_uri_s: String,
@@ -799,6 +822,10 @@ impl Wallet for WalletData {
             return false;
         }
         if let Ok(signed_ticket) = token::SignedTicket::decode(recipient.as_slice()) {
+            if self.ticket_group_revoked(&signed_ticket) {
+                warn!("transfer() refused: the recipient's ticket group is revoked");
+                return false;
+            }
             let mut tx_amt = amount;
             while let Some(token_entry) = self.tokens.pop() {
                 if tx_amt == 0 {
@@ -1242,6 +1269,77 @@ mod tests {
         wd.clerk_uri = setup_clerk(&tmp, &tokenmap_uri).await.unwrap();
         assert_eq!(wd.synchronize().await, true);
         teardown();
+    }
+
+    fn ticket_in_group(credential: &[u8], group_number: u32) -> token::SignedTicket {
+        token::SignedTicket {
+            ticket: Some(token::Ticket {
+                credential: credential.to_vec(),
+                tags: Some(token::TicketData {
+                    group_number,
+                    lifetime: 1,
+                    created_on: 0,
+                }),
+            }),
+            signature: vec![],
+        }
+    }
+
+    fn transferred_to(ticket: token::SignedTicket) -> token::History {
+        token::History {
+            transfer: Some(token::Transfer {
+                recipient: Some(ticket),
+                tags: vec![],
+                previous_signature: vec![],
+            }),
+            signature: vec![],
+        }
+    }
+
+    fn wallet_revoking(group: u32) -> WalletData {
+        let mut wd = WalletData::default();
+        wd.epoch.group_bitfield = vec![0u8; group_bitfield::bytes_for(64)];
+        assert!(group_bitfield::revoke(&mut wd.epoch.group_bitfield, group));
+        wd
+    }
+
+    #[test]
+    fn payer_ticket_revoked_checks_the_payer_at_each_stage() {
+        let wd = wallet_revoking(7);
+        assert!(wd.ticket_group_revoked(&ticket_in_group(b"x", 7)));
+        assert!(!wd.ticket_group_revoked(&ticket_in_group(b"x", 8)));
+        // A payer in revoked group 7 who received the token from group 3,
+        // then paid it to us in group 9.
+        let proposed = token::Token {
+            descriptor: None,
+            base: Some(transferred_to(ticket_in_group(b"earlier", 3))),
+            history: vec![transferred_to(ticket_in_group(b"payer", 7))],
+        };
+        let mut transferred = proposed.clone();
+        transferred.history.push(transferred_to(ticket_in_group(b"us", 9)));
+        // Proposed: the payer holds it. Transferred: the payer signed it over.
+        assert!(wd.payer_ticket_revoked(&[proposed.clone()], false));
+        assert!(wd.payer_ticket_revoked(&[transferred.clone()], true));
+        // The wrong stage looks at someone else.
+        assert!(!wd.payer_ticket_revoked(&[transferred], false));
+        assert!(!wd.payer_ticket_revoked(&[proposed], true));
+        // Nothing revoked, nothing refused.
+        let open = WalletData::default();
+        let token = token::Token {
+            descriptor: None,
+            base: Some(transferred_to(ticket_in_group(b"payer", 7))),
+            history: vec![],
+        };
+        assert!(!open.payer_ticket_revoked(&[token], false));
+    }
+
+    #[test]
+    fn transfer_refuses_a_recipient_in_a_revoked_group() {
+        let mut wd = wallet_revoking(7);
+        wd.tokens.push(TokenEntry::default());
+        let recipient = ticket_in_group(b"payee", 7).encode_to_vec();
+        assert!(!wd.transfer(1, recipient));
+        assert_eq!(wd.tokens.len(), 1, "no token is given up");
     }
 
     #[tokio::test(flavor = "multi_thread")]
