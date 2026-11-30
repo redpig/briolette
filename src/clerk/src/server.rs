@@ -13,12 +13,14 @@
 // limitations under the License.
 
 use briolette_proto::briolette::clerk::{
-    AddEpochReply, EpochReply, EpochRequest, EpochUpdate, EpochVerify, GetTicketsReply,
-    GetTicketsRequest, GroupPolicy,
+    AddEpochReply, DoubleSpendChallenge, EpochReply, EpochRequest, EpochUpdate, EpochVerify,
+    GetTicketsReply, GetTicketsRequest, GroupPolicy,
 };
 use briolette_proto::briolette::token::{SignedTicket, Ticket, TicketData};
 use briolette_proto::briolette::tokenmap::token_map_client::TokenMapClient;
-use briolette_proto::briolette::tokenmap::{LinkableSignature, StoreTicketsRequest};
+use briolette_proto::briolette::tokenmap::{
+    LinkableSignature, RevocationDataEntry, StoreTicketsRequest,
+};
 use briolette_proto::briolette::{Error as BrioletteError, ErrorCode as BrioletteErrorCode};
 use briolette_proto::group_bitfield;
 use briolette_proto::BrioletteClientHelper;
@@ -399,6 +401,39 @@ async fn update_ticket_store(
     return false;
 }
 
+/// The double-spend challenges for the revocations open at `now`: for each,
+/// the double spend's basename and the double spender's TTC pseudonym under
+/// it, their NAC group, and the latest expiration of their revoked groups.
+pub fn double_spend_challenges(
+    entries: &[RevocationDataEntry],
+    now: u64,
+) -> Vec<DoubleSpendChallenge> {
+    let mut challenges = vec![];
+    for data in entries.iter().filter_map(|e| e.data.as_ref()) {
+        // Wallets don't answer a challenge without evidence, so publishing one
+        // would only lock its NAC group out of tickets.
+        let (Some(ttc), Some(nac), Some(evidence)) =
+            (data.ttc.as_ref(), data.nac.as_ref(), data.evidence.as_ref())
+        else {
+            continue;
+        };
+        let Some(pseudonym) = v0::pseudonym(&ttc.signature) else {
+            continue;
+        };
+        let expires_on = data.groups.iter().map(|g| g.expiration).max().unwrap_or(0);
+        if expires_on > now {
+            challenges.push(DoubleSpendChallenge {
+                basename: ttc.basename.clone(),
+                pseudonym,
+                nac_group_public_key: nac.group_public_key.clone(),
+                expires_on,
+                evidence: Some(evidence.clone()),
+            });
+        }
+    }
+    challenges
+}
+
 /// The ticket lifetime for a NAC group, or None if the group may not
 /// request tickets.
 fn ticket_lifetime_for_nac_group(
@@ -578,4 +613,119 @@ mod tests {
             assert_eq!(err.code, i32::from(expected), "group {group}");
         }
     }
+
+    /// A TTC member: its credential and secret key.
+    struct TtcMember {
+        credential: Vec<u8>,
+        secret_key: Vec<u8>,
+    }
+
+    fn ttc_group(count: usize) -> (Vec<u8>, Vec<TtcMember>) {
+        let (mut isk, mut gpk) = (vec![], vec![]);
+        assert!(v0::generate_issuer_keypair(&mut isk, &mut gpk));
+        let members = (0..count)
+            .map(|i| {
+                let nonce = format!("ttc-member-{i}").into_bytes();
+                let (mut sk, mut pk, mut cred, mut cred_sig) = (vec![], vec![], vec![], vec![]);
+                assert!(v0::generate_wallet_keypair(&nonce, &mut sk, &mut pk));
+                assert!(v0::issue_credential(
+                    &pk,
+                    &isk,
+                    &nonce,
+                    &mut cred,
+                    &mut cred_sig
+                ));
+                TtcMember {
+                    credential: cred,
+                    secret_key: sk,
+                }
+            })
+            .collect();
+        (gpk, members)
+    }
+
+    /// The double spender's pseudonym under `basename`.
+    fn pseudonym_of(member: &TtcMember, basename: &[u8]) -> Vec<u8> {
+        let mut signature = vec![];
+        assert!(v0::sign(
+            &b"any".to_vec(),
+            &member.credential,
+            &member.secret_key,
+            &Some(basename.to_vec()),
+            true,
+            &mut signature
+        ));
+        v0::pseudonym(&signature).unwrap()
+    }
+
+    #[test]
+    fn challenges_come_from_open_revocations() {
+        use briolette_proto::briolette::token::DoubleSpendEvidence;
+        use briolette_proto::briolette::tokenmap::{Group, RevocationData};
+        let (_, members) = ttc_group(1);
+        let basename = b"sig-before".to_vec();
+        let mut ds_signature = vec![];
+        assert!(v0::sign(
+            &b"transfer".to_vec(),
+            &members[0].credential,
+            &members[0].secret_key,
+            &Some(basename.clone()),
+            true,
+            &mut ds_signature
+        ));
+        // Token history signatures are stored deflated.
+        v0::deflate_signature(&mut ds_signature);
+        let entry = |groups: Vec<u64>, signature: Vec<u8>| RevocationDataEntry {
+            id: vec![],
+            data: Some(RevocationData {
+                nac: Some(LinkableSignature {
+                    group_public_key: b"nac-group".to_vec(),
+                    ..Default::default()
+                }),
+                ttc: Some(LinkableSignature {
+                    signature,
+                    basename: basename.clone(),
+                    group_public_key: vec![],
+                }),
+                groups: groups
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, expiration)| Group {
+                        number: i as u32,
+                        expiration,
+                    })
+                    .collect(),
+                evidence: Some(DoubleSpendEvidence {
+                    basename: basename.clone(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            created_on: 0,
+        };
+        let mut without_evidence = entry(vec![1_100], ds_signature.clone());
+        without_evidence.data.as_mut().unwrap().evidence = None;
+        let challenges = double_spend_challenges(
+            &[
+                entry(vec![1_050, 1_100], ds_signature.clone()),
+                // All its groups expired.
+                entry(vec![900], ds_signature.clone()),
+                // No pseudonym to challenge with.
+                entry(vec![1_100], vec![1, 2, 3]),
+                // Nothing a wallet would answer.
+                without_evidence,
+            ],
+            1_000,
+        );
+        assert_eq!(challenges.len(), 1);
+        assert_eq!(challenges[0].evidence.as_ref().unwrap().basename, basename);
+        assert_eq!(challenges[0].basename, basename);
+        assert_eq!(
+            challenges[0].pseudonym,
+            pseudonym_of(&members[0], &basename)
+        );
+        assert_eq!(challenges[0].nac_group_public_key, b"nac-group".to_vec());
+        assert_eq!(challenges[0].expires_on, 1_100);
+    }
+
 }

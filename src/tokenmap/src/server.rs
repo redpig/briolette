@@ -256,6 +256,7 @@ impl BrioletteTokenMap {
             token_expiry: token_expiry.unwrap(),
             groups,
             abuse: tokenmap::AbuseType::DoubleSpend.into(),
+            evidence: Some(double_spend_evidence(&candidate, &entry.tokens, history_index)),
         };
 
         entry.abuses.push(abuse);
@@ -609,18 +610,54 @@ impl BrioletteTokenMap {
     }
 }
 
-fn get_split_amount(maybe_transfer: &Option<token::Transfer>) -> Option<token::Amount> {
-    let transfer = maybe_transfer.as_ref()?;
-    let mut found = None;
-    for tag in transfer.tags.iter() {
-        if let Some(token::tag::Value::SplitValue(amount)) = &tag.value {
-            if found.is_some() || !amount.is_valid() {
-                return None;
-            }
-            found = Some(amount.clone());
+/// The evidence for a double spend of `candidate` at `history_index`: the
+/// transfers that conflict there (the candidate's, plus up to two other
+/// branches the stored tokens took from the same state) and, for two splits,
+/// the token up to them.
+fn double_spend_evidence(
+    candidate: &Token,
+    tokens: &[Token],
+    history_index: usize,
+) -> token::DoubleSpendEvidence {
+    let previous = if history_index == 0 {
+        candidate.base.clone().unwrap_or_default()
+    } else {
+        candidate.history[history_index - 1].clone()
+    };
+    let spent = &candidate.history[history_index];
+    let mut conflicting: Vec<token::History> = vec![];
+    for token in tokens.iter().filter(|t| t.history.len() > history_index) {
+        let shares_prefix = token.history[..history_index]
+            .iter()
+            .zip(&candidate.history[..history_index])
+            .all(|(k, u)| vec_utils::vec_equal(&k.signature, &u.signature));
+        let entry = &token.history[history_index];
+        if shares_prefix
+            && !vec_utils::vec_equal(&entry.signature, &spent.signature)
+            && !conflicting.iter().any(|c| vec_utils::vec_equal(&c.signature, &entry.signature))
+        {
+            conflicting.push(entry.clone());
         }
     }
-    found
+    conflicting.truncate(2);
+    conflicting.push(spent.clone());
+    let two_splits =
+        conflicting.len() == 2 && conflicting.iter().all(|c| get_split_amount(&c.transfer).is_some());
+    let prefix = two_splits.then(|| Token {
+        descriptor: candidate.descriptor.clone(),
+        base: candidate.base.clone(),
+        history: candidate.history[..history_index].to_vec(),
+    });
+    token::DoubleSpendEvidence {
+        ticket: previous.transfer.and_then(|t| t.recipient),
+        basename: previous.signature,
+        conflicting,
+        prefix,
+    }
+}
+
+fn get_split_amount(maybe_transfer: &Option<token::Transfer>) -> Option<token::Amount> {
+    maybe_transfer.as_ref()?.split_amount()
 }
 
 fn token_is_known(candidate: &Token, tokens: &Vec<Token>) -> bool {
@@ -999,6 +1036,43 @@ mod tests {
         let ttc = data.ttc.expect("ttc");
         assert_eq!(ttc.basename, b"sig-base".to_vec());
         assert_eq!(ttc.signature, b"sig-spender-to-a".to_vec());
+        // The evidence holds both payments under the spender's ticket.
+        let evidence = data.evidence.expect("evidence");
+        assert_eq!(evidence.ticket, Some(spender));
+        assert_eq!(evidence.basename, b"sig-base".to_vec());
+        let signatures: Vec<_> = evidence.conflicting.iter().map(|h| h.signature.clone()).collect();
+        assert_eq!(signatures, vec![b"sig-spender-to-a".to_vec(), b"sig-spender-to-b".to_vec()]);
+        assert_eq!(evidence.prefix, None);
+    }
+
+    #[test]
+    fn double_spend_evidence_holds_the_conflicting_branches() {
+        let signatures = |e: &token::DoubleSpendEvidence| -> Vec<Vec<u8>> {
+            e.conflicting.iter().map(|h| h.signature.clone()).collect()
+        };
+        let branch = |sig: &[u8], split| make_token(4, vec![(b"sig-1", None), (sig, split)]);
+        // Two splits that don't add up: the prefix gives the value they split.
+        let a = branch(b"sig-a", Some(amt(4, 0)));
+        let b = branch(b"sig-b", Some(amt(4, 0)));
+        let evidence = double_spend_evidence(&b, &[a.clone()], 1);
+        assert_eq!(signatures(&evidence), vec![b"sig-a".to_vec(), b"sig-b".to_vec()]);
+        assert_eq!(evidence.basename, b"sig-1".to_vec());
+        let prefix = evidence.prefix.expect("prefix");
+        assert_eq!(prefix.history, a.history[..1].to_vec());
+        assert_eq!(prefix.descriptor, a.descriptor);
+        // A third branch: three transfers, no prefix needed.
+        let c = branch(b"sig-c", Some(amt(1, 0)));
+        let evidence = double_spend_evidence(&c, &[a.clone(), b.clone()], 1);
+        assert_eq!(
+            signatures(&evidence),
+            vec![b"sig-a".to_vec(), b"sig-b".to_vec(), b"sig-c".to_vec()]
+        );
+        assert_eq!(evidence.prefix, None);
+        // Stored tokens that left the state on another branch, or are the
+        // candidate's own, aren't conflicting transfers.
+        let elsewhere = make_token(4, vec![(b"sig-0", None), (b"sig-x", None)]);
+        let evidence = double_spend_evidence(&c, &[elsewhere, c.clone(), a], 1);
+        assert_eq!(signatures(&evidence), vec![b"sig-a".to_vec(), b"sig-c".to_vec()]);
     }
 
     #[tokio::test]

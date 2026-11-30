@@ -83,6 +83,37 @@ message ExtendedEpochData {
   // of the tickets it gets. A ticket request signed by a NAC group that isn't
   // listed is refused.
   repeated GroupPolicy group_policies = 7;
+  // Double-spend challenges aren't published here: the epoch generator passes
+  // them to the registrar, which closes each challenged NAC group in the same
+  // epoch and serves the challenges to rejoining devices (ChallengesCall).
+  reserved 8;
+}
+
+// A challenge that identifies a double spender.
+//
+// Answering a challenge is one of the few points where a wallet can be
+// identified: its TTC pseudonym under the basename is deterministic, so it
+// matches any other signature the wallet made with that basename. A wallet
+// therefore answers only a challenge whose evidence proves that the basename
+// was double spent. Only the double spender signed with it, and its
+// pseudonym equals `pseudonym`; an honest wallet's matches nothing.
+// The registrar keeps every challenge, with its evidence, for rejoining
+// devices and auditors.
+message DoubleSpendChallenge {
+  // The double spend's basename: the signature of the token history entry
+  // before the double-spent one.
+  bytes basename = 1;
+  // The double spender's TTC pseudonym under that basename.
+  bytes pseudonym = 2;
+  // The double spender's NAC group. Its members answer the challenge when
+  // they rejoin (registrar RejoinCall).
+  bytes nac_group_public_key = 3;
+  // When the double spender's linked tickets have all expired (seconds since
+  // 1970). The challenge is dropped after that.
+  uint64 expires_on = 4;
+  // Proof of the double spend. Its basename and pseudonym must equal the
+  // challenge's.
+  briolette.token.DoubleSpendEvidence evidence = 5;
 }
 
 // Ticket policy for one NAC issuer group. The registrar decides which NAC
@@ -168,6 +199,7 @@ message GetTicketsRequest {
   // binding is enforced at registration.
   // bytes ttc_signature = 3;
   bytes nac_signature = 6;
+  reserved 7;
 }
 
 message GetTicketsReply {

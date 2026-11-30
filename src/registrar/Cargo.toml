@@ -34,9 +34,12 @@ rsa = { version = "0.9", features = ["sha2"] }
 ecdsa = { version = "0.16", features = ["signing", "verifying", "der"] }
 thiserror = "1.0"
 ciborium = "0.2"
+# Registration records
+rusqlite = { version = "0.28.0", features = ["blob", "bundled"] }
 
 [dev-dependencies]
 rand = "0.8"
+briolette-proto = { path = "../proto", version = "*", features = ["test-support"] }
 
 [build-dependencies]
 tonic-build = "0.8"
