@@ -1380,7 +1380,9 @@ mod tests {
         let t = token::Token::decode(wd.pending_tokens[0].as_slice()).unwrap();
         // A token with a token base and transfer is 987-989 bytes.
         info!("token len: {}", wd.pending_tokens[0].len());
-        assert!(wd.pending_tokens[0].len() >= 987);
+        // Each ticket's group_number takes 0 bytes for group 0 (proto3 omits
+        // defaults), 2 bytes below 128 and 3 above, so the size varies a little.
+        assert!(wd.pending_tokens[0].len() >= 980);
         assert!(wd.pending_tokens[0].len() <= 990);
         assert_eq!(
             Ok(true),
