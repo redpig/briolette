@@ -430,6 +430,26 @@ impl Amount {
 }
 
 impl Token {
+    /// The ticket of the token's current holder: the recipient of its latest
+    /// transfer, or of its base if it hasn't been transferred.
+    pub fn holder_ticket(&self) -> Option<&SignedTicket> {
+        let latest = self.history.last().or(self.base.as_ref())?;
+        latest.transfer.as_ref()?.recipient.as_ref()
+    }
+
+    /// The ticket of the holder that signed the token's latest transfer: the
+    /// recipient of the transfer before it, or of the base. None if the token
+    /// hasn't been transferred.
+    pub fn sender_ticket(&self) -> Option<&SignedTicket> {
+        let n = self.history.len();
+        let signer = match n {
+            0 => return None,
+            1 => self.base.as_ref()?,
+            _ => &self.history[n - 2],
+        };
+        signer.transfer.as_ref()?.recipient.as_ref()
+    }
+
     /// Returns the effective amount of the token after applying any SplitValue
     /// tags across its transfer history, or None if the descriptor value or any
     /// split tag in the history is missing or invalid.
@@ -701,5 +721,44 @@ mod tests {
         let mut none = split_token(v, vec![]);
         none.descriptor.as_mut().unwrap().value = None;
         assert_eq!(none.effective_amount(), None);
+    }
+
+    fn ticket_for(credential: &[u8]) -> SignedTicket {
+        SignedTicket {
+            ticket: Some(Ticket {
+                credential: credential.to_vec(),
+                tags: None,
+            }),
+            signature: vec![],
+        }
+    }
+
+    fn to(credential: &[u8]) -> History {
+        History {
+            transfer: Some(Transfer {
+                recipient: Some(ticket_for(credential)),
+                tags: vec![],
+                previous_signature: vec![],
+            }),
+            signature: vec![],
+        }
+    }
+
+    #[test]
+    fn holder_and_sender_tickets() {
+        let credential = |t: Option<&SignedTicket>| t.map(|t| t.ticket.as_ref().unwrap().credential.clone());
+        let mut token = Token {
+            descriptor: None,
+            base: Some(to(b"minted-to")),
+            history: vec![],
+        };
+        assert_eq!(credential(token.holder_ticket()), Some(b"minted-to".to_vec()));
+        assert_eq!(token.sender_ticket(), None);
+        token.history.push(to(b"first"));
+        assert_eq!(credential(token.holder_ticket()), Some(b"first".to_vec()));
+        assert_eq!(credential(token.sender_ticket()), Some(b"minted-to".to_vec()));
+        token.history.push(to(b"second"));
+        assert_eq!(credential(token.holder_ticket()), Some(b"second".to_vec()));
+        assert_eq!(credential(token.sender_ticket()), Some(b"first".to_vec()));
     }
 }
