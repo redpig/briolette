@@ -124,6 +124,8 @@ message AddEpochReply {};
 
 message TicketRequest {
   bytes credential = 1; // randomized credential for a Clerk-known TTC GPK
+  // Ignored: the clerk assigns each ticket a random group that isn't revoked.
+  //
   // The ticket server will track NAC GPK<>group_num+expiration.  This will allow hardware-specific
   // revocation if a ticket is caught in a double-spend.  Then all still-valid groups with NAC's will
   // be quarantined and new ticket requests will require the device to connect to its NAC registrar to

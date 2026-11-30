@@ -20,8 +20,6 @@ use briolette_proto::briolette::clerk::{
 use briolette_proto::briolette::Version;
 use briolette_proto::briolette::{Error as BrioletteError, ErrorCode as BrioletteErrorCode};
 use briolette_proto::BrioletteClientHelper;
-use briolette_proto::group_bitfield;
-use rand::seq::SliceRandom;
 
 use prost::Message;
 use std::path::{Path, PathBuf};
@@ -97,7 +95,6 @@ struct Args {
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
     let mut client = ClerkClient::multiconnect(&Uri::try_from(args.clerk_uri.clone())?).await?;
-    let mut rng = rand::thread_rng();
 
     let eu;
     // 1. Fetch EpochUpdate
@@ -144,13 +141,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             v0::randomize_credential(&ttc_cred, &mut credential),
             "failed to randomize the wallet ttc credential!"
         );
-        // A random group that isn't revoked.
-        let group_number = *group_bitfield::usable_groups(&eu.data.clone().unwrap().group_bitfield)
-            .choose(&mut rng)
-            .expect("every ticket group is revoked");
+        // The clerk assigns the group.
         let tr = TicketRequest {
             credential,
-            group_number,
+            group_number: 0,
         };
         requests.request.push(tr);
     }

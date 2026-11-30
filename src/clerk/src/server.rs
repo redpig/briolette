@@ -22,6 +22,7 @@ use briolette_proto::briolette::tokenmap::{LinkableSignature, StoreTicketsReques
 use briolette_proto::briolette::{Error as BrioletteError, ErrorCode as BrioletteErrorCode};
 use briolette_proto::group_bitfield;
 use briolette_proto::BrioletteClientHelper;
+use rand::seq::SliceRandom;
 
 use briolette_proto::briolette::Version;
 
@@ -229,22 +230,17 @@ impl BrioletteClerk {
         // Walk each credential and
         // A. Check if it is in the TTC GPK
         // B. Create and sign a ticket!
-        for ticket_req in &request.requests.clone().unwrap().request {
-            // The group must be one the epoch covers, and not revoked.
-            if ticket_req.group_number >= group_bitfield::group_count(&ed.group_bitfield) {
-                return Err(BrioletteError {
-                    code: BrioletteErrorCode::InvalidTicketGroup.into(),
-                });
-            }
-            if group_bitfield::is_revoked(&ed.group_bitfield, ticket_req.group_number) {
-                return Err(BrioletteError {
-                    code: BrioletteErrorCode::TicketGroupRevoked.into(),
-                });
-            }
+        let ticket_requests = request.requests.clone().unwrap().request;
+        let Some(groups) = assign_ticket_groups(&ed.group_bitfield, ticket_requests.len()) else {
+            return Err(BrioletteError {
+                code: BrioletteErrorCode::TicketGroupRevoked.into(),
+            });
+        };
+        for (ticket_req, group_number) in ticket_requests.iter().zip(groups) {
             let ticket = Ticket {
                 credential: ticket_req.credential.clone(),
                 tags: Some(TicketData {
-                    group_number: ticket_req.group_number,
+                    group_number,
                     lifetime,
                     created_on: ed.epoch,
                 }),
@@ -399,6 +395,21 @@ async fn update_ticket_store(
     return false;
 }
 
+/// Random groups for `count` tickets, among those the bitfield covers and
+/// doesn't revoke, or None if there are none. The clerk assigns groups so a
+/// wallet can't steer clear of revocation by choosing its own.
+fn assign_ticket_groups(bitfield: &[u8], count: usize) -> Option<Vec<u32>> {
+    let usable = group_bitfield::usable_groups(bitfield);
+    if usable.is_empty() {
+        return None;
+    }
+    Some(
+        (0..count)
+            .map(|_| *usable.choose(&mut OsRng).unwrap())
+            .collect(),
+    )
+}
+
 /// The ticket lifetime for a NAC group, or None if the group may not
 /// request tickets.
 fn ticket_lifetime_for_nac_group(
@@ -550,16 +561,45 @@ mod tests {
         (gpk, request)
     }
 
-    #[tokio::test]
-    async fn tickets_are_refused_in_revoked_or_uncovered_groups() {
-        let ttc_gpk = b"ttc-group".to_vec();
+    #[test]
+    fn assigned_groups_are_never_revoked() {
         let mut bitfield = vec![0u8; group_bitfield::bytes_for(64)];
-        assert!(group_bitfield::revoke(&mut bitfield, 3));
-        for (group, expected) in [
-            (3, BrioletteErrorCode::TicketGroupRevoked),
-            (64, BrioletteErrorCode::InvalidTicketGroup),
-            // Past the group checks, the empty credential isn't in the TTC group.
-            (4, BrioletteErrorCode::CredentialInvalidForGroup),
+        for g in 0..64 {
+            if g != 5 && g != 40 {
+                assert!(group_bitfield::revoke(&mut bitfield, g));
+            }
+        }
+        let groups = assign_ticket_groups(&bitfield, 200).unwrap();
+        assert_eq!(groups.len(), 200);
+        assert!(groups.iter().all(|g| *g == 5 || *g == 40));
+        assert!(groups.contains(&5) && groups.contains(&40));
+        assert!(group_bitfield::revoke(&mut bitfield, 5));
+        assert!(group_bitfield::revoke(&mut bitfield, 40));
+        assert_eq!(assign_ticket_groups(&bitfield, 1), None);
+        assert_eq!(assign_ticket_groups(&[], 1), None);
+    }
+
+    #[tokio::test]
+    async fn requested_groups_are_ignored_and_all_revoked_is_refused() {
+        let ttc_gpk = b"ttc-group".to_vec();
+        let mut some_revoked = vec![0u8; group_bitfield::bytes_for(64)];
+        assert!(group_bitfield::revoke(&mut some_revoked, 3));
+        let all_revoked = vec![0xffu8; group_bitfield::bytes_for(64)];
+        for (bitfield, group, expected) in [
+            // A requested group, revoked or not covered, is ignored: the request
+            // gets past group assignment and fails on its empty credential.
+            (
+                &some_revoked,
+                3,
+                BrioletteErrorCode::CredentialInvalidForGroup,
+            ),
+            (
+                &some_revoked,
+                64,
+                BrioletteErrorCode::CredentialInvalidForGroup,
+            ),
+            // With every group revoked there is nothing to assign.
+            (&all_revoked, 4, BrioletteErrorCode::TicketGroupRevoked),
         ] {
             let (nac_gpk, request) = signed_ticket_request(&ttc_gpk, &[group]);
             let clerk = clerk_with(
