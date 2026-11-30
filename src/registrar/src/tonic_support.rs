@@ -14,7 +14,10 @@
 
 use crate::server::BrioletteRegistrar;
 use briolette_proto::briolette::registrar::registrar_server::Registrar;
-use briolette_proto::briolette::registrar::{RegisterReply, RegisterRequest};
+use briolette_proto::briolette::registrar::{
+    ChallengesReply, ChallengesRequest, NacGroupsReply, NacGroupsRequest, RegisterReply,
+    RegisterRequest, RejoinReply, RejoinRequest,
+};
 use tonic::{Request, Response, Status};
 
 use std::convert::Into;
@@ -28,6 +31,46 @@ impl Registrar for BrioletteRegistrar {
         let message = request.into_inner();
         let maybe_reply = self.register_call_impl(&message);
         match maybe_reply {
+            Ok(reply) => Ok(Response::new(reply)),
+            Err(status) => Err(status.into()),
+        }
+    }
+
+    async fn rejoin_call(
+        &self,
+        request: Request<RejoinRequest>,
+    ) -> Result<Response<RejoinReply>, Status> {
+        match self.rejoin_call_impl(&request.into_inner()) {
+            Ok(reply) => Ok(Response::new(reply)),
+            Err(status) => Err(status.into()),
+        }
+    }
+
+    async fn challenges_call(
+        &self,
+        request: Request<ChallengesRequest>,
+    ) -> Result<Response<ChallengesReply>, Status> {
+        match self.challenges_call_impl(&request.into_inner()) {
+            Ok(reply) => Ok(Response::new(reply)),
+            Err(status) => Err(status.into()),
+        }
+    }
+
+    async fn nac_groups_call(
+        &self,
+        request: Request<NacGroupsRequest>,
+    ) -> Result<Response<NacGroupsReply>, Status> {
+        // The keys for checking challenge evidence. Without them, no
+        // challenge is proven and no group is replaced.
+        let read = |path: &Option<std::path::PathBuf>| -> Vec<Vec<u8>> {
+            path.as_ref()
+                .and_then(|p| std::fs::read(p).ok())
+                .into_iter()
+                .collect()
+        };
+        let mint_keys = read(&self.mint_public_key_path);
+        let ticket_keys = read(&self.ticket_public_key_path);
+        match self.nac_groups_call_impl(&request.into_inner(), &mint_keys, &ticket_keys) {
             Ok(reply) => Ok(Response::new(reply)),
             Err(status) => Err(status.into()),
         }

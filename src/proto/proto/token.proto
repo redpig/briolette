@@ -91,3 +91,25 @@ message Token {
   // TODO: optional "hint" value for splits?
 }
 
+
+// Proof that one ticket's holder signed conflicting transfers of the same
+// token state. Anyone can check it with the TTC group and ticket signing keys.
+//
+// An honest holder signs under a given basename once, or twice for a split
+// whose values add up to the value it splits, so the proof must rule that
+// out: two transfers of which at least one isn't a split, more than two, or
+// two splits that don't add up to the token's value before them.
+message DoubleSpendEvidence {
+  // The double spender's ticket: the recipient of the transfer before the
+  // conflicting ones.
+  SignedTicket ticket = 1;
+  // The basename the conflicting transfers are signed with: the signature of
+  // the transfer before them.
+  bytes basename = 2;
+  // The conflicting history entries, each signed under `ticket`'s credential
+  // with `basename`: at least two.
+  repeated History conflicting = 3;
+  // Only for two conflicting splits: the token up to the conflicting
+  // transfers, which gives the value they split.
+  Token prefix = 4;
+}

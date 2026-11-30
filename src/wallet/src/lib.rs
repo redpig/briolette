@@ -21,8 +21,8 @@ use briolette_proto::briolette::mint::mint_client::MintClient;
 use briolette_proto::briolette::mint::GetTokensRequest;
 use briolette_proto::briolette::registrar::registrar_client::RegistrarClient;
 use briolette_proto::briolette::registrar::{
-    Algorithm, CredentialRequest, HardwareId, RegisterRequest, SecurityLevel,
-    Signature as RegistrarSignature,
+    Algorithm, ChallengeResponse, ChallengesRequest, CredentialRequest, HardwareId,
+    RegisterRequest, RejoinRequest, SecurityLevel, Signature as RegistrarSignature,
 };
 use briolette_proto::briolette::token;
 use briolette_proto::briolette::token::TokenTransfer;
@@ -66,6 +66,11 @@ pub trait Wallet: Clone + Serialize + DeserializeOwned + Send {
     /// Returns true on success.
     /// Returns false on failure or if |initialize_keys| has not been called.
     async fn initialize_credential(&mut self) -> bool;
+    /// Moves the wallet out of a closed NAC group into an open one. The
+    /// wallet answers the double-spend challenges on every group it has been
+    /// in, each of which must carry proof of a double spend.
+    /// Returns true on success.
+    async fn rejoin(&mut self) -> bool;
     /// Retrieve the latest epoch data
     async fn synchronize(&mut self) -> bool;
     fn gossip_synchronize(&mut self, epoch_update: &EpochUpdate) -> bool;
@@ -121,6 +126,10 @@ pub struct Epoch {
     epoch_signing_keys: Vec<Vec<u8>>,
     ticket_signing_keys: Vec<Vec<u8>>,
     mint_signing_keys: Vec<Vec<u8>>,
+    // The NAC groups whose members may request tickets. A wallet whose
+    // group isn't listed rejoins.
+    #[serde(default)]
+    nac_groups: Vec<Vec<u8>>,
 }
 
 #[derive(Debug, PartialEq, Clone, Default, Serialize, Deserialize)]
@@ -163,6 +172,10 @@ pub struct WalletData {
     pub tokens: Vec<TokenEntry>,
     // Tokens ready to be sent
     pub pending_tokens: Vec<Vec<u8>>,
+    // The NAC groups the wallet has been in, oldest first. On rejoining, it
+    // answers the double-spend challenges on all of them.
+    #[serde(default)]
+    nac_group_history: Vec<Vec<u8>>,
 }
 
 #[derive(Debug, PartialEq, Clone, Default, Serialize, Deserialize)]
@@ -250,7 +263,27 @@ impl std::fmt::Display for WalletDataError<'_> {
     }
 }
 
+/// The registrar's attestation for a wallet without hardware attestation.
+fn no_attestation() -> RegistrarSignature {
+    RegistrarSignature {
+        algorithm: Algorithm::None.into(),
+        signature: vec![],
+        public_key: vec![],
+    }
+}
+
 impl WalletData {
+    /// The hardware identity the wallet registers with.
+    fn hardware_id(&self) -> HardwareId {
+        HardwareId {
+            vendor_id: 1,
+            software_id: 0,
+            hardware_id: 1,
+            hw_id: self.hw_id.clone(),
+            security: SecurityLevel::Low.into(),
+        }
+    }
+
     /// Whether `ticket`'s group is revoked in the wallet's current epoch.
     pub fn ticket_group_revoked(&self, ticket: &token::SignedTicket) -> bool {
         ticket
@@ -365,18 +398,8 @@ impl Wallet for WalletData {
         }
         let request = tonic::Request::new(RegisterRequest {
             version: Version::Current.into(),
-            hwid: Some(HardwareId {
-                vendor_id: 1,
-                software_id: 0,
-                hardware_id: 1,
-                hw_id: self.hw_id.clone(),
-                security: SecurityLevel::Low.into(),
-            }),
-            hwid_signature: Some(RegistrarSignature {
-                algorithm: Algorithm::None.into(),
-                signature: vec![],
-                public_key: vec![],
-            }),
+            hwid: Some(self.hardware_id()),
+            hwid_signature: Some(no_attestation()),
             network_credential: Some(CredentialRequest {
                 public_key: self.network_credential.public_key.clone(),
             }),
@@ -396,6 +419,7 @@ impl Wallet for WalletData {
                 if let Some(cred) = msg.network_credential {
                     self.network_credential.credential = Some(cred.credential);
                     self.network_credential.credential_signature = Some(cred.credential_signature);
+                    self.nac_group_history.push(cred.group_public_key.clone());
                     self.network_credential.group_public_key = Some(cred.group_public_key);
                 }
                 if let Some(cred) = msg.transfer_credential {
@@ -412,11 +436,119 @@ impl Wallet for WalletData {
         return false;
     }
 
+    async fn rejoin(&mut self) -> bool {
+        let Some(ttc_credential) = self.transfer_credential.credential.clone() else {
+            eprintln!("wallet must have valid credentials first.");
+            return false;
+        };
+        let mut client = match RegistrarClient::multiconnect(&self.network_credential.issuer_uri).await {
+            Ok(client) => client,
+            Err(e) => {
+                eprintln!("could not connect to registrar: {:?}", e);
+                return false;
+            }
+        };
+        let request = ChallengesRequest {
+            nac_group_public_keys: self.nac_group_history.clone(),
+        };
+        let challenges = match client.challenges_call(request).await {
+            Ok(reply) => reply.into_inner().challenges,
+            Err(status) => {
+                eprintln!("could not fetch double-spend challenges: {:?}", status);
+                return false;
+            }
+        };
+        // An answer reveals the wallet's TTC pseudonym under the challenge's
+        // basename, so the wallet answers only if every challenge proves a
+        // double spend under its basename.
+        let unproven = challenges.iter().any(|c| {
+            !c.is_proven(
+                &self.epoch.ttc_group_public_keys,
+                &self.epoch.mint_signing_keys,
+                &self.epoch.ticket_signing_keys,
+            )
+        });
+        if unproven {
+            error!("refusing to answer a double-spend challenge without proof");
+            return false;
+        }
+
+        // A new NAC key, made from the TTC public key as at registration, and
+        // signatures under the registered TTC credential over its public key.
+        let (mut nac_secret_key, mut nac_public_key) = (vec![], vec![]);
+        if !v0::generate_wallet_keypair(
+            &self.transfer_credential.public_key,
+            &mut nac_secret_key,
+            &mut nac_public_key,
+        ) {
+            return false;
+        }
+        let ttc_secret_key = &self.transfer_credential.secret_key;
+        let sign = |basename: Option<Vec<u8>>| {
+            let mut signature = vec![];
+            v0::sign(&nac_public_key, &ttc_credential, ttc_secret_key, &basename, false, &mut signature)
+                .then_some(signature)
+        };
+        let Some(ttc_signature) = sign(None) else {
+            return false;
+        };
+        let Some(challenge_responses) = challenges
+            .iter()
+            .map(|c| {
+                sign(Some(c.basename.clone())).map(|signature| ChallengeResponse {
+                    basename: c.basename.clone(),
+                    signature,
+                })
+            })
+            .collect::<Option<Vec<_>>>()
+        else {
+            return false;
+        };
+        let request = RejoinRequest {
+            version: Version::Current.into(),
+            hwid: Some(self.hardware_id()),
+            hwid_signature: Some(no_attestation()),
+            network_credential: Some(CredentialRequest {
+                public_key: nac_public_key.clone(),
+            }),
+            ttc_signature,
+            challenge_responses,
+            transfer_credential: Some(CredentialRequest {
+                public_key: self.transfer_credential.public_key.clone(),
+            }),
+        };
+        let credential = match client.rejoin_call(request).await {
+            Ok(reply) => reply.into_inner().network_credential,
+            Err(status) => {
+                eprintln!("the registrar refused to rejoin the wallet: {:?}", status);
+                return false;
+            }
+        };
+        let Some(credential) = credential else {
+            return false;
+        };
+        self.network_credential.secret_key = nac_secret_key;
+        self.network_credential.public_key = nac_public_key;
+        self.network_credential.credential = Some(credential.credential);
+        self.network_credential.credential_signature = Some(credential.credential_signature);
+        self.nac_group_history.push(credential.group_public_key.clone());
+        self.network_credential.group_public_key = Some(credential.group_public_key);
+        true
+    }
+
     async fn get_tickets(&mut self, count: u32) -> bool {
         if self.transfer_credential.credential.is_none()
             || self.network_credential.credential.is_none()
         {
             eprintln!("wallet must have valid credentials first.");
+            return false;
+        }
+        // A wallet whose NAC group closed rejoins before requesting tickets.
+        let nac_group = self.network_credential.group_public_key.clone().unwrap_or_default();
+        if !self.epoch.nac_groups.is_empty()
+            && !self.epoch.nac_groups.contains(&nac_group)
+            && !self.rejoin().await
+        {
             return false;
         }
         let mut requests = TicketRequests::default();
@@ -597,6 +729,11 @@ impl Wallet for WalletData {
             self.epoch.epoch_signing_keys = extended.epoch_signing_keys.clone();
             self.epoch.ticket_signing_keys = extended.ticket_signing_keys.clone();
             self.epoch.mint_signing_keys = extended.mint_signing_keys.clone();
+            self.epoch.nac_groups = extended
+                .group_policies
+                .iter()
+                .map(|p| p.nac_group_public_key.clone())
+                .collect();
         }
         return true;
     }
@@ -902,7 +1039,10 @@ mod tests {
             let ngpk = Path::new("../../data/registrar/nac_issuer.gpk");
             let tsk = Path::new("../../data/registrar/ttc_issuer.sk");
             let tgpk = Path::new("../../data/registrar/ttc_issuer.gpk");
-            let registrar = BrioletteRegistrar::new(true, nsk, ngpk, tsk, tgpk);
+            let mut registrar = BrioletteRegistrar::new(true, nsk, ngpk, tsk, tgpk);
+            // For checking the evidence in double-spend challenges.
+            registrar.mint_public_key_path = Some("../../data/mint/mint.pk".into());
+            registrar.ticket_public_key_path = Some("../../data/clerk/ticket.pk".into());
 
             println!("Launching test registrar at {:?}...", socket);
             let uds = UnixListener::bind(socket).unwrap();
@@ -1554,6 +1694,7 @@ mod tests {
         assert_eq!(wd.validate().await, true);
         // Now let's try a double spend by clearing the history then retransferring.
         let mut ds_token = tokens.pop().unwrap();
+        let ds_id = ds_token.base.as_ref().unwrap().signature.clone();
         ds_token.history.clear();
         wd.tokens.push(ds_token.into());
         let next_dest: token::SignedTicket = wd.tickets[1].clone().into();
@@ -1566,8 +1707,119 @@ mod tests {
         }
         // Validate should fail...
         assert_eq!(wd.validate().await, false);
-        // TODO: check the revocation database.
+        // The tokenmap recorded evidence a wallet accepts, naming the
+        // double spender's pseudonym.
+        use briolette_proto::briolette::tokenmap::revocation_data_request::Select;
+        use briolette_proto::briolette::tokenmap::token_map_client::TokenMapClient;
+        use briolette_proto::briolette::tokenmap::RevocationDataRequest;
+        let mut client = TokenMapClient::multiconnect(&tokenmap_uri).await.unwrap();
+        let reply = client
+            .revocation_data(RevocationDataRequest {
+                select: Some(Select::Id(ds_id)),
+            })
+            .await
+            .unwrap()
+            .into_inner();
+        assert_eq!(reply.entries.len(), 1);
+        let data = reply.entries[0].data.clone().unwrap();
+        let evidence = data.evidence.unwrap();
+        assert_eq!(
+            evidence.verify(
+                &wd.epoch.ttc_group_public_keys,
+                &wd.epoch.mint_signing_keys,
+                &wd.epoch.ticket_signing_keys,
+            ),
+            Ok(v0::pseudonym(&data.ttc.unwrap().signature).unwrap())
+        );
 
+        teardown();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_double_spenders_group_closes_and_only_honest_wallets_rejoin() {
+        use briolette_proto::briolette::registrar::NacGroupsRequest;
+        use briolette_proto::briolette::tokenmap::revocation_data_request::Select;
+        use briolette_proto::briolette::tokenmap::token_map_client::TokenMapClient;
+        use briolette_proto::briolette::tokenmap::RevocationDataRequest;
+        let tmp = TempDir::new("briolette-svc").expect("create new TempDir");
+        let tokenmap_uri = setup_tokenmap(&tmp).await.unwrap();
+        let registrar_uri = setup_registrar(&tmp).await.unwrap();
+        let clerk_uri = setup_clerk(&tmp, &tokenmap_uri).await.unwrap();
+        let mint_uri = setup_mint(&tmp, tokenmap_uri.clone()).await.unwrap();
+        let validate_uri = setup_validate(&tmp, clerk_uri.clone(), tokenmap_uri.clone())
+            .await
+            .unwrap();
+        let mut wallets = vec![];
+        for id in [b"rejoin-spender", b"rejoin-honest!"] {
+            let mut wd = WalletData::new(
+                registrar_uri.to_string(),
+                clerk_uri.to_string(),
+                mint_uri.to_string(),
+                validate_uri.to_string(),
+            )
+            .unwrap();
+            assert!(wd.initialize_keys(id));
+            assert!(wd.initialize_credential().await);
+            assert!(wd.synchronize().await);
+            wallets.push(wd);
+        }
+        let (mut spender, mut honest) = (wallets.remove(0), wallets.remove(0));
+        let first_group = spender.network_credential.group_public_key.clone().unwrap();
+        assert_eq!(honest.network_credential.group_public_key, Some(first_group.clone()));
+
+        // The spender pays the same token twice.
+        assert!(spender.get_tickets(3).await);
+        assert!(spender.withdraw(1).await);
+        let to: token::SignedTicket = spender.tickets.last().unwrap().clone().into();
+        assert!(spender.transfer(1, to.encode_to_vec()));
+        let mut token = token::Token::decode(spender.pending_tokens.pop().unwrap().as_slice()).unwrap();
+        spender.tokens.push(token.clone().into());
+        assert!(spender.validate().await);
+        let id = token.base.as_ref().unwrap().signature.clone();
+        token.history.clear();
+        spender.tokens.push(token.into());
+        let to: token::SignedTicket = spender.tickets[0].clone().into();
+        assert!(spender.transfer(1, to.encode_to_vec()));
+        let token = token::Token::decode(spender.pending_tokens.pop().unwrap().as_slice()).unwrap();
+        spender.tokens.push(token.into());
+        assert!(!spender.validate().await);
+
+        // The epoch generator builds the challenge from the tokenmap's
+        // revocation data, and the registrar replaces the group.
+        let mut tokenmap = TokenMapClient::multiconnect(&tokenmap_uri).await.unwrap();
+        let entries = tokenmap
+            .revocation_data(RevocationDataRequest {
+                select: Some(Select::Id(id)),
+            })
+            .await
+            .unwrap()
+            .into_inner()
+            .entries;
+        let now = Utc::now().timestamp() as u64;
+        let challenges = briolette_clerk::server::double_spend_challenges(&entries, now);
+        assert_eq!(challenges.len(), 1);
+        assert_eq!(challenges[0].nac_group_public_key, first_group);
+        let mut registrar = RegistrarClient::multiconnect(&registrar_uri).await.unwrap();
+        let groups = registrar
+            .nac_groups_call(NacGroupsRequest { challenges })
+            .await
+            .unwrap()
+            .into_inner()
+            .groups;
+        let open_group = groups[0].group_public_key.clone();
+        assert_ne!(open_group, first_group);
+
+        // In an epoch without the first group, the honest wallet rejoins
+        // and the double spender can't.
+        for wd in [&mut spender, &mut honest] {
+            wd.epoch.nac_groups = vec![open_group.clone()];
+        }
+        assert!(honest.rejoin().await);
+        assert_eq!(honest.network_credential.group_public_key, Some(open_group.clone()));
+        assert_eq!(honest.nac_group_history, vec![first_group.clone(), open_group]);
+        assert!(!spender.rejoin().await);
+        assert_eq!(spender.network_credential.group_public_key, Some(first_group));
+        assert!(!spender.rejoin().await);
         teardown();
     }
 

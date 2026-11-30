@@ -14,4 +14,5 @@
 
 pub mod attestation;
 pub mod server;
+pub mod store;
 pub mod tonic_support;
