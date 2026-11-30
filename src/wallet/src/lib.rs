@@ -221,7 +221,7 @@ impl From<token::Token> for TokenEntry {
             .clone();
         let value = item
             .effective_amount()
-            .unwrap_or_else(|| item.descriptor.as_ref().unwrap().value.clone().unwrap());
+            .unwrap_or_else(|| item.descriptor.as_ref().unwrap().value().cloned().unwrap());
         Self {
             token: item.encode_to_vec(),
             credential,
@@ -241,6 +241,7 @@ impl From<TicketEntry> for token::SignedTicket {
                     group_number: item.group_number,
                     lifetime: item.lifetime,
                     created_on: item.created_on,
+                    nonce: vec![],
                 }),
             }),
             signature: item.signature,
@@ -1510,13 +1511,9 @@ mod tests {
         );
         // Reset and change bits in the descriptor
         t2 = token::Token::decode(wd.pending_tokens.last().unwrap().as_slice()).unwrap();
-        t2.descriptor
-            .as_mut()
-            .unwrap()
-            .value
-            .as_mut()
-            .unwrap()
-            .whole = 100;
+        if let Some(token::descriptor::Kind::Value(value)) = &mut t2.descriptor.as_mut().unwrap().kind {
+            value.whole = 100;
+        }
         assert_ne!(
             Ok(true),
             t2.verify(

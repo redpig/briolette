@@ -249,6 +249,7 @@ impl BrioletteClerk {
                     group_number: ticket_req.group_number,
                     lifetime,
                     created_on: ed.epoch,
+                    nonce: vec![],
                 }),
             };
             // Before signing, let's confirm the credential matches the TTC.

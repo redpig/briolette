@@ -73,7 +73,7 @@ impl Token {
     ) -> Result<bool, BrioletteErrorCode> {
         if self.base.is_none()
             || self.descriptor.is_none()
-            || self.descriptor.as_ref().unwrap().value.is_none()
+            || self.descriptor.as_ref().unwrap().value().is_none()
         {
             return Err(BrioletteErrorCode::InvalidMissingFields);
         }
@@ -549,7 +549,7 @@ impl Token {
         let mut current = self
             .descriptor
             .as_ref()
-            .and_then(|d| d.value.as_ref())
+            .and_then(|d| d.value())
             .ok_or(BrioletteErrorCode::InvalidMissingFields)?
             .clone();
         if !current.is_positive() {
@@ -631,16 +631,19 @@ pub fn sign_recoverable(key: &p256::ecdsa::SigningKey, message: &[u8]) -> Vec<u8
 /// is two entries under the base signature by the treasury, a fork like a
 /// double spend.
 impl Token {
-    /// Mints a ticket token to `treasury_credential`.
+    /// Mints a ticket token to `treasury_credential`, with a fresh random
+    /// nonce in place of the one in `ticket`.
     pub fn mint_ticket(
-        ticket: TicketData,
+        mut ticket: TicketData,
         treasury_credential: &[u8],
         mint_key: &p256::ecdsa::SigningKey,
     ) -> Token {
+        use rand::RngCore;
+        ticket.nonce = vec![0; 16];
+        rand::thread_rng().fill_bytes(&mut ticket.nonce);
         let descriptor = Descriptor {
             version: Version::V0.into(),
-            value: None,
-            ticket: Some(ticket),
+            kind: Some(descriptor::Kind::Ticket(ticket)),
         };
         let mut transfer = Transfer {
             recipient: None,
@@ -651,6 +654,7 @@ impl Token {
         let signature = sign_recoverable(mint_key, &transfer.encode_to_vec());
         transfer.previous_signature.clear();
         Token {
+            linked: vec![],
             descriptor: Some(descriptor),
             base: Some(History {
                 transfer: Some(transfer),
@@ -736,17 +740,9 @@ impl Token {
         Ok(())
     }
 
-    /// The ticket token's ID: the hash of its base signature. It doesn't
-    /// change as the ticket is issued and amended.
-    pub fn ticket_id(&self) -> Option<Vec<u8>> {
-        self.base
-            .as_ref()
-            .map(|b| Sha256::digest(&b.signature).to_vec())
-    }
-
     /// When a ticket token expires: its start epoch plus its lifetime.
     pub fn ticket_expires_on(&self) -> Option<u64> {
-        let ticket = self.descriptor.as_ref()?.ticket.as_ref()?;
+        let ticket = self.descriptor.as_ref()?.ticket()?;
         Some(ticket.created_on + ticket.lifetime as u64 * EPOCH_SECONDS as u64)
     }
 
@@ -768,10 +764,7 @@ impl Token {
         let invalid = BrioletteErrorCode::InvalidTicketToken;
         let missing = BrioletteErrorCode::InvalidMissingFields;
         let descriptor = self.descriptor.as_ref().ok_or(missing)?;
-        let ticket = descriptor.ticket.as_ref().ok_or(invalid)?;
-        if descriptor.value.is_some() {
-            return Err(invalid);
-        }
+        let ticket = descriptor.ticket().ok_or(invalid)?;
         let base = self.base.as_ref().ok_or(missing)?;
         let minted = base.transfer.as_ref().ok_or(missing)?;
         if minted.recipient.is_some() || minted.recipient_credential.is_empty() {
@@ -821,6 +814,47 @@ impl Token {
             previous = &entry.signature;
         }
         Ok(holder.clone())
+    }
+}
+
+impl Descriptor {
+    /// The descriptor of a value token (a coin) of `amount`.
+    pub fn for_value(amount: Amount) -> Self {
+        Descriptor {
+            version: Version::V0.into(),
+            kind: Some(descriptor::Kind::Value(amount)),
+        }
+    }
+
+    /// The amount of a value token.
+    pub fn value(&self) -> Option<&Amount> {
+        match &self.kind {
+            Some(descriptor::Kind::Value(amount)) => Some(amount),
+            _ => None,
+        }
+    }
+
+    /// The ticket data of a ticket token.
+    pub fn ticket(&self) -> Option<&TicketData> {
+        match &self.kind {
+            Some(descriptor::Kind::Ticket(ticket)) => Some(ticket),
+            _ => None,
+        }
+    }
+}
+
+impl Token {
+    /// The token's ID: the hash of its base signature. It doesn't change as
+    /// the token moves or is amended, so other tokens refer to it by it.
+    pub fn id(&self) -> Option<Vec<u8>> {
+        self.base
+            .as_ref()
+            .map(|b| Sha256::digest(&b.signature).to_vec())
+    }
+
+    /// The linked token with ID `id`, if this token carries it.
+    pub fn linked_token(&self, id: &[u8]) -> Option<&Token> {
+        self.linked.iter().find(|t| t.id().as_deref() == Some(id))
     }
 }
 
@@ -1057,7 +1091,8 @@ mod tests {
 
     fn split_token(value: Amount, splits: Vec<Vec<Amount>>) -> Token {
         Token {
-            descriptor: Some(Descriptor { version: 0, value: Some(value), ticket: None }),
+            linked: vec![],
+            descriptor: Some(Descriptor::for_value(value)),
             base: None,
             history: splits
                 .into_iter()
@@ -1133,7 +1168,7 @@ mod tests {
             Err(BrioletteErrorCode::InvalidAmountType)
         );
         let mut none = split_token(v, vec![]);
-        none.descriptor.as_mut().unwrap().value = None;
+        none.descriptor.as_mut().unwrap().kind = None;
         assert_eq!(none.effective_amount(), None);
     }
 }
@@ -1181,6 +1216,7 @@ pub mod test_support {
                     group_number: 0,
                     lifetime: 1,
                     created_on: 1,
+                    nonce: vec![],
                 }),
             };
             SignedTicket {
@@ -1191,15 +1227,11 @@ pub mod test_support {
 
         /// A token of `whole` units minted to `to`.
         pub fn mint(&self, whole: i32, to: &SignedTicket) -> Token {
-            let descriptor = Descriptor {
-                version: 0,
-                ticket: None,
-                value: Some(Amount {
-                    whole,
-                    fractional: 0,
-                    code: 0,
-                }),
-            };
+            let descriptor = Descriptor::for_value(Amount {
+                whole,
+                fractional: 0,
+                code: 0,
+            });
             let mut transfer = Transfer {
                 recipient: Some(to.clone()),
                 tags: vec![],
@@ -1209,6 +1241,7 @@ pub mod test_support {
             let signature = ecdsa_sign(&self.mint, &transfer.encode_to_vec());
             transfer.previous_signature.clear();
             Token {
+                linked: vec![],
                 descriptor: Some(descriptor),
                 base: Some(History {
                     transfer: Some(transfer),
@@ -1453,7 +1486,9 @@ mod evidence_tests {
         assert_eq!(s.verify(&other_token), INVALID);
         let mut altered = honest.clone();
         let prefix = altered.prefix.as_mut().unwrap();
-        prefix.descriptor.as_mut().unwrap().value.as_mut().unwrap().whole = 20;
+        if let Some(descriptor::Kind::Value(value)) = &mut prefix.descriptor.as_mut().unwrap().kind {
+            value.whole = 20;
+        }
         assert_eq!(s.verify(&altered), INVALID);
         // Splits signed under the basename by someone who doesn't hold the
         // state.
@@ -1584,6 +1619,7 @@ mod ticket_tests {
             group_number: 3,
             lifetime,
             created_on: 1_000,
+            nonce: vec![],
         }
     }
 
@@ -1614,7 +1650,7 @@ mod ticket_tests {
         let s = setup();
         let mut ticket = s.issued();
         assert_eq!(s.verify(&ticket), Ok(s.holder_credential.clone()));
-        let id = ticket.ticket_id().unwrap();
+        let id = ticket.id().unwrap();
         assert_eq!(id, Sha256::digest(&ticket.base.as_ref().unwrap().signature).to_vec());
         assert_eq!(ticket.ticket_expires_on(), Some(1_000 + 7 * 86_400));
 
@@ -1625,7 +1661,7 @@ mod ticket_tests {
         ticket.amend_ticket(vec![tag.clone()], &s.holder.1).unwrap();
         ticket.amend_ticket(vec![tag], &s.holder.1).unwrap();
         assert_eq!(s.verify(&ticket), Ok(s.holder_credential.clone()));
-        assert_eq!(ticket.ticket_id(), Some(id));
+        assert_eq!(ticket.id(), Some(id));
         assert_eq!(ticket.history.len(), 3);
     }
 
@@ -1648,19 +1684,26 @@ mod ticket_tests {
         );
         // Nor can a lifetime be changed after minting.
         let mut altered = s.issued();
-        altered.descriptor.as_mut().unwrap().ticket.as_mut().unwrap().lifetime = LIFETIME + 1;
+        ticket_data_mut(&mut altered).lifetime = LIFETIME + 1;
         assert!(s.verify(&altered).is_err());
-        altered.descriptor.as_mut().unwrap().ticket.as_mut().unwrap().lifetime = LIFETIME;
-        altered.descriptor.as_mut().unwrap().ticket.as_mut().unwrap().created_on += 1;
+        ticket_data_mut(&mut altered).lifetime = LIFETIME;
+        ticket_data_mut(&mut altered).created_on += 1;
         assert!(s.verify(&altered).is_err());
-        // A ticket isn't a coin.
-        let mut valued = s.issued();
-        valued.descriptor.as_mut().unwrap().value = Some(Amount {
+        // A coin isn't a ticket.
+        let mut coin = s.issued();
+        coin.descriptor = Some(Descriptor::for_value(Amount {
             whole: 1,
             fractional: 0,
             code: 0,
-        });
-        assert_eq!(s.verify(&valued), Err(BrioletteErrorCode::InvalidTicketToken));
+        }));
+        assert_eq!(s.verify(&coin), Err(BrioletteErrorCode::InvalidTicketToken));
+    }
+
+    fn ticket_data_mut(ticket: &mut Token) -> &mut TicketData {
+        match &mut ticket.descriptor.as_mut().unwrap().kind {
+            Some(descriptor::Kind::Ticket(data)) => data,
+            _ => panic!("not a ticket token"),
+        }
     }
 
     #[test]
@@ -1734,8 +1777,7 @@ mod ticket_tests {
         // A base naming a recipient ticket.
         let descriptor = Descriptor {
             version: 0,
-            value: None,
-            ticket: Some(ticket_data(LIFETIME)),
+            kind: Some(descriptor::Kind::Ticket(ticket_data(LIFETIME))),
         };
         let mut base = Transfer {
             recipient: Some(SignedTicket::default()),
@@ -1746,6 +1788,7 @@ mod ticket_tests {
         let signature = sign_recoverable(&s.mint, &base.encode_to_vec());
         base.previous_signature.clear();
         let mut ticket = Token {
+            linked: vec![],
             descriptor: Some(descriptor),
             base: Some(History {
                 transfer: Some(base),
@@ -1770,6 +1813,30 @@ mod ticket_tests {
             push_signed(&mut ticket, issue, &s.treasury.0, &s.treasury.1);
             assert_eq!(s.verify(&ticket), Err(BrioletteErrorCode::InvalidTicketToken));
         }
+    }
+
+    #[test]
+    fn a_token_finds_its_linked_tokens_by_id() {
+        let s = setup();
+        let (first, second) = (s.issued(), s.issued());
+        let mut coin = Token {
+            descriptor: Some(Descriptor::for_value(Amount {
+                whole: 1,
+                fractional: 0,
+                code: 0,
+            })),
+            linked: vec![first.clone(), second.clone()],
+            ..Default::default()
+        };
+        assert_ne!(first.id(), second.id());
+        assert_eq!(coin.linked_token(&second.id().unwrap()), Some(&second));
+        assert_eq!(coin.linked_token(&first.id().unwrap()), Some(&first));
+        coin.linked.pop();
+        assert_eq!(coin.linked_token(&second.id().unwrap()), None);
+        // A token's ID doesn't change as it is amended.
+        let mut amended = first.clone();
+        amended.amend_ticket(vec![], &s.holder.1).unwrap();
+        assert_eq!(amended.id(), first.id());
     }
 
     #[test]

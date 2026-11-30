@@ -644,6 +644,7 @@ fn double_spend_evidence(
     let two_splits =
         conflicting.len() == 2 && conflicting.iter().all(|c| get_split_amount(&c.transfer).is_some());
     let prefix = two_splits.then(|| Token {
+        linked: vec![],
         descriptor: candidate.descriptor.clone(),
         base: candidate.base.clone(),
         history: candidate.history[..history_index].to_vec(),
@@ -812,15 +813,12 @@ mod tests {
             });
         }
         Token {
-            descriptor: Some(Descriptor {
-                version: 0,
-                ticket: None,
-                value: Some(Amount {
-                    whole,
-                    fractional: 0,
-                    code: AmountType::TestToken as i32,
-                }),
-            }),
+            linked: vec![],
+            descriptor: Some(Descriptor::for_value(Amount {
+                whole,
+                fractional: 0,
+                code: AmountType::TestToken as i32,
+            })),
             base: None,
             history,
         }
@@ -944,6 +942,7 @@ mod tests {
                     group_number,
                     lifetime: 1,
                     created_on: 1_000,
+                    nonce: vec![],
                 }),
             }),
             signature: vec![],
@@ -998,11 +997,8 @@ mod tests {
             }],
         );
         let paid_to = |signature: &[u8], payee: &SignedTicket| Token {
-            descriptor: Some(Descriptor {
-                version: 0,
-                ticket: None,
-                value: Some(amt(1, 0)),
-            }),
+            linked: vec![],
+            descriptor: Some(Descriptor::for_value(amt(1, 0))),
             base: Some(base.clone()),
             history: vec![transfer_to(signature, payee, vec![])],
         };
@@ -1117,11 +1113,8 @@ mod tests {
         );
         let to_spender = transfer_to(b"sig-holder-to-spender", &spender, vec![]);
         let paid_to = |signature: &[u8], payee: &SignedTicket| Token {
-            descriptor: Some(Descriptor {
-                version: 0,
-                ticket: None,
-                value: Some(amt(1, 0)),
-            }),
+            linked: vec![],
+            descriptor: Some(Descriptor::for_value(amt(1, 0))),
             base: Some(base.clone()),
             history: vec![to_spender.clone(), transfer_to(signature, payee, vec![])],
         };
@@ -1257,11 +1250,8 @@ mod tests {
             }],
         );
         let paid_to = |signature: &[u8], payee: &SignedTicket| Token {
-            descriptor: Some(Descriptor {
-                version: 0,
-                ticket: None,
-                value: Some(amt(1, 0)),
-            }),
+            linked: vec![],
+            descriptor: Some(Descriptor::for_value(amt(1, 0))),
             base: Some(base.clone()),
             history: vec![transfer_to(signature, payee, vec![])],
         };

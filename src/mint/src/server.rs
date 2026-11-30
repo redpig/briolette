@@ -121,11 +121,7 @@ impl BrioletteMint {
         // 4. Ticket is valid, so let's make some tokens!
         let mut reply = GetTokensReply::default();
         for _i in 0..request.count {
-            let desc = Some(token::Descriptor {
-                version: token::Version::V0.into(),
-                ticket: None,
-                value: Some(amount.clone()),
-            });
+            let desc = Some(token::Descriptor::for_value(amount.clone()));
             let base = token::Transfer {
                 recipient: Some(signed_ticket.clone()),
                 tags: request.tags.clone(),
@@ -157,6 +153,7 @@ impl BrioletteMint {
                 signature: signature.clone(),
             };
             let token = token::Token {
+                linked: vec![],
                 descriptor: desc,
                 base: Some(history),
                 history: vec![],
