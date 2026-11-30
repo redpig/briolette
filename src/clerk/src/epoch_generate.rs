@@ -144,7 +144,19 @@ async fn make_epoch_update(args: &Args) -> EpochUpdate {
         get_revoked_groups(args.group_max, window, &args.tokenmap_uri).await
     {
         group_bitfield = groups;
-        eed.double_spend_challenges = challenges;
+        // Wallets answer only challenges they can check, so an unproven one
+        // would lock its whole NAC group out of tickets. The double spender's
+        // groups are still revoked through the bitfield.
+        eed.double_spend_challenges = challenges
+            .into_iter()
+            .filter(|c| {
+                c.is_proven(
+                    &eed.ttc_group_public_keys,
+                    &eed.mint_signing_keys,
+                    &eed.ticket_signing_keys,
+                )
+            })
+            .collect();
     } else {
         group_bitfield = vec![0; group_bytes];
     }

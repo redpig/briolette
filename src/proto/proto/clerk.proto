@@ -88,10 +88,15 @@ message ExtendedEpochData {
   repeated DoubleSpendChallenge double_spend_challenges = 8;
 }
 
-// A challenge that identifies a double spender without linking anyone else.
-// The basename is one only the double spender has signed with, so an honest
-// wallet's TTC pseudonym under it is new and links to nothing, while the
-// double spender's equals `pseudonym`.
+// A challenge that identifies a double spender.
+//
+// Answering a challenge is one of the few points where a wallet can be
+// identified: its TTC pseudonym under the basename is deterministic, so it
+// matches any other signature the wallet made with that basename. A wallet
+// therefore answers only a challenge whose evidence proves that the basename
+// was double spent. Only the double spender signed with it, and its
+// pseudonym equals `pseudonym`; an honest wallet's matches nothing.
+// Challenges are public in the signed epoch data, so they are auditable.
 message DoubleSpendChallenge {
   // The double spend's basename: the signature of the token history entry
   // before the double-spent one.
@@ -103,9 +108,14 @@ message DoubleSpendChallenge {
   // When the double spender's linked tickets have all expired (seconds since
   // 1970). The challenge is dropped after that.
   uint64 expires_on = 4;
+  // Proof of the double spend. Its basename and pseudonym must equal the
+  // challenge's.
+  briolette.token.DoubleSpendEvidence evidence = 5;
 }
 
-// The answer to one DoubleSpendChallenge.
+// The answer to one DoubleSpendChallenge. The wallet's pseudonym under the
+// basename is the same in every answer, so a wallet that answers in more than
+// one epoch links those ticket requests to each other.
 message ChallengeResponse {
   bytes basename = 1;
   // One TTC signature per TicketRequest, in the same order: each made under

@@ -77,6 +77,8 @@ message RevocationData {
   repeated Group groups = 6;
   // Cause of the revocation
   AbuseType abuse = 7;
+  // The conflicting transfers, for double-spend challenges.
+  briolette.token.DoubleSpendEvidence evidence = 8;
 }
 
 message RevocationDataEntry {

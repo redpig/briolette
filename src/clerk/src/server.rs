@@ -466,7 +466,11 @@ pub fn double_spend_challenges(
 ) -> Vec<DoubleSpendChallenge> {
     let mut challenges = vec![];
     for data in entries.iter().filter_map(|e| e.data.as_ref()) {
-        let (Some(ttc), Some(nac)) = (data.ttc.as_ref(), data.nac.as_ref()) else {
+        // Wallets don't answer a challenge without evidence, so publishing one
+        // would only lock its NAC group out of tickets.
+        let (Some(ttc), Some(nac), Some(evidence)) =
+            (data.ttc.as_ref(), data.nac.as_ref(), data.evidence.as_ref())
+        else {
             continue;
         };
         let Some(pseudonym) = v0::pseudonym(&ttc.signature) else {
@@ -479,6 +483,7 @@ pub fn double_spend_challenges(
                 pseudonym,
                 nac_group_public_key: nac.group_public_key.clone(),
                 expires_on,
+                evidence: Some(evidence.clone()),
             });
         }
     }
@@ -768,6 +773,7 @@ mod tests {
             pseudonym: pseudonym_of(spender, &basename),
             nac_group_public_key: nac_group.clone(),
             expires_on: now + 100,
+            evidence: None,
         };
         let request =
             |requests: &TicketRequests, responses: Vec<ChallengeResponse>| GetTicketsRequest {
@@ -856,6 +862,7 @@ mod tests {
 
     #[test]
     fn challenges_come_from_open_revocations() {
+        use briolette_proto::briolette::token::DoubleSpendEvidence;
         use briolette_proto::briolette::tokenmap::{Group, RevocationData};
         let (_, members) = ttc_group(1);
         let basename = b"sig-before".to_vec();
@@ -890,10 +897,16 @@ mod tests {
                         expiration,
                     })
                     .collect(),
+                evidence: Some(DoubleSpendEvidence {
+                    basename: basename.clone(),
+                    ..Default::default()
+                }),
                 ..Default::default()
             }),
             created_on: 0,
         };
+        let mut without_evidence = entry(vec![1_100], ds_signature.clone());
+        without_evidence.data.as_mut().unwrap().evidence = None;
         let challenges = double_spend_challenges(
             &[
                 entry(vec![1_050, 1_100], ds_signature.clone()),
@@ -901,10 +914,13 @@ mod tests {
                 entry(vec![900], ds_signature.clone()),
                 // No pseudonym to challenge with.
                 entry(vec![1_100], vec![1, 2, 3]),
+                // Nothing a wallet would answer.
+                without_evidence,
             ],
             1_000,
         );
         assert_eq!(challenges.len(), 1);
+        assert_eq!(challenges[0].evidence.as_ref().unwrap().basename, basename);
         assert_eq!(challenges[0].basename, basename);
         assert_eq!(
             challenges[0].pseudonym,
@@ -939,6 +955,7 @@ mod tests {
                     pseudonym: vec![1; 65],
                     nac_group_public_key: nac_gpk,
                     expires_on: 100,
+                    evidence: None,
                 }];
         }
         let err = clerk.get_tickets_impl(&request).await.unwrap_err();

@@ -62,3 +62,23 @@ impl BrioletteClientHelper for clerk_client::ClerkClient<tonic::transport::Chann
         Self::new(channel)
     }
 }
+
+impl DoubleSpendChallenge {
+    /// Whether the challenge's evidence proves a double spend under its
+    /// basename, by the holder of its pseudonym. Answering a challenge reveals
+    /// the wallet's pseudonym under the basename, so a wallet answers only a
+    /// proven one.
+    pub fn is_proven(
+        &self,
+        ttc_group_public_keys: &[Vec<u8>],
+        mint_signing_keys: &Vec<Vec<u8>>,
+        ticket_signing_keys: &Vec<Vec<u8>>,
+    ) -> bool {
+        self.evidence.as_ref().map_or(false, |evidence| {
+            evidence.basename == self.basename
+                && evidence
+                    .verify(ttc_group_public_keys, mint_signing_keys, ticket_signing_keys)
+                    .map_or(false, |pseudonym| pseudonym == self.pseudonym)
+        })
+    }
+}

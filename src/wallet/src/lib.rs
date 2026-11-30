@@ -15,7 +15,7 @@
 use briolette_crypto::v0;
 use briolette_proto::briolette::clerk::clerk_client::ClerkClient;
 use briolette_proto::briolette::clerk::{
-    ChallengeResponse, EpochRequest, EpochUpdate, EpochVerify, GetTicketsRequest, TicketRequest,
+    ChallengeResponse, DoubleSpendChallenge, EpochRequest, EpochUpdate, EpochVerify, GetTicketsRequest, TicketRequest,
     TicketRequests,
 };
 use briolette_proto::briolette::mint::mint_client::MintClient;
@@ -135,6 +135,29 @@ pub struct Challenge {
     basename: Vec<u8>,
     nac_group_public_key: Vec<u8>,
     expires_on: u64,
+    // Whether the challenge's evidence proves a double spend under its
+    // basename with its pseudonym. Answering reveals the wallet's pseudonym
+    // under the basename, so an unproven challenge is never answered.
+    #[serde(default)]
+    proven: bool,
+}
+
+impl Challenge {
+    /// The wallet's copy of `challenge`, checking its evidence against the
+    /// epoch's keys.
+    fn new(
+        challenge: &DoubleSpendChallenge,
+        ttc_group_public_keys: &[Vec<u8>],
+        mint_signing_keys: &Vec<Vec<u8>>,
+        ticket_signing_keys: &Vec<Vec<u8>>,
+    ) -> Self {
+        Challenge {
+            basename: challenge.basename.clone(),
+            nac_group_public_key: challenge.nac_group_public_key.clone(),
+            expires_on: challenge.expires_on,
+            proven: challenge.is_proven(ttc_group_public_keys, mint_signing_keys, ticket_signing_keys),
+        }
+    }
 }
 
 /// Answers to the challenges open at `now` for `nac_group_public_key`: for
@@ -152,6 +175,10 @@ fn double_spend_challenge_responses(
         .iter()
         .filter(|c| c.nac_group_public_key == nac_group_public_key && c.expires_on > now)
         .map(|c| {
+            if !c.proven {
+                error!("refusing to answer a double-spend challenge without proof");
+                return None;
+            }
             let basename = Some(c.basename.clone());
             let signatures = requests
                 .request
@@ -636,10 +663,13 @@ impl Wallet for WalletData {
             self.epoch.double_spend_challenges = extended
                 .double_spend_challenges
                 .iter()
-                .map(|c| Challenge {
-                    basename: c.basename.clone(),
-                    nac_group_public_key: c.nac_group_public_key.clone(),
-                    expires_on: c.expires_on,
+                .map(|c| {
+                    Challenge::new(
+                        c,
+                        &extended.ttc_group_public_keys,
+                        &extended.mint_signing_keys,
+                        &extended.ticket_signing_keys,
+                    )
                 })
                 .collect();
         }
@@ -1174,7 +1204,6 @@ mod tests {
     #[test]
     fn wallet_answers_pass_the_clerks_double_spend_check() {
         use briolette_clerk::server::check_double_spend_challenges;
-        use briolette_proto::briolette::clerk::DoubleSpendChallenge;
         let (mut isk, mut gpk) = (vec![], vec![]);
         assert!(v0::generate_issuer_keypair(&mut isk, &mut gpk));
         let member = |nonce: &[u8]| {
@@ -1193,11 +1222,13 @@ mod tests {
             pseudonym: v0::pseudonym(&ds).unwrap(),
             nac_group_public_key: nac_group.clone(),
             expires_on: 2_000,
+            evidence: None,
         };
         let stored = vec![Challenge {
             basename: basename.clone(),
             nac_group_public_key: nac_group.clone(),
             expires_on: 2_000,
+            proven: true,
         }];
         let request_from = |(cred, sk): &(Vec<u8>, Vec<u8>)| {
             let requests = TicketRequests {
@@ -1223,7 +1254,7 @@ mod tests {
         };
         assert_eq!(check_double_spend_challenges(&[challenge.clone()], 1_000, &request_from(&honest)), Ok(()));
         assert_eq!(
-            check_double_spend_challenges(&[challenge], 1_000, &request_from(&spender)),
+            check_double_spend_challenges(&[challenge.clone()], 1_000, &request_from(&spender)),
             Err(BrioletteErrorCode::DoubleSpenderDetected)
         );
         // No challenge for the wallet's NAC group: nothing to answer.
@@ -1232,6 +1263,13 @@ mod tests {
             double_spend_challenge_responses(&stored, b"other-group", 1_000, &requests, &honest.1),
             Some(vec![])
         );
+        // An unproven challenge is never answered.
+        let unproven = vec![Challenge { proven: false, ..stored[0].clone() }];
+        assert_eq!(
+            double_spend_challenge_responses(&unproven, &nac_group, 1_000, &requests, &honest.1),
+            None
+        );
+        assert!(!Challenge::new(&challenge, &[gpk.clone()], &vec![], &vec![]).proven);
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -1587,6 +1625,7 @@ mod tests {
         assert_eq!(wd.validate().await, true);
         // Now let's try a double spend by clearing the history then retransferring.
         let mut ds_token = tokens.pop().unwrap();
+        let ds_id = ds_token.base.as_ref().unwrap().signature.clone();
         ds_token.history.clear();
         wd.tokens.push(ds_token.into());
         let next_dest: token::SignedTicket = wd.tickets[1].clone().into();
@@ -1599,7 +1638,30 @@ mod tests {
         }
         // Validate should fail...
         assert_eq!(wd.validate().await, false);
-        // TODO: check the revocation database.
+        // The tokenmap recorded evidence a wallet accepts, naming the
+        // double spender's pseudonym.
+        use briolette_proto::briolette::tokenmap::revocation_data_request::Select;
+        use briolette_proto::briolette::tokenmap::token_map_client::TokenMapClient;
+        use briolette_proto::briolette::tokenmap::RevocationDataRequest;
+        let mut client = TokenMapClient::multiconnect(&tokenmap_uri).await.unwrap();
+        let reply = client
+            .revocation_data(RevocationDataRequest {
+                select: Some(Select::Id(ds_id)),
+            })
+            .await
+            .unwrap()
+            .into_inner();
+        assert_eq!(reply.entries.len(), 1);
+        let data = reply.entries[0].data.clone().unwrap();
+        let evidence = data.evidence.unwrap();
+        assert_eq!(
+            evidence.verify(
+                &wd.epoch.ttc_group_public_keys,
+                &wd.epoch.mint_signing_keys,
+                &wd.epoch.ticket_signing_keys,
+            ),
+            Ok(v0::pseudonym(&data.ttc.unwrap().signature).unwrap())
+        );
 
         teardown();
     }
