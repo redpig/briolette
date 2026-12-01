@@ -25,10 +25,11 @@ message TicketData {
   uint32 lifetime = 2;
   // The epoch the ticket starts in.
   uint64 created_on = 3;
-  // For a ticket token: random bytes the mint chooses, so that tickets
-  // minted with the same group, lifetime and start epoch to the same
-  // treasury are different tokens. Random, not a serial number, so tickets
-  // issued together can't be linked by their numbers.
+  // For a ticket token: what makes tickets minted with the same group,
+  // lifetime and start epoch to the same treasury different tokens. The mint
+  // derives it from its key and the ticket's serial in its batch
+  // (token::ticket_nonce). Without the mint key it looks random, so tickets
+  // minted together can't be linked by it.
   bytes nonce = 4;
 }
 
