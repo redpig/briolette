@@ -63,12 +63,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     let groups = group_bitfield::usable_groups(&data.group_bitfield);
     for class in &extended.ticket_classes {
-        let minted =
-            tickets::mint_stock(&args.ticket_dir, class.lifetime, data.epoch, &groups, args.count)?;
-        info!(
-            "minted {minted} tickets with lifetime {} for epoch {}",
-            class.lifetime, data.epoch
-        );
+        match tickets::mint_stock(&args.ticket_dir, class.lifetime, data.epoch, &groups, args.count)
+        {
+            Ok(minted) => info!(
+                "minted {minted} tickets with lifetime {} for epoch {}",
+                class.lifetime, data.epoch
+            ),
+            // Each class's batch for an epoch is minted once.
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => info!("{e}"),
+            Err(e) => return Err(e.into()),
+        }
     }
     // Marks the stock complete for the epoch.
     std::fs::write(args.ticket_dir.join("stock").join("epoch"), data.epoch.to_string())?;

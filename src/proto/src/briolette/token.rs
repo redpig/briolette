@@ -1326,7 +1326,10 @@ pub mod test_support {
                 created_on,
                 nonce: vec![],
             };
-            let mut ticket = Token::mint_ticket(data, &self.treasury.0, &self.ticket_mint);
+            // Each ticket the builders mint gets the next serial.
+            static SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let serial = SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let mut ticket = Token::mint_ticket(data, serial, &self.treasury.0, &self.ticket_mint);
             ticket.issue_ticket(&randomized, &self.treasury.1).unwrap();
             ticket
         }

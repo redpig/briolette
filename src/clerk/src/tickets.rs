@@ -18,7 +18,9 @@
 //! - `treasury_issuer.sk`/`.gpk`: the issuer of the treasuries' group.
 //! - `treasury.<lifetime>.cred`/`.sk`: each class's treasury credential.
 //! - `stock/<lifetime>/<epoch>/<group>/<ticket id>.pb`: minted tickets
-//!   waiting for the treasury to issue them.
+//!   waiting for the treasury to issue them, and
+//!   `stock/<lifetime>/<epoch>/minted`, which marks the class's batch for
+//!   the epoch as minted.
 
 use briolette_crypto::v0;
 use briolette_proto::briolette::token::{TicketClass, TicketData, TicketTrust, Token};
@@ -135,9 +137,11 @@ pub fn ticket_trust(dir: &Path) -> io::Result<TicketTrust> {
     Ok(trust)
 }
 
-/// Mints `count` tickets in each of `groups` for `lifetime` and `epoch`, to
-/// the class's treasury, and adds them to the stock. Stock left from other
-/// epochs is removed.
+/// Mints the class's batch for `epoch`: tickets with serials `0..count` in
+/// each of `groups`, to the class's treasury, added to the stock. Minting is
+/// deterministic, so a class's batch for an epoch is minted once; minting it
+/// again would put copies of issued tickets back in the stock, so it is
+/// refused. Stock left from other epochs is removed.
 pub fn mint_stock(
     dir: &Path,
     lifetime: u32,
@@ -155,24 +159,32 @@ pub fn mint_stock(
             }
         }
     }
+    let marker = class_dir.join(epoch.to_string()).join("minted");
+    if marker.exists() {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!("the batch for lifetime {lifetime} and epoch {epoch} is already minted"),
+        ));
+    }
     let mut minted = 0;
     for &group in groups {
         let group_dir = stock_path(dir, lifetime, epoch, group);
         std::fs::create_dir_all(&group_dir)?;
-        for _ in 0..count {
+        for serial in 0..count as u64 {
             let data = TicketData {
                 group_number: group,
                 lifetime,
                 created_on: epoch,
                 nonce: vec![],
             };
-            let ticket = Token::mint_ticket(data, &treasury_credential, &mint_key);
+            let ticket = Token::mint_ticket(data, serial, &treasury_credential, &mint_key);
             let id = ticket.id().ok_or_else(|| invalid("minted ticket"))?;
             let name = id.iter().map(|b| format!("{b:02x}")).collect::<String>();
             std::fs::write(group_dir.join(format!("{name}.pb")), ticket.encode_to_vec())?;
             minted += 1;
         }
     }
+    std::fs::write(&marker, minted.to_string())?;
     Ok(minted)
 }
 
@@ -254,6 +266,10 @@ mod tests {
         // The group's stock is used up, and other epochs' stock is separate.
         assert!(take_from_stock(&dir, 7, 1_000, 3).unwrap().is_none());
         assert!(take_from_stock(&dir, 7, 2_000, 0).unwrap().is_none());
+        // An epoch's batch is minted once, even after it is issued.
+        let again = mint_stock(&dir, 7, 1_000, &[0, 3], 2).unwrap_err();
+        assert_eq!(again.kind(), io::ErrorKind::AlreadyExists);
+        assert!(take_from_stock(&dir, 7, 1_000, 3).unwrap().is_none());
         // Minting the next epoch removes the old stock.
         mint_stock(&dir, 7, 2_000, &[0], 1).unwrap();
         assert!(take_from_stock(&dir, 7, 1_000, 0).unwrap().is_none());
