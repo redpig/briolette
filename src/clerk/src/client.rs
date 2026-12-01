@@ -58,14 +58,6 @@ struct Args {
         default_value = "data/wallet/nac.cred"
     )]
     nac_credential: PathBuf,
-    // Path to public Ticket Signing Key
-    #[arg(
-        short = 'T',
-        long,
-        value_name = "FILE",
-        default_value = "data/clerk/ticket.pk"
-    )]
-    ticket_signing_public_key: PathBuf,
     // Path to wallet token transfer ticket credential group public key (TTC-GPK)
     // TODO(redpig) add list support
     // TODO(redpig) cross-check ttc_issuer.gpk matches wallet fetched gpk
@@ -174,16 +166,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         ttc_public_key: ttc_gpk,
         requests: Some(requests),
         nac_signature: signature,
-        // The demo client doesn't answer double-spend challenges.
     };
     let response = client.get_tickets(request).await?;
     println!("RESPONSE={:?}", response);
     // Let's save the tickets to enable easy use in other demo service clients.
     let msg = response.into_inner();
-    for (index, signed_ticket) in msg.tickets.iter().enumerate() {
+    for (index, ticket) in msg.tickets.iter().enumerate() {
         std::fs::write(
             Path::new(&format!("data/wallet/ticket.{}.pb", index)),
-            signed_ticket.encode_to_vec(),
+            ticket.encode_to_vec(),
         )
         .unwrap();
     }

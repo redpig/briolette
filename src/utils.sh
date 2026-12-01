@@ -46,6 +46,9 @@ start_servers() {
 
         run_cmd_at clerk generate-epoch
         sleep 5 
+        # Mints the epoch's ticket stock, which the clerk issues from.
+        run_cmd_at clerk mint-tickets
+        sleep 5
 
         run_server validate
         run_server swapper

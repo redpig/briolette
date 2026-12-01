@@ -17,22 +17,22 @@ package briolette.token;
 
 import "amount_type.proto";
 
-message Ticket {
-  bytes credential = 1;
-  TicketData tags = 2;
-}
-
+// A ticket token's fields, read from its descriptor (the "ticket" schema).
 message TicketData {
-  uint32 group_number = 1;  // Initially, a number in the range [0, 64).
-  uint32 lifetime = 2; // # of epochs (currently 86400 second periods) it is valid.
-  uint64 created_on = 3;  // currrent epoch value and the required ticket request signature basename.
+  // The ticket's revocation group, chosen by the wallet that requested it.
+  uint32 group_number = 1;
+  // How many epochs the ticket is valid for, from `created_on`.
+  uint32 lifetime = 2;
+  // The epoch the ticket starts in.
+  uint64 created_on = 3;
+  // For a ticket token: what makes tickets minted with the same group,
+  // lifetime and start epoch to the same treasury different tokens. The mint
+  // derives it from its key and the ticket's serial in its batch
+  // (token::ticket_nonce). Without the mint key it looks random, so tickets
+  // minted together can't be linked by it.
+  bytes nonce = 4;
 }
 
-message SignedTicket {
-  Ticket ticket = 1;
-  // Signature over a serialized ticket with a recovery byte appended.
-  bytes signature = 2;
-}
 
 message Amount {
   int32 whole = 1;
@@ -49,9 +49,59 @@ enum Version {
   V0 = 0;
 }
 
+// What a token is: the schema it follows and its fields. New kinds of token
+// are new schemas, so they don't change this format.
 message Descriptor {
   Version version = 1;
-  Amount value = 2;
+  // The ID of the token's schema: the hash of the schema's definition
+  // (Schema). A verifier refuses a schema it doesn't know.
+  bytes schema = 4;
+  // The token's fields, in increasing tag order, each at most once, each of
+  // the type its schema gives it.
+  repeated Field fields = 5;
+  // The kind was a oneof of a value and ticket data.
+  reserved 2, 3;
+}
+
+// One field of a descriptor: its tag in the token's schema, and a value of
+// one of a closed set of types.
+message Field {
+  uint32 tag = 1;
+  oneof value {
+    uint64 uint = 2;
+    bytes bytes = 3;
+    Amount amount = 4;
+    string text = 5;
+  }
+}
+
+// The type of a schema's field.
+enum FieldType {
+  UINT = 0;
+  BYTES = 1;
+  AMOUNT = 2;
+  TEXT = 3;
+}
+
+// A schema: the fields a kind of token's descriptor holds. Its ID is the
+// hash of its encoding.
+message Schema {
+  string name = 1;
+  repeated FieldSpec fields = 2;
+}
+
+message FieldSpec {
+  uint32 tag = 1;
+  string name = 2;
+  FieldType type = 3;
+  bool required = 4;
+}
+
+// The ticket mint keys for one ticket lifetime. A ticket token minted by one
+// of them must carry that lifetime.
+message TicketClass {
+  uint32 lifetime = 1;
+  repeated bytes mint_keys = 2;
 }
 
 message Tag {
@@ -63,11 +113,22 @@ message Tag {
 }
 
 message Transfer {
-  // Credential commitment with policy.
-  SignedTicket recipient = 1;
+  // Where the token moves.
+  oneof to {
+    // For a coin: the ID of the recipient's ticket token, which the coin
+    // carries in Token.linked. The ticket's holder signs the next transfer.
+    bytes recipient_ticket = 5;
+    // For a ticket token: the credential it moves to. The base mints it to
+    // its class's treasury, the first history entry issues it to its
+    // holder's credential (signed by the treasury), and any later entries
+    // are amendments by the holder, to the same credential.
+    bytes recipient_credential = 4;
+  }
   repeated Tag tags = 2;
   // This is only populated during signing or verification, not for transport.
   bytes previous_signature = 3;  // Or digest(descriptor) for the 0th.
+  // The recipient was a SignedTicket.
+  reserved 1;
 }
 
 message History {
@@ -89,6 +150,11 @@ message Token {
   History base = 2;
   repeated History history = 3;
   // TODO: optional "hint" value for splits?
+  // Other tokens this token refers to, each once, at its latest version. A
+  // reference names a token by its ID, the hash of its base signature. Each
+  // kind's rules say what it may refer to, such as a coin naming its
+  // recipients' ticket tokens. Linked tokens carry no links of their own.
+  repeated Token linked = 4;
 }
 
 
@@ -100,9 +166,9 @@ message Token {
 // out: two transfers of which at least one isn't a split, more than two, or
 // two splits that don't add up to the token's value before them.
 message DoubleSpendEvidence {
-  // The double spender's ticket: the recipient of the transfer before the
-  // conflicting ones.
-  SignedTicket ticket = 1;
+  // The double spender's ticket token: the recipient of the transfer before
+  // the conflicting ones.
+  Token ticket = 1;
   // The basename the conflicting transfers are signed with: the signature of
   // the transfer before them.
   bytes basename = 2;

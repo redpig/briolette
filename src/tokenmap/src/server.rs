@@ -14,7 +14,6 @@
 
 use briolette_crypto::v0;
 use briolette_proto::briolette::token;
-use briolette_proto::briolette::token::TicketExpiry;
 use briolette_proto::briolette::token::Token;
 use briolette_proto::briolette::tokenmap;
 use briolette_proto::briolette::tokenmap::{
@@ -58,13 +57,20 @@ impl BrioletteTokenMap {
             )",
             )?;
             stmt.execute([])?;
-            // Databases made before nac_pseudonym existed get the column added.
-            let has_pseudonym = conn
-                .prepare("SELECT 1 FROM pragma_table_info('tickets') WHERE name = 'nac_pseudonym'")?
-                .exists([])?;
-            if !has_pseudonym {
-                conn.execute("ALTER TABLE tickets ADD COLUMN nac_pseudonym blob", [])?;
+            // Databases made before nac_pseudonym or ticket_id existed get the
+            // columns added. signed_ticket holds the ticket token.
+            for column in ["nac_pseudonym", "ticket_id"] {
+                let exists = conn
+                    .prepare("SELECT 1 FROM pragma_table_info('tickets') WHERE name = ?1")?
+                    .exists([column])?;
+                if !exists {
+                    conn.execute(&format!("ALTER TABLE tickets ADD COLUMN {column} blob"), [])?;
+                }
             }
+            let mut stmt = conn.prepare(
+                "create index if not exists ticket_ids ON tickets (ticket_id)",
+            )?;
+            stmt.execute([])?;
             let mut stmt = conn.prepare(
                 "create index if not exists ticket_request_signature ON tickets (nac_signature)",
             )?;
@@ -208,19 +214,17 @@ impl BrioletteTokenMap {
             prev_history = &entry.tokens[token_index].history[history_index - 1];
         }
 
-        // History entry i is signed by the holder named as the recipient of the
-        // entry before it (or of the base), so that holder's ticket identifies
-        // the double spender. Its stored NAC signature links back to the
-        // ticket request.
-        let signed_ticket = prev_history
-            .transfer
-            .as_ref()
-            .unwrap()
-            .recipient
-            .as_ref()
-            .unwrap();
-        let ticket = signed_ticket.ticket.as_ref().unwrap();
-        let nac_sig = self.get_ticket_signature(&ticket.credential).await?;
+        // History entry i is signed by the holder of the ticket named as the
+        // recipient of the entry before it (or of the base), so that ticket
+        // identifies the double spender. Its stored NAC signature links back
+        // to the ticket request.
+        let ticket = double_spender_ticket(&candidate, &entry.tokens[token_index], prev_history)
+            .ok_or(BrioletteError {
+                code: BrioletteErrorCode::InvalidTicketToken.into(),
+            })?;
+        let ticket_data = ticket.descriptor.as_ref().and_then(|d| d.ticket()).unwrap();
+        let holder = ticket.ticket_holder().unwrap();
+        let nac_sig = self.get_ticket_signature(holder).await?;
         if nac_sig.is_none() {
             return Err(BrioletteError {
                 code: BrioletteErrorCode::TicketSignatureMissing.into(),
@@ -232,14 +236,13 @@ impl BrioletteTokenMap {
         // pseudonym, or, for a signature without one, the same request.
         // TODO: Revoking all active groups for the NAC group (a class break)
         // is the stronger option.
-        let ticket_tags = ticket.tags.as_ref().unwrap();
-        let ticket_expiration = signed_ticket.expires_on();
+        let ticket_expiration = ticket.ticket_expires_on().unwrap_or(0);
         let mut groups = self
             .linked_ticket_groups(nac_sig.as_ref().unwrap(), now)
             .await?;
-        if !groups.iter().any(|g| g.number == ticket_tags.group_number) {
+        if !groups.iter().any(|g| g.number == ticket_data.group_number) {
             groups.push(tokenmap::Group {
-                number: ticket_tags.group_number,
+                number: ticket_data.group_number,
                 expiration: ticket_expiration,
             });
         }
@@ -403,27 +406,46 @@ impl BrioletteTokenMap {
             .await?)
     }
 
-    async fn insert_signed_ticket(
+    /// Stores an issued ticket token by its holder's credential, with the
+    /// NAC signature of the request it was issued for. A ticket already
+    /// stored for another holder was issued twice by its treasury.
+    async fn insert_ticket(
         &self,
-        credential: &Vec<u8>,
-        data: token::SignedTicket,
+        ticket: &Token,
         nac_signature: tokenmap::LinkableSignature,
-        expiration: u64,
     ) -> Result<(), BrioletteError> {
-        let key = credential.clone();
-        trace!("inserting signed ticket {}...", hex::encode(credential));
+        let invalid = BrioletteError {
+            code: BrioletteErrorCode::InvalidTicketToken.into(),
+        };
+        let key = ticket.ticket_holder().ok_or(invalid.clone())?.clone();
+        let id = ticket.id().ok_or(invalid)?;
+        let expiration = ticket.ticket_expires_on().unwrap_or(0);
+        let data = ticket.encode_to_vec();
+        trace!("inserting ticket {}...", hex::encode(&key));
         // The pseudonym links the ticket requests a NAC member made with the
         // same basename.
         let pseudonym = v0::pseudonym(&nac_signature.signature);
-        Ok(self
+        let issued_twice = self
             .conn
             .call(move |conn| {
-                let mut stmt = conn
-                    .prepare("INSERT INTO tickets (credential, signed_ticket, nac_signature, expires_on, nac_pseudonym) values (?1, ?2, ?3, ?4, ?5)")?;
-                stmt.execute((key, data.encode_to_vec(), nac_signature.encode_to_vec(), expiration, pseudonym))?;
-                Ok::<_, rusqlite::Error>(())
+                let issued_twice = conn
+                    .prepare("SELECT 1 FROM tickets WHERE ticket_id = ?1 AND credential != ?2")?
+                    .exists((&id, &key))?;
+                if !issued_twice {
+                    let mut stmt = conn
+                        .prepare("INSERT INTO tickets (credential, signed_ticket, nac_signature, expires_on, nac_pseudonym, ticket_id) values (?1, ?2, ?3, ?4, ?5, ?6)")?;
+                    stmt.execute((key, data, nac_signature.encode_to_vec(), expiration, pseudonym, id))?;
+                }
+                Ok::<_, rusqlite::Error>(issued_twice)
             })
-            .await?)
+            .await?;
+        if issued_twice {
+            error!("a ticket was issued to two holders");
+            return Err(BrioletteError {
+                code: BrioletteErrorCode::TicketIssuedTwice.into(),
+            });
+        }
+        Ok(())
     }
 
     /// The groups of the unexpired tickets requested with `nac`'s pseudonym
@@ -455,15 +477,15 @@ impl BrioletteTokenMap {
             })
             .await?;
         let mut groups = std::collections::BTreeMap::<u32, u64>::new();
-        for (signed_ticket, expires_on) in rows {
-            let Some(tags) = token::SignedTicket::decode(signed_ticket.as_slice())
+        for (ticket, expires_on) in rows {
+            let Some(group_number) = Token::decode(ticket.as_slice())
                 .ok()
-                .and_then(|t| t.ticket)
-                .and_then(|t| t.tags)
+                .and_then(|t| t.descriptor)
+                .and_then(|d| d.ticket().map(|t| t.group_number))
             else {
                 continue;
             };
-            let expiration = groups.entry(tags.group_number).or_insert(0);
+            let expiration = groups.entry(group_number).or_insert(0);
             *expiration = (*expiration).max(expires_on);
         }
         Ok(groups
@@ -543,15 +565,8 @@ impl BrioletteTokenMap {
                 code: BrioletteErrorCode::InvalidMissingFields.into(),
             });
         }
-        for signed_ticket in request.tickets.iter() {
-            let credential = signed_ticket.ticket.clone().unwrap().credential;
-            self.insert_signed_ticket(
-                &credential,
-                signed_ticket.clone(),
-                nac.clone(),
-                signed_ticket.expires_on(),
-            )
-            .await?;
+        for ticket in request.tickets.iter() {
+            self.insert_ticket(ticket, nac.clone()).await?;
         }
         // For now, we don't store the full linkable signature
         return Ok(StoreTicketsReply {});
@@ -644,16 +659,37 @@ fn double_spend_evidence(
     let two_splits =
         conflicting.len() == 2 && conflicting.iter().all(|c| get_split_amount(&c.transfer).is_some());
     let prefix = two_splits.then(|| Token {
+        linked: candidate.linked.clone(),
         descriptor: candidate.descriptor.clone(),
         base: candidate.base.clone(),
         history: candidate.history[..history_index].to_vec(),
     });
+    let ticket = previous
+        .transfer
+        .as_ref()
+        .and_then(|t| t.recipient_ticket())
+        .and_then(|id| candidate.linked_token(id))
+        .cloned();
     token::DoubleSpendEvidence {
-        ticket: previous.transfer.and_then(|t| t.recipient),
+        ticket,
         basename: previous.signature,
         conflicting,
         prefix,
     }
+}
+
+/// The ticket token that `previous` (the entry before a double-spent one)
+/// moved the coin to, from either history's linked tokens.
+fn double_spender_ticket<'a>(
+    candidate: &'a Token,
+    known: &'a Token,
+    previous: &token::History,
+) -> Option<&'a Token> {
+    let id = previous.transfer.as_ref()?.recipient_ticket()?;
+    candidate
+        .linked_token(id)
+        .or_else(|| known.linked_token(id))
+        .filter(|t| t.ticket_holder().is_some())
 }
 
 fn get_split_amount(maybe_transfer: &Option<token::Transfer>) -> Option<token::Amount> {
@@ -788,7 +824,7 @@ fn token_is_second_split(candidate: &Token, tokens: &Vec<Token>) -> bool {
 mod tests {
     use super::*;
     use briolette_proto::briolette::token::{
-        tag, Amount, AmountType, Descriptor, History, SignedTicket, Tag, Ticket, TicketData,
+        tag, Amount, AmountType, Descriptor, History, Tag, TicketData,
         Transfer,
     };
 
@@ -803,7 +839,7 @@ mod tests {
             };
             history.push(History {
                 transfer: Some(Transfer {
-                    recipient: None,
+                    to: None,
                     tags,
                     previous_signature: vec![],
                 }),
@@ -811,14 +847,12 @@ mod tests {
             });
         }
         Token {
-            descriptor: Some(Descriptor {
-                version: 0,
-                value: Some(Amount {
-                    whole,
-                    fractional: 0,
-                    code: AmountType::TestToken as i32,
-                }),
-            }),
+            linked: vec![],
+            descriptor: Some(Descriptor::for_value(Amount {
+                whole,
+                fractional: 0,
+                code: AmountType::TestToken as i32,
+            })),
             base: None,
             history,
         }
@@ -934,29 +968,62 @@ mod tests {
         );
     }
 
-    fn signed_ticket(credential: &[u8], group_number: u32) -> SignedTicket {
-        SignedTicket {
-            ticket: Some(Ticket {
-                credential: credential.to_vec(),
-                tags: Some(TicketData {
-                    group_number,
-                    lifetime: 1,
-                    created_on: 1_000,
-                }),
+    /// A ticket token issued to `credential`. The tokenmap doesn't check
+    /// signatures, so these are placeholders, unique per credential.
+    fn signed_ticket(credential: &[u8], group_number: u32) -> Token {
+        let ticket = TicketData {
+            group_number,
+            lifetime: 1,
+            created_on: 1_000,
+            nonce: vec![],
+        };
+        Token {
+            descriptor: Some(Descriptor::for_ticket(&ticket)),
+            base: Some(History {
+                transfer: Some(Transfer::to_credential(b"treasury".to_vec(), vec![])),
+                signature: [b"minted for ".as_slice(), credential].concat(),
             }),
-            signature: vec![],
+            history: vec![History {
+                transfer: Some(Transfer::to_credential(credential.to_vec(), vec![])),
+                signature: b"issued".to_vec(),
+            }],
+            linked: vec![],
         }
     }
 
-    fn transfer_to(signature: &[u8], recipient: &SignedTicket, tags: Vec<Tag>) -> History {
+    fn transfer_to(signature: &[u8], recipient: &Token, tags: Vec<Tag>) -> History {
         History {
-            transfer: Some(Transfer {
-                recipient: Some(recipient.clone()),
-                tags,
-                previous_signature: vec![],
-            }),
+            transfer: Some(Transfer::to_ticket(recipient.id().unwrap(), tags)),
             signature: signature.to_vec(),
         }
+    }
+
+    #[tokio::test]
+    async fn a_ticket_issued_to_two_holders_is_refused() {
+        let tokenmap = BrioletteTokenMap::new(&":memory:".to_string())
+            .await
+            .expect("in-memory tokenmap");
+        let store = |ticket: Token| StoreTicketsRequest {
+            tickets: vec![ticket],
+            nac: Some(tokenmap::LinkableSignature {
+                signature: b"nac".to_vec(),
+                basename: vec![],
+                group_public_key: vec![],
+            }),
+        };
+        let ticket = signed_ticket(b"cred-first", 3);
+        tokenmap.store_tickets_impl(&store(ticket.clone())).await.expect("first issue");
+        // The same minted ticket, issued again to another credential.
+        let mut again = ticket.clone();
+        again.history[0].transfer = Some(Transfer::to_credential(b"cred-second".to_vec(), vec![]));
+        assert_eq!(again.id(), ticket.id());
+        let err = tokenmap.store_tickets_impl(&store(again)).await.unwrap_err();
+        assert_eq!(err.code, BrioletteErrorCode::TicketIssuedTwice as i32);
+        // A different ticket for another holder is fine.
+        tokenmap
+            .store_tickets_impl(&store(signed_ticket(b"cred-second", 3)))
+            .await
+            .expect("another ticket");
     }
 
     #[tokio::test]
@@ -994,11 +1061,9 @@ mod tests {
                 value: Some(tag::Value::ValidUntil(9_999_999_999)),
             }],
         );
-        let paid_to = |signature: &[u8], payee: &SignedTicket| Token {
-            descriptor: Some(Descriptor {
-                version: 0,
-                value: Some(amt(1, 0)),
-            }),
+        let paid_to = |signature: &[u8], payee: &Token| Token {
+            linked: vec![spender.clone(), payee.clone()],
+            descriptor: Some(Descriptor::for_value(amt(1, 0))),
             base: Some(base.clone()),
             history: vec![transfer_to(signature, payee, vec![])],
         };
@@ -1032,7 +1097,7 @@ mod tests {
         assert_eq!(data.nac.expect("nac").signature, b"nac-spender".to_vec());
         assert_eq!(data.groups.len(), 1);
         assert_eq!(data.groups[0].number, 7);
-        assert_eq!(data.groups[0].expiration, spender.expires_on());
+        assert_eq!(data.groups[0].expiration, spender.ticket_expires_on().unwrap());
         let ttc = data.ttc.expect("ttc");
         assert_eq!(ttc.basename, b"sig-base".to_vec());
         assert_eq!(ttc.signature, b"sig-spender-to-a".to_vec());
@@ -1112,11 +1177,9 @@ mod tests {
             }],
         );
         let to_spender = transfer_to(b"sig-holder-to-spender", &spender, vec![]);
-        let paid_to = |signature: &[u8], payee: &SignedTicket| Token {
-            descriptor: Some(Descriptor {
-                version: 0,
-                value: Some(amt(1, 0)),
-            }),
+        let paid_to = |signature: &[u8], payee: &Token| Token {
+            linked: vec![holder.clone(), spender.clone(), payee.clone()],
+            descriptor: Some(Descriptor::for_value(amt(1, 0))),
             base: Some(base.clone()),
             history: vec![to_spender.clone(), transfer_to(signature, payee, vec![])],
         };
@@ -1198,15 +1261,18 @@ mod tests {
             .collect()
     }
 
-    fn ticket_at(credential: &[u8], group_number: u32, created_on: u64) -> SignedTicket {
+    fn ticket_at(credential: &[u8], group_number: u32, created_on: u64) -> Token {
         let mut t = signed_ticket(credential, group_number);
-        t.ticket.as_mut().unwrap().tags.as_mut().unwrap().created_on = created_on;
+        let field = t.descriptor.as_mut().unwrap().field_mut(token::schemas::ticket::CREATED_ON);
+        if let Some(token::field::Value::Uint(value)) = field {
+            *value = created_on;
+        }
         t
     }
 
     /// Store `tickets` as one ticket request, NAC-signed by `member` with
     /// `basename`.
-    async fn store_request(tokenmap: &BrioletteTokenMap, member: &NacMember, basename: &[u8], tickets: Vec<SignedTicket>) {
+    async fn store_request(tokenmap: &BrioletteTokenMap, member: &NacMember, basename: &[u8], tickets: Vec<Token>) {
         let message: Vec<u8> = tickets.iter().flat_map(|t| t.encode_to_vec()).collect();
         let mut signature = vec![];
         let bsn = Some(basename.to_vec());
@@ -1251,11 +1317,9 @@ mod tests {
                 value: Some(tag::Value::ValidUntil(9_999_999_999)),
             }],
         );
-        let paid_to = |signature: &[u8], payee: &SignedTicket| Token {
-            descriptor: Some(Descriptor {
-                version: 0,
-                value: Some(amt(1, 0)),
-            }),
+        let paid_to = |signature: &[u8], payee: &Token| Token {
+            linked: vec![spent.clone(), payee.clone()],
+            descriptor: Some(Descriptor::for_value(amt(1, 0))),
             base: Some(base.clone()),
             history: vec![transfer_to(signature, payee, vec![])],
         };

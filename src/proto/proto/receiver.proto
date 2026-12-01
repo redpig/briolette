@@ -50,7 +50,7 @@ message InitiateReply {
   .briolette.clerk.EpochData epoch = 2;
   bytes epoch_signature = 3;
   // Send the payment destination and requested amount.
-  .briolette.token.SignedTicket ticket = 4;
+  .briolette.token.Token ticket = 4;
   repeated TransactionItem items = 5;
 }
 

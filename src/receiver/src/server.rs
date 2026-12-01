@@ -405,7 +405,7 @@ impl BrioletteReceiver {
             reply.accepted = false;
             return Ok(reply);
         }
-        let expected_ticket: token::SignedTicket = self
+        let expected_ticket: token::Token = self
             .wallet
             .read()
             .unwrap()
@@ -437,17 +437,9 @@ impl BrioletteReceiver {
             let tx_to = token
                 .history
                 .last()
-                .unwrap()
-                .transfer
-                .as_ref()
-                .unwrap()
-                .recipient
-                .as_ref()
-                .unwrap()
-                .ticket
-                .as_ref()
-                .unwrap();
-            if tx_to.credential != expected_ticket.ticket.as_ref().unwrap().credential {
+                .and_then(|h| h.transfer.as_ref())
+                .and_then(|t| t.recipient_ticket());
+            if tx_to != expected_ticket.id().as_ref() {
                 error!("Tokens were not transferred to me!");
                 reply.accepted = false;
                 return Ok(reply);

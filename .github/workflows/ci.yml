@@ -32,7 +32,7 @@ jobs:
           source src/utils.sh
           start_servers > servers.log 2>&1
           for i in $(seq 1 90); do
-            if [ -s data/clerk/clerk.state ] && [ -s data/mint/mint.sk ] && [ -s data/wallet/ttc.gpk ]; then
+            if [ -s data/clerk/clerk.state ] && [ -s data/mint/mint.sk ] && [ -s data/wallet/ttc.gpk ] && [ -s data/clerk/stock/epoch ]; then
               break
             fi
             sleep 2
@@ -41,7 +41,8 @@ jobs:
           kill $(jobs -p) 2>/dev/null || true
           pkill -f 'target/debug/briolette-' || true
           test -s data/clerk/clerk.state
-          find data -type f ! -name .gitkeep | sort
+          test -s data/clerk/stock/epoch
+          find data -type f ! -name .gitkeep ! -path '*/stock/*' | sort
 
       - name: Test
         run: cargo test --workspace --no-fail-fast

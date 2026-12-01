@@ -52,14 +52,9 @@ struct Args {
         default_value = "data/mint/mint.sk"
     )]
     mint_secret_key: PathBuf,
-    // Path to public Ticket Signing Key
-    #[arg(
-        short = 'T',
-        long,
-        value_name = "FILE",
-        default_value = "data/clerk/ticket.pk"
-    )]
-    ticket_public_key: PathBuf,
+    // The clerk's ticket directory: the ticket classes and treasuries.
+    #[arg(short = 'T', long, value_name = "DIR", default_value = "data/clerk")]
+    ticket_dir: PathBuf,
     // Path to token transfer credential group public key
     #[arg(
         short = 'g',
@@ -135,8 +130,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     ));
     let ttc_gpk = std::fs::read(&args.token_transfer_credential_group_public_key)
         .expect("No token transfer credential publick key available (run the registrar!)");
-    let ticket_pk = std::fs::read(&args.ticket_public_key).expect("data/clerk not populated yet");
-    let mint = BrioletteMint::new(sk, ttc_gpk, vec![ticket_pk], args.tokenmap_uri).unwrap();
+    let mint = BrioletteMint::new(sk, ttc_gpk, args.ticket_dir.clone(), args.tokenmap_uri).unwrap();
     tonic::transport::Server::builder()
         .add_service(MintServer::new(mint))
         .serve(addr)

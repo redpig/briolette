@@ -150,13 +150,10 @@ struct Args {
     /// challenges. It holds NAC issuer secret keys.
     #[arg(long, value_name = "FILE", default_value = "data/registrar/registrar.db")]
     database: String,
-    /// The mint's public key, for checking double-spend evidence.
-    #[arg(long, value_name = "FILE", default_value = "data/mint/mint.pk")]
-    mint_public_key: PathBuf,
-    /// The clerk's ticket signing public key, for checking double-spend
-    /// evidence.
-    #[arg(long, value_name = "FILE", default_value = "data/clerk/ticket.pk")]
-    ticket_public_key: PathBuf,
+    /// The epoch public key. The epoch it signs supplies the keys that check
+    /// double-spend evidence.
+    #[arg(long, value_name = "FILE", default_value = "data/clerk/epoch.pk")]
+    epoch_public_key: PathBuf,
 }
 
 /// What the registrar trusts for hardware attestation, from its arguments.
@@ -253,8 +250,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     registrar.require_attestation = args.require_attestation;
     registrar.attestation = attestation_policy(&args)?;
     registrar.store = Store::open(&args.database)?;
-    registrar.mint_public_key_path = Some(args.mint_public_key.clone());
-    registrar.ticket_public_key_path = Some(args.ticket_public_key.clone());
+    registrar.epoch_public_key_path = Some(args.epoch_public_key.clone());
     tonic::transport::Server::builder()
         .add_service(RegistrarServer::new(registrar))
         .serve(args.listen_address.parse().unwrap())

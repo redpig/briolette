@@ -69,8 +69,8 @@ message ExtendedEpochData {
   repeated bytes ttc_group_public_keys = 1;
   // Enable key rotation on epoch signatures.
   repeated bytes epoch_signing_keys = 2;
-  // Enable key rotation on ticket signatures.
-  repeated bytes ticket_signing_keys = 3;
+  // Ticket signing keys, before tickets were tokens.
+  reserved 3;
   // Enable management of trusted mints.
   repeated bytes mint_signing_keys = 4;
   // Indicate how long the next epoch will be.
@@ -83,6 +83,11 @@ message ExtendedEpochData {
   // of the tickets it gets. A ticket request signed by a NAC group that isn't
   // listed is refused.
   repeated GroupPolicy group_policies = 7;
+  // The ticket classes: each lifetime's ticket mint keys. A ticket token
+  // minted by a class's key must carry that class's lifetime.
+  repeated briolette.token.TicketClass ticket_classes = 9;
+  // The groups of the treasuries that issue ticket tokens.
+  repeated bytes treasury_group_public_keys = 10;
   // Double-spend challenges aren't published here: the epoch generator passes
   // them to the registrar, which closes each challenged NAC group in the same
   // epoch and serves the challenges to rejoining devices (ChallengesCall).
@@ -203,7 +208,8 @@ message GetTicketsRequest {
 }
 
 message GetTicketsReply {
-  repeated .briolette.token.SignedTicket tickets = 1;
-  // Public key for verifying the tickets.
-  bytes signing_key = 2;
+  // Ticket tokens issued to the requested credentials, in request order.
+  repeated .briolette.token.Token tickets = 1;
+  // The public key the tickets were signed with, before tickets were tokens.
+  reserved 2;
 }

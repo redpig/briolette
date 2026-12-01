@@ -12,10 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use briolette_crypto::v0;
 use briolette_proto::briolette::mint::{GetTokensReply, GetTokensRequest};
 use briolette_proto::briolette::token;
-use briolette_proto::briolette::token::VerifyTicket;
 use briolette_proto::briolette::tokenmap::token_map_client::TokenMapClient;
 use briolette_proto::briolette::tokenmap::UpdateRequest;
 use briolette_proto::briolette::Version;
@@ -29,6 +27,7 @@ use p256::{PublicKey, SecretKey};
 use prost::Message;
 use rand_core::OsRng;
 use sha2::{Digest, Sha256};
+use std::path::PathBuf;
 use tonic::transport::Uri;
 
 #[derive(Debug, Clone)]
@@ -36,7 +35,10 @@ pub struct BrioletteMint {
     signing_key: SigningKey,
     verifying_key: VerifyingKey,
     ttc_group_public_key: Vec<u8>,
-    ticket_signing_keys: Vec<Vec<u8>>,
+    // The clerk's ticket directory, with the ticket classes' mint keys and
+    // the treasuries' group. It is read for each request, since the classes
+    // are made with the first epoch.
+    ticket_dir: PathBuf,
     tokenmap_uri: String,
 }
 
@@ -44,15 +46,12 @@ impl BrioletteMint {
     pub fn new(
         mint_secret_key: Vec<u8>,
         ttc_group_public_key: Vec<u8>,
-        ticket_signing_keys: Vec<Vec<u8>>,
+        ticket_dir: PathBuf,
         tokenmap_uri: String,
     ) -> Result<Self, String> {
-        if mint_secret_key.len() == 0
-            || ttc_group_public_key.len() == 0
-            || ticket_signing_keys.len() == 0
-        {
+        if mint_secret_key.len() == 0 || ttc_group_public_key.len() == 0 {
             // TODO: clean this up.
-            return Err("TTC and ticket_signing_keys must not be empty.".to_string());
+            return Err("the mint key and TTC group must not be empty.".to_string());
         }
         // Instantiate useful objects.
         let vk: VerifyingKey;
@@ -70,7 +69,7 @@ impl BrioletteMint {
             signing_key: sk,
             verifying_key: vk,
             ttc_group_public_key,
-            ticket_signing_keys,
+            ticket_dir,
             tokenmap_uri,
         })
     }
@@ -104,33 +103,34 @@ impl BrioletteMint {
             });
         }
 
-        // 3. Verify the ticket
-        let signed_ticket = request.ticket.clone().unwrap();
-        if let Err(code) = signed_ticket.verify(&self.ticket_signing_keys, None) {
+        // 3. Verify the ticket: a ticket token, issued to a credential in a
+        //    known TTC group, and current.
+        let ticket = request.ticket.clone().unwrap();
+        let trust = briolette_clerk::tickets::ticket_trust(&self.ticket_dir).map_err(|e| {
+            error!("could not read the ticket classes: {e}");
+            BrioletteError {
+                code: BrioletteErrorCode::InvalidServerState.into(),
+            }
+        })?;
+        let checked = ticket
+            .verify_ticket(
+                &trust.classes,
+                &trust.treasury_group_public_keys,
+                std::slice::from_ref(&self.ttc_group_public_key),
+            )
+            .and_then(|_| ticket.ticket_is_current(chrono::Utc::now().timestamp() as u64));
+        if let Err(code) = checked {
+            trace!("the recipient's ticket isn't valid: {:?}", code);
             return Err(BrioletteError { code: code.into() });
         }
-
-        // Ensure the credential is for a supported TTC group
-        let recipient = signed_ticket.ticket.clone().unwrap().credential;
-        if v0::credential_in_group(&recipient, &self.ttc_group_public_key) == false {
-            trace!("signed ticket credential not in a known TTC!");
-            return Err(BrioletteError {
-                code: BrioletteErrorCode::InvalidTicketGroup.into(),
-            });
-        }
+        let ticket_id = ticket.id().unwrap();
         // 4. Ticket is valid, so let's make some tokens!
         let mut reply = GetTokensReply::default();
         for _i in 0..request.count {
-            let desc = Some(token::Descriptor {
-                version: token::Version::V0.into(),
-                value: Some(amount.clone()),
-            });
-            let base = token::Transfer {
-                recipient: Some(signed_ticket.clone()),
-                tags: request.tags.clone(),
-                // We bind the descriptor to the first transfer here.
-                previous_signature: Sha256::digest(desc.clone().unwrap().encode_to_vec()).to_vec(),
-            };
+            let desc = Some(token::Descriptor::for_value(amount.clone()));
+            let mut base = token::Transfer::to_ticket(ticket_id.clone(), request.tags.clone());
+            // We bind the descriptor to the first transfer here.
+            base.previous_signature = Sha256::digest(desc.clone().unwrap().encode_to_vec()).to_vec();
             // TODO: Move to proto as a trait
             // Sign the transfer
             let transfer_serialized = base.encode_to_vec();
@@ -155,6 +155,7 @@ impl BrioletteMint {
                 signature: signature.clone(),
             };
             let token = token::Token {
+                linked: vec![ticket.clone()],
                 descriptor: desc,
                 base: Some(history),
                 history: vec![],

@@ -16,7 +16,7 @@ use briolette_proto::briolette::clerk::{
     AddEpochReply, DoubleSpendChallenge, EpochReply, EpochRequest, EpochUpdate, EpochVerify,
     GetTicketsReply, GetTicketsRequest, GroupPolicy,
 };
-use briolette_proto::briolette::token::{SignedTicket, Ticket, TicketData};
+use briolette_proto::briolette::token::Token;
 use briolette_proto::briolette::tokenmap::token_map_client::TokenMapClient;
 use briolette_proto::briolette::tokenmap::{
     LinkableSignature, RevocationDataEntry, StoreTicketsRequest,
@@ -28,24 +28,25 @@ use briolette_proto::BrioletteClientHelper;
 use briolette_proto::briolette::Version;
 
 use bytes::Bytes;
-use p256::pkcs8::{DecodePrivateKey, EncodePrivateKey, EncodePublicKey};
+use p256::pkcs8::EncodePublicKey;
 
 use briolette_crypto::v0;
-use ecdsa::RecoveryId;
 use log::*;
-use p256::ecdsa::{signature::RandomizedSigner, Signature, SigningKey, VerifyingKey};
-use p256::{PublicKey, SecretKey};
+use p256::ecdsa::VerifyingKey;
+use p256::PublicKey;
 use prost::Message;
-use rand_core::OsRng;
 use serde::{Deserialize, Serialize};
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use tonic::transport::Uri;
 
+/// The clerk keeps the current epoch and is the treasury for ticket
+/// tokens: it issues minted tickets from the stock in `ticket_dir` (see
+/// tickets.rs) to the credentials wallets request them for.
 #[derive(Debug, Clone)]
 pub struct BrioletteClerk {
-    ticket_signing_key: SigningKey,
+    pub ticket_dir: PathBuf,
     epoch_verifying_key: VerifyingKey,
     epoch_update: Arc<RwLock<Option<EpochUpdate>>>, // Interior Mutability
     pub tokenmap_uri: Uri,
@@ -53,10 +54,15 @@ pub struct BrioletteClerk {
 // Initially, this will be stored and loaded to persist state.
 #[derive(Debug, PartialEq, Clone, Serialize, Deserialize)]
 pub struct BrioletteClerkSerializable {
-    ticket_signing_key: Vec<u8>,    // Private key
+    #[serde(default = "default_ticket_dir")]
+    ticket_dir: String,
     epoch_verifying_key: PublicKey, // Public key
     epoch_update: Vec<u8>,          // serialized update
     tokenmap_uri: String,
+}
+
+fn default_ticket_dir() -> String {
+    "data/clerk".to_string()
 }
 
 #[derive(Debug, Clone, Default)]
@@ -83,9 +89,7 @@ impl BrioletteClerk {
                     }
                     let vk: VerifyingKey = x.epoch_verifying_key.into();
                     Ok(BrioletteClerk {
-                        ticket_signing_key: SigningKey::from_bytes(
-                            x.ticket_signing_key.as_slice(),
-                        )?,
+                        ticket_dir: PathBuf::from(x.ticket_dir),
                         epoch_verifying_key: vk,
                         epoch_update: Arc::new(RwLock::new(eu)),
                         tokenmap_uri: Uri::try_from(x.tokenmap_uri)?,
@@ -98,22 +102,9 @@ impl BrioletteClerk {
         }
     }
 
-    pub fn write_key(&self, data_file: &Path) -> Result<bool, Box<dyn std::error::Error>> {
-        let sk: SecretKey = self.ticket_signing_key.clone().into();
-        briolette_proto::write_secret_file(&data_file, sk.to_pkcs8_der().unwrap().as_bytes())?;
-        Ok(true)
-    }
-
-    pub fn write_public_key(&self, data_file: &Path) -> Result<bool, Box<dyn std::error::Error>> {
-        let sk: SecretKey = self.ticket_signing_key.clone().into();
-        let pk: PublicKey = sk.public_key();
-        std::fs::write(&data_file, pk.to_public_key_der().unwrap().as_bytes())?;
-        Ok(true)
-    }
-
     pub fn store(&self, data_file: &Path) -> Result<bool, Box<dyn std::error::Error>> {
         let es = BrioletteClerkSerializable {
-            ticket_signing_key: self.ticket_signing_key.to_bytes().as_slice().to_vec(),
+            ticket_dir: self.ticket_dir.to_string_lossy().to_string(),
             epoch_verifying_key: self.epoch_verifying_key.clone().into(),
             epoch_update: self
                 .epoch_update
@@ -129,16 +120,9 @@ impl BrioletteClerk {
         Ok(true)
     }
 
-    // Generates new keys for ticket signing.
-    pub fn new(
-        ticket_secret_key: &Vec<u8>,
-        epoch_public_key: &VerifyingKey,
-        tokenmap_uri: String,
-    ) -> Self {
+    pub fn new(ticket_dir: &Path, epoch_public_key: &VerifyingKey, tokenmap_uri: String) -> Self {
         Self {
-            ticket_signing_key: SecretKey::from_pkcs8_der(ticket_secret_key.as_slice())
-                .unwrap()
-                .into(),
+            ticket_dir: ticket_dir.to_path_buf(),
             epoch_verifying_key: epoch_public_key.clone(),
             epoch_update: Arc::new(RwLock::new(None)),
             tokenmap_uri: Uri::try_from(tokenmap_uri).unwrap(),
@@ -222,17 +206,10 @@ impl BrioletteClerk {
                 code: BrioletteErrorCode::InvalidSignature.into(),
             });
         }
-        let mut reply = GetTicketsReply::default();
-        // Spray the secret keys all over memory! =)
-        let sk: SecretKey = self.ticket_signing_key.clone().into();
-        let pk: PublicKey = sk.public_key();
-        reply.signing_key = pk.to_public_key_der().unwrap().as_bytes().to_vec();
-
-        // Walk each credential and
-        // A. Check if it is in the TTC GPK
-        // B. Create and sign a ticket!
-        for ticket_req in &request.requests.clone().unwrap().request {
-            // The group must be one the epoch covers, and not revoked.
+        // Check every request before issuing any: each group must be one the
+        // epoch covers and not revoked, and each credential in the TTC group.
+        let requests = request.requests.clone().unwrap().request;
+        for ticket_req in &requests {
             if ticket_req.group_number >= group_bitfield::group_count(&ed.group_bitfield) {
                 return Err(BrioletteError {
                     code: BrioletteErrorCode::InvalidTicketGroup.into(),
@@ -243,44 +220,44 @@ impl BrioletteClerk {
                     code: BrioletteErrorCode::TicketGroupRevoked.into(),
                 });
             }
-            let ticket = Ticket {
-                credential: ticket_req.credential.clone(),
-                tags: Some(TicketData {
-                    group_number: ticket_req.group_number,
-                    lifetime,
-                    created_on: ed.epoch,
-                }),
-            };
-            // Before signing, let's confirm the credential matches the TTC.
-            if v0::credential_in_group(&ticket.credential, &request.ttc_public_key) == false {
-                trace!("NAC signature for the ticket request did not verify.");
+            if v0::credential_in_group(&ticket_req.credential, &request.ttc_public_key) == false {
+                trace!("a requested credential isn't in the TTC group");
                 return Err(BrioletteError {
                     code: BrioletteErrorCode::CredentialInvalidForGroup.into(),
                 });
             }
-            // Sign with the ticket server key.
-            let serialized_ticket = ticket.encode_to_vec();
-            // Fails? sign_recoverable(serialized_ticket.as_slice())
-            let mut signature: Vec<u8>;
-            let sig: Signature = self
-                .ticket_signing_key
-                .sign_with_rng(&mut OsRng, serialized_ticket.as_slice());
-            signature = sig.to_vec();
-            if let Ok(rec_id) =
-                RecoveryId::trial_recovery_from_msg(&pk.into(), serialized_ticket.as_slice(), &sig)
-            {
-                signature.push(rec_id.to_byte());
-            } else {
-                trace!("Could not find recovery id");
+        }
+
+        // Issue each a ticket minted for the NAC group's lifetime class, in
+        // the group it asked for, from that class's treasury.
+        let (_, treasury_secret_key) =
+            crate::tickets::treasury(&self.ticket_dir, lifetime).map_err(|e| {
+                error!("no treasury for ticket lifetime {lifetime}: {e}");
+                BrioletteError {
+                    code: BrioletteErrorCode::InvalidServerState.into(),
+                }
+            })?;
+        let mut reply = GetTicketsReply::default();
+        for ticket_req in &requests {
+            let taken = crate::tickets::take_from_stock(
+                &self.ticket_dir,
+                lifetime,
+                ed.epoch,
+                ticket_req.group_number,
+            );
+            let Ok(Some(mut ticket)) = taken else {
+                error!(
+                    "no minted tickets left for lifetime {lifetime}, group {}",
+                    ticket_req.group_number
+                );
                 return Err(BrioletteError {
-                    code: BrioletteErrorCode::FailedToSignTicket.into(),
+                    code: BrioletteErrorCode::TicketStockExhausted.into(),
                 });
-            }
-            let signed_ticket = SignedTicket {
-                ticket: Some(ticket),
-                signature: signature,
             };
-            reply.tickets.push(signed_ticket);
+            ticket
+                .issue_ticket(&ticket_req.credential, &treasury_secret_key)
+                .map_err(|code| BrioletteError { code: code.into() })?;
+            reply.tickets.push(ticket);
         }
         // TODO: Rely on the ticket_store/token_map to track issued tickets to map NAC<>group<>expiration and credential<>nac
         // TODO: optionally track ticket grouping
@@ -372,7 +349,7 @@ impl BrioletteClerk {
 }
 
 async fn update_ticket_store(
-    signed_tickets: Vec<SignedTicket>,
+    signed_tickets: Vec<Token>,
     nac: LinkableSignature,
     tokenmap_uri: &Uri,
 ) -> bool {
@@ -453,6 +430,7 @@ mod tests {
         EpochData, ExtendedEpochData, TicketRequest, TicketRequests,
     };
     use p256::SecretKey;
+    use rand_core::OsRng;
 
     fn clerk_with(policies: Vec<GroupPolicy>, ttc_gpk: &[u8]) -> BrioletteClerk {
         let epoch_key = SecretKey::random(&mut OsRng);
@@ -462,7 +440,7 @@ mod tests {
             ..Default::default()
         };
         BrioletteClerk {
-            ticket_signing_key: SecretKey::random(&mut OsRng).into(),
+            ticket_dir: std::env::temp_dir().join("briolette-clerk-tests-no-stock"),
             epoch_verifying_key: epoch_key.public_key().into(),
             epoch_update: Arc::new(RwLock::new(Some(EpochUpdate {
                 data: Some(EpochData::default()),
