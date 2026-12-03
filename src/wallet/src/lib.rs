@@ -125,10 +125,10 @@ pub struct Epoch {
     #[serde(default)]
     treasury_group_public_keys: Vec<Vec<u8>>,
     mint_signing_keys: Vec<Vec<u8>>,
-    // The NAC groups whose members may request tickets. A wallet whose
-    // group isn't listed rejoins.
+    // The NAC groups whose members may request tickets, each with the
+    // lifetime of its tickets. A wallet whose group isn't listed rejoins.
     #[serde(default)]
-    nac_groups: Vec<Vec<u8>>,
+    group_policies: Vec<(Vec<u8>, u32)>,
     // The hash of the trust bundle in force, and the last MAX_BUNDLES
     // bundles the wallet has held (encoded, oldest first), so an update
     // that leaves out a bundle the wallet holds can still be taken.
@@ -141,7 +141,55 @@ pub struct Epoch {
 /// How many trust bundles a wallet keeps.
 const MAX_BUNDLES: usize = 8;
 
+/// The entry for a ticket the clerk issued for `asked`, if the wallet can
+/// take it: a valid ticket token issued to the credential and group asked
+/// for, starting in `epoch`, with the `lifetime` of the wallet's NAC group.
+/// A ticket with another lifetime than its group's would single the wallet
+/// out, and only the wallet can see that.
+fn issued_ticket(
+    ticket: &token::Token,
+    asked: &TicketRequest,
+    epoch: u64,
+    lifetime: Option<u32>,
+    trust: &token::TicketTrust,
+    ttc_group: &Vec<u8>,
+) -> Result<TicketEntry, String> {
+    let holder = ticket
+        .verify_ticket(
+            &trust.classes,
+            &trust.treasury_group_public_keys,
+            std::slice::from_ref(ttc_group),
+        )
+        .map_err(|e| format!("an invalid ticket: {e:?}"))?;
+    let data = ticket.descriptor.as_ref().and_then(|d| d.ticket()).unwrap();
+    if holder != asked.credential || data.group_number != asked.group_number || data.created_on != epoch {
+        return Err("a ticket that wasn't requested".to_string());
+    }
+    if lifetime != Some(data.lifetime) {
+        return Err(format!(
+            "a ticket with lifetime {} for a group whose tickets have {:?}",
+            data.lifetime, lifetime
+        ));
+    }
+    Ok(TicketEntry {
+        ticket: ticket.encode_to_vec(),
+        credential: holder,
+        group_number: data.group_number,
+        created_on: data.created_on,
+        lifetime: data.lifetime,
+    })
+}
+
 impl Epoch {
+    /// The ticket lifetime for members of a NAC group, from the bundle in
+    /// force.
+    fn ticket_lifetime(&self, nac_group_public_key: &[u8]) -> Option<u32> {
+        self.group_policies
+            .iter()
+            .find(|(group, _)| group == nac_group_public_key)
+            .map(|(_, lifetime)| *lifetime)
+    }
+
     /// The held trust bundle with hash `hash`, if any.
     fn held_bundle(&self, hash: &[u8]) -> Option<ExtendedEpochData> {
         self.bundles
@@ -163,10 +211,10 @@ impl Epoch {
             .collect();
         self.treasury_group_public_keys = bundle.treasury_group_public_keys.clone();
         self.mint_signing_keys = bundle.mint_signing_keys.clone();
-        self.nac_groups = bundle
+        self.group_policies = bundle
             .group_policies
             .iter()
-            .map(|p| p.nac_group_public_key.clone())
+            .map(|p| (p.nac_group_public_key.clone(), p.ticket_lifetime))
             .collect();
         self.bundle_hash = bundle.hash();
         let encoded = bundle.encode_to_vec();
@@ -594,8 +642,8 @@ impl Wallet for WalletData {
         }
         // A wallet whose NAC group closed rejoins before requesting tickets.
         let nac_group = self.network_credential.group_public_key.clone().unwrap_or_default();
-        if !self.epoch.nac_groups.is_empty()
-            && !self.epoch.nac_groups.contains(&nac_group)
+        if !self.epoch.group_policies.is_empty()
+            && !self.epoch.group_policies.iter().any(|(g, _)| *g == nac_group)
             && !self.rejoin().await
         {
             return false;
@@ -662,33 +710,16 @@ impl Wallet for WalletData {
                     let trust = self.epoch.ticket_trust();
                     let ttc_group = self.transfer_credential.group_public_key.clone().unwrap();
                     let mut entries = vec![];
+                    let nac_group = self.network_credential.group_public_key.clone().unwrap();
+                    let lifetime = self.epoch.ticket_lifetime(&nac_group);
                     for (ticket, asked) in msg.tickets.iter().zip(&requested) {
-                        let holder = match ticket.verify_ticket(
-                            &trust.classes,
-                            &trust.treasury_group_public_keys,
-                            std::slice::from_ref(&ttc_group),
-                        ) {
-                            Ok(holder) => holder,
+                        match issued_ticket(ticket, asked, self.epoch.epoch, lifetime, &trust, &ttc_group) {
+                            Ok(entry) => entries.push(entry),
                             Err(e) => {
-                                eprintln!("the clerk returned an invalid ticket: {:?}", e);
+                                eprintln!("the clerk returned a ticket the wallet can't take: {e}");
                                 return false;
                             }
-                        };
-                        let data = ticket.descriptor.as_ref().and_then(|d| d.ticket()).unwrap();
-                        if holder != asked.credential
-                            || data.group_number != asked.group_number
-                            || data.created_on != self.epoch.epoch
-                        {
-                            eprintln!("the clerk returned a ticket that wasn't requested");
-                            return false;
                         }
-                        entries.push(TicketEntry {
-                            ticket: ticket.encode_to_vec(),
-                            credential: holder,
-                            group_number: data.group_number,
-                            created_on: data.created_on,
-                            lifetime: data.lifetime,
-                        });
                     }
                     self.tickets.extend(entries);
                     return true;
@@ -754,6 +785,12 @@ impl Wallet for WalletData {
             eprintln!("epoch update without a trust bundle the wallet holds");
             return false;
         };
+        // A bundle with too many ticket classes, or policies giving lifetimes
+        // no class has, could single out its tickets' holders.
+        if let Err(code) = bundle.check_ticket_classes() {
+            eprintln!("refusing a trust bundle with invalid ticket classes: {:?}", code);
+            return false;
+        }
         // Keep the whole update, bundle included, to pass on.
         let mut whole = update.clone();
         whole.extended_data = Some(bundle.clone());
@@ -1462,6 +1499,59 @@ mod tests {
         assert!(!wd.gossip_synchronize(&update(21, 0, false)));
     }
 
+    #[test]
+    fn a_wallet_takes_only_tickets_with_its_groups_lifetime() {
+        use briolette_proto::briolette::token::test_support::{Authorities, TICKET_LIFETIME};
+        let authorities = Authorities::new();
+        let (mut isk, mut gpk) = (vec![], vec![]);
+        assert!(v0::generate_issuer_keypair(&mut isk, &mut gpk));
+        let nonce = b"wallet".to_vec();
+        let (mut sk, mut pk, mut credential, mut signature) = (vec![], vec![], vec![], vec![]);
+        assert!(v0::generate_wallet_keypair(&nonce, &mut sk, &mut pk));
+        assert!(v0::issue_credential(&pk, &isk, &nonce, &mut credential, &mut signature));
+        let ticket = authorities.ticket_at(&credential, 1_000);
+        let asked = TicketRequest {
+            credential: ticket.ticket_holder().unwrap().clone(),
+            group_number: 0,
+        };
+        let trust = authorities.ticket_trust();
+        let take = |lifetime| issued_ticket(&ticket, &asked, 1_000, lifetime, &trust, &gpk);
+        let entry = take(Some(TICKET_LIFETIME)).unwrap();
+        assert_eq!(entry.lifetime, TICKET_LIFETIME);
+        assert_eq!(entry.credential, asked.credential);
+        // A lifetime other than the group's singles the wallet out.
+        assert!(take(Some(TICKET_LIFETIME + 1)).is_err());
+        assert!(take(None).is_err());
+        // Nor does it take a ticket it didn't ask for, or from another epoch.
+        let other = TicketRequest {
+            group_number: 1,
+            ..asked.clone()
+        };
+        assert!(issued_ticket(&ticket, &other, 1_000, Some(TICKET_LIFETIME), &trust, &gpk).is_err());
+        assert!(issued_ticket(&ticket, &asked, 2_000, Some(TICKET_LIFETIME), &trust, &gpk).is_err());
+    }
+
+    #[test]
+    fn a_wallet_refuses_a_bundle_with_invalid_ticket_classes() {
+        use p256::pkcs8::EncodePublicKey;
+        let key = p256::ecdsa::SigningKey::random(&mut rand::rngs::OsRng);
+        let key_der = key.verifying_key().to_public_key_der().unwrap().as_bytes().to_vec();
+        let classes = |lifetimes: &[u32]| ExtendedEpochData {
+            epoch_signing_keys: vec![key_der.clone()],
+            ticket_classes: lifetimes
+                .iter()
+                .map(|l| token::TicketClass {
+                    lifetime: *l,
+                    mint_keys: vec![],
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let mut wd = WalletData::default();
+        assert!(!wd.gossip_synchronize(&epoch_update_with(&key, 1, &classes(&[1, 2, 3, 7, 30]), true)));
+        assert!(wd.gossip_synchronize(&epoch_update_with(&key, 1, &classes(&[1, 7]), true)));
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn get_tickets_ok() {
         let tmp = TempDir::new("briolette-svc").expect("create new TempDir");
@@ -1935,7 +2025,7 @@ mod tests {
         // In an epoch without the first group, the honest wallet rejoins
         // and the double spender can't.
         for wd in [&mut spender, &mut honest] {
-            wd.epoch.nac_groups = vec![open_group.clone()];
+            wd.epoch.group_policies = vec![(open_group.clone(), 7)];
         }
         assert!(honest.rejoin().await);
         assert_eq!(honest.network_credential.group_public_key, Some(open_group.clone()));

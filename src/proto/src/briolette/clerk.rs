@@ -71,7 +71,45 @@ impl EpochUpdate {
     }
 }
 
+/// The most ticket classes an epoch's extended data may hold. A ticket's
+/// lifetime shows its class, so few classes keep each one's tickets a large
+/// anonymity set. It is a protocol constant, so the operator can't raise it.
+pub const MAX_TICKET_CLASSES: usize = 4;
+
 impl ExtendedEpochData {
+    /// Checks the ticket classes: at most MAX_TICKET_CLASSES, each with its
+    /// own nonzero lifetime, and every NAC group policy giving one of their
+    /// lifetimes.
+    pub fn check_ticket_classes(&self) -> Result<(), BrioletteErrorCode> {
+        let invalid = Err(BrioletteErrorCode::InvalidTicketClasses);
+        if self.ticket_classes.len() > MAX_TICKET_CLASSES {
+            return invalid;
+        }
+        let lifetimes: Vec<u32> = self.ticket_classes.iter().map(|c| c.lifetime).collect();
+        for (i, lifetime) in lifetimes.iter().enumerate() {
+            if *lifetime == 0 || lifetimes[i + 1..].contains(lifetime) {
+                return invalid;
+            }
+        }
+        if self
+            .group_policies
+            .iter()
+            .any(|p| !lifetimes.contains(&p.ticket_lifetime))
+        {
+            return invalid;
+        }
+        Ok(())
+    }
+
+    /// The ticket lifetime for members of a NAC group, if the extended data
+    /// lists it.
+    pub fn ticket_lifetime(&self, nac_group_public_key: &[u8]) -> Option<u32> {
+        self.group_policies
+            .iter()
+            .find(|p| p.nac_group_public_key == nac_group_public_key)
+            .map(|p| p.ticket_lifetime)
+    }
+
     /// The extended data's hash, which EpochData commits to.
     pub fn hash(&self) -> Vec<u8> {
         Sha256::digest(self.encode_to_vec()).to_vec()
@@ -173,5 +211,52 @@ mod extended_data_tests {
         assert_eq!(update.for_extended_data_holder(b"another").extended_data, Some(bundle()));
         assert_eq!(update.for_extended_data_holder(b"").extended_data, Some(bundle()));
         assert_eq!(update.for_extended_data_holder(&bundle().hash()).data, update.data);
+    }
+}
+
+#[cfg(test)]
+mod ticket_class_tests {
+    use super::*;
+    use crate::briolette::token::TicketClass;
+
+    fn class(lifetime: u32) -> TicketClass {
+        TicketClass {
+            lifetime,
+            mint_keys: vec![vec![lifetime as u8]],
+        }
+    }
+
+    fn policy(group: &[u8], ticket_lifetime: u32) -> GroupPolicy {
+        GroupPolicy {
+            nac_group_public_key: group.to_vec(),
+            ticket_lifetime,
+        }
+    }
+
+    fn bundle(lifetimes: &[u32], policies: Vec<GroupPolicy>) -> ExtendedEpochData {
+        ExtendedEpochData {
+            ticket_classes: lifetimes.iter().map(|l| class(*l)).collect(),
+            group_policies: policies,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_bundle_has_few_ticket_classes_each_its_own_lifetime() {
+        let invalid = Err(BrioletteErrorCode::InvalidTicketClasses);
+        let low_high = vec![policy(b"low", 1), policy(b"high", 7)];
+        assert_eq!(bundle(&[1, 7], low_high.clone()).check_ticket_classes(), Ok(()));
+        assert_eq!(bundle(&[1, 3, 7, 30], low_high.clone()).check_ticket_classes(), Ok(()));
+        // Too many classes, each a fingerprint of its tickets' holders.
+        assert_eq!(bundle(&[1, 2, 3, 7, 30], low_high.clone()).check_ticket_classes(), invalid);
+        // Two classes with one lifetime, or one with none.
+        assert_eq!(bundle(&[1, 7, 7], low_high.clone()).check_ticket_classes(), invalid);
+        assert_eq!(bundle(&[0, 1, 7], low_high.clone()).check_ticket_classes(), invalid);
+        // A policy giving a lifetime no class has.
+        assert_eq!(bundle(&[1, 7], vec![policy(b"odd", 5)]).check_ticket_classes(), invalid);
+
+        let b = bundle(&[1, 7], low_high);
+        assert_eq!(b.ticket_lifetime(b"high"), Some(7));
+        assert_eq!(b.ticket_lifetime(b"other"), None);
     }
 }

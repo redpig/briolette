@@ -300,6 +300,7 @@ impl BrioletteClerk {
         let epoch_pk: PublicKey = self.epoch_verifying_key.clone().into();
         let epoch_pk_der: Vec<u8> = epoch_pk.to_public_key_der().unwrap().as_bytes().to_vec();
         request.verify(&epoch_pk_der)?;
+        request.extended_data.as_ref().unwrap().check_ticket_classes()?;
         if true {
             // Small block for the lock
             // Update internal state.
@@ -481,6 +482,43 @@ mod tests {
         assert_eq!(without.data, held.data);
         // One that is current gets nothing.
         assert_eq!(get(100, b""), None);
+    }
+
+    #[test]
+    fn an_epoch_with_too_many_ticket_classes_is_refused() {
+        use briolette_proto::briolette::token::TicketClass;
+        use p256::ecdsa::{signature::Signer, Signature, SigningKey};
+        let key = SigningKey::random(&mut OsRng);
+        let clerk = BrioletteClerk::new(
+            &std::env::temp_dir(),
+            key.verifying_key(),
+            "http://[::1]:1".to_string(),
+        );
+        let bundle = ExtendedEpochData {
+            ticket_classes: [1, 2, 3, 7, 30]
+                .iter()
+                .map(|l| TicketClass {
+                    lifetime: *l,
+                    mint_keys: vec![],
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let data = EpochData {
+            epoch: 1,
+            extended_epoch_data_hash: bundle.hash(),
+            ..Default::default()
+        };
+        let signature: Signature = key.sign(&data.encode_to_vec());
+        let update = EpochUpdate {
+            epoch_signature: signature.to_vec(),
+            signing_key: b"unused".to_vec(),
+            data: Some(data),
+            extended_data: Some(bundle),
+            ..Default::default()
+        };
+        let err = clerk.add_epoch_impl(&update).unwrap_err();
+        assert_eq!(err.code, BrioletteErrorCode::InvalidTicketClasses as i32);
     }
 
     #[test]

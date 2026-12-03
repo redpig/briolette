@@ -92,7 +92,10 @@ message ExtendedEpochData {
   // listed is refused.
   repeated GroupPolicy group_policies = 7;
   // The ticket classes: each lifetime's ticket mint keys. A ticket token
-  // minted by a class's key must carry that class's lifetime.
+  // minted by a class's key must carry that class's lifetime. A ticket's
+  // lifetime shows its class, so there are at most MAX_TICKET_CLASSES of
+  // them, each with its own lifetime, and every group policy gives one of
+  // their lifetimes; wallets refuse a bundle that doesn't hold to that.
   repeated briolette.token.TicketClass ticket_classes = 9;
   // The groups of the treasuries that issue ticket tokens.
   repeated bytes treasury_group_public_keys = 10;

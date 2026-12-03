@@ -71,6 +71,7 @@ enum ErrorCode {
   INVALID_TOKEN_FIELDS = 118;
   TICKET_ISSUED_TWICE = 119;
   TICKET_STOCK_EXHAUSTED = 120;
+  INVALID_TICKET_CLASSES = 121;
 }
 message Error {
     ErrorCode code = 1;
