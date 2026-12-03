@@ -86,12 +86,16 @@ impl BrioletteMint {
         }
 
         // 2. Check for the arguments
-        if request.count == 0 || request.ticket.is_none() || request.amount.is_none() {
+        let (Some(ticket), Some(amount)) = (request.ticket.clone(), request.amount.clone()) else {
+            return Err(BrioletteError {
+                code: BrioletteErrorCode::InvalidMissingFields.into(),
+            });
+        };
+        if request.count == 0 {
             return Err(BrioletteError {
                 code: BrioletteErrorCode::InvalidMissingFields.into(),
             });
         }
-        let amount = request.amount.clone().unwrap();
         // Optionally, enforce maximum and minimum token amounts and count.
         if amount.code != token::AmountType::TestToken as i32 {
             warn!("requested currency type unsupported: {}", amount.code);
@@ -102,7 +106,6 @@ impl BrioletteMint {
 
         // 3. Verify the ticket: a ticket token the epoch's trust bundle
         //    trusts, and current.
-        let ticket = request.ticket.clone().unwrap();
         let trust = match self.epoch.bundle().await {
             Ok(bundle) => bundle.ticket_trust(),
             Err(code) => {
@@ -112,19 +115,23 @@ impl BrioletteMint {
         };
         let checked = ticket
             .verify_ticket(&trust)
-            .and_then(|_| ticket.ticket_is_current(chrono::Utc::now().timestamp() as u64));
-        if let Err(code) = checked {
-            trace!("the recipient's ticket isn't valid: {:?}", code);
-            return Err(BrioletteError { code: code.into() });
-        }
-        let ticket_id = ticket.id().unwrap();
+            .and_then(|_| ticket.ticket_is_current(chrono::Utc::now().timestamp() as u64))
+            .and_then(|_| ticket.id().ok_or(BrioletteErrorCode::InvalidTicketToken));
+        let ticket_id = match checked {
+            Ok(id) => id,
+            Err(code) => {
+                trace!("the recipient's ticket isn't valid: {:?}", code);
+                return Err(BrioletteError { code: code.into() });
+            }
+        };
         // 4. Ticket is valid, so let's make some tokens!
         let mut reply = GetTokensReply::default();
         for _i in 0..request.count {
-            let desc = Some(token::Descriptor::for_value(amount.clone()));
+            let descriptor = token::Descriptor::for_value(amount.clone());
             let mut base = token::Transfer::to_ticket(ticket_id.clone(), request.tags.clone());
             // We bind the descriptor to the first transfer here.
-            base.previous_signature = Sha256::digest(desc.clone().unwrap().encode_to_vec()).to_vec();
+            base.previous_signature = Sha256::digest(descriptor.encode_to_vec()).to_vec();
+            let desc = Some(descriptor);
             // TODO: Move to proto as a trait
             // Sign the transfer
             let transfer_serialized = base.encode_to_vec();
@@ -173,12 +180,15 @@ impl BrioletteMint {
 
 async fn update_tokenmap(token: token::Token, uri: &String) -> bool {
     // TODO(redpig) move Uri parsing back up to the arguments.
-    let real_uri: Uri = uri.parse().unwrap();
+    let (Ok(real_uri), Some(base)) = (uri.parse::<Uri>(), token.base.as_ref()) else {
+        error!("can't record a token without a base, or with tokenmap URI {uri}");
+        return false;
+    };
 
     if let Ok(mut client) = TokenMapClient::multiconnect(&real_uri).await {
         trace!("Connected to tokenmap!");
         let request = UpdateRequest {
-            id: token.clone().base.unwrap().signature,
+            id: base.signature.clone(),
             token: Some(token.clone()),
         };
         if let Ok(response) = client.update(request).await {

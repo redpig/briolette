@@ -174,7 +174,11 @@ fn issued_ticket(
         .verify_ticket(trust)
         .map_err(|e| format!("an invalid ticket: {e:?}"))?
         .credential;
-    let data = ticket.descriptor.as_ref().and_then(|d| d.ticket()).unwrap();
+    let data = ticket
+        .descriptor
+        .as_ref()
+        .and_then(|d| d.ticket())
+        .ok_or("a ticket token without ticket data")?;
     if holder != asked.credential || data.group_number != asked.group_number || data.created_on != epoch {
         return Err("a ticket that wasn't requested".to_string());
     }
@@ -329,17 +333,13 @@ pub struct TokenEntry {
 
 impl From<token::Token> for TokenEntry {
     fn from(item: token::Token) -> Self {
-        let history: &token::History;
-        if item.history.len() == 0 {
-            // Grab from token base
-            history = item.base.as_ref().unwrap();
-        } else {
-            history = item.history.last().unwrap();
-        }
-        // The holder of the ticket the coin was last transferred to.
-        let credential: Vec<u8> = history
-            .transfer
-            .as_ref()
+        // The holder of the ticket the coin was last transferred to: by its
+        // last history entry, or its base if it has none.
+        let credential: Vec<u8> = item
+            .history
+            .last()
+            .or(item.base.as_ref())
+            .and_then(|h| h.transfer.as_ref())
             .and_then(|t| t.recipient_ticket())
             .and_then(|id| item.linked_token(id))
             .and_then(|ticket| ticket.ticket_holder())
@@ -347,7 +347,8 @@ impl From<token::Token> for TokenEntry {
             .unwrap_or_default();
         let value = item
             .effective_amount()
-            .unwrap_or_else(|| item.descriptor.as_ref().unwrap().value().cloned().unwrap());
+            .or_else(|| item.descriptor.as_ref().and_then(|d| d.value().cloned()))
+            .unwrap_or_default();
         Self {
             token: item.encode_to_vec(),
             credential,
@@ -358,15 +359,24 @@ impl From<token::Token> for TokenEntry {
     }
 }
 
+/// A token the wallet stored. One that doesn't decode is logged and comes
+/// back empty: it verifies nowhere and can't be transferred.
+fn stored_token(encoded: &[u8]) -> token::Token {
+    token::Token::decode(encoded).unwrap_or_else(|e| {
+        error!("a stored token doesn't decode: {e}");
+        token::Token::default()
+    })
+}
+
 impl From<TicketEntry> for token::Token {
     fn from(item: TicketEntry) -> Self {
-        token::Token::decode(item.ticket.as_slice()).unwrap()
+        stored_token(&item.ticket)
     }
 }
 
 impl From<TokenEntry> for token::Token {
     fn from(item: TokenEntry) -> Self {
-        token::Token::decode(item.token.as_slice()).unwrap()
+        stored_token(&item.token)
     }
 }
 
@@ -666,16 +676,22 @@ impl Wallet for WalletData {
         {
             return false;
         }
+        let (Some(ttc_credential), Some(ttc_group), Some(nac_credential), Some(nac_group)) = (
+            self.transfer_credential.credential.clone(),
+            self.transfer_credential.group_public_key.clone(),
+            self.network_credential.credential.clone(),
+            self.network_credential.group_public_key.clone(),
+        ) else {
+            error!("get_tickets() needs the wallet's TTC and NAC credentials");
+            return false;
+        };
         let mut requests = TicketRequests::default();
         for _i in 0..count {
             let mut credential = vec![];
-            assert!(
-                v0::randomize_credential(
-                    &self.transfer_credential.credential.clone().unwrap(),
-                    &mut credential
-                ),
-                "failed to randomize the wallet ttc credential!"
-            );
+            if !v0::randomize_credential(&ttc_credential, &mut credential) {
+                error!("failed to randomize the wallet ttc credential!");
+                return false;
+            }
             // A random group that isn't revoked.
             // TODO: Inject to seedable.
             let mut rng = rand::thread_rng();
@@ -695,21 +711,24 @@ impl Wallet for WalletData {
         let requests_serialized = requests.encode_to_vec();
         let basename = Some(self.epoch.epoch.to_le_bytes().to_vec());
         let mut signature = vec![];
-        assert!(v0::sign(
+        if !v0::sign(
             &requests_serialized,
-            &self.network_credential.credential.clone().unwrap(),
+            &nac_credential,
             &self.network_credential.secret_key,
             &basename,
             true,
-            &mut signature
-        ));
+            &mut signature,
+        ) {
+            error!("failed to sign the ticket request with the NAC");
+            return false;
+        }
 
         let requested = requests.request.clone();
         let request = GetTicketsRequest {
             version: Version::Current.into(),
             known_epoch: self.epoch.epoch,
-            nac_public_key: self.network_credential.group_public_key.clone().unwrap(),
-            ttc_public_key: self.transfer_credential.group_public_key.clone().unwrap(),
+            nac_public_key: nac_group.clone(),
+            ttc_public_key: ttc_group,
             requests: Some(requests),
             nac_signature: signature,
         };
@@ -727,7 +746,6 @@ impl Wallet for WalletData {
                     // starting this epoch.
                     let trust = self.epoch.ticket_trust();
                     let mut entries = vec![];
-                    let nac_group = self.network_credential.group_public_key.clone().unwrap();
                     let lifetime = self.epoch.ticket_lifetime(&nac_group);
                     for (ticket, asked) in msg.tickets.iter().zip(&requested) {
                         match issued_ticket(ticket, asked, self.epoch.epoch, lifetime, &trust) {
@@ -848,11 +866,10 @@ impl Wallet for WalletData {
     }
 
     async fn withdraw(&mut self, amount: u32) -> bool {
-        if self.tickets.len() == 0 {
+        let Some(ticket) = self.tickets.pop() else {
             eprintln!("out of tickets!");
             return false;
-        }
-        let ticket = self.tickets.pop().unwrap();
+        };
         let request = tonic::Request::new(GetTokensRequest {
             version: Version::Current.into(),
             amount: Some(token::Amount {
@@ -976,11 +993,7 @@ impl Wallet for WalletData {
             error!("No tokens to validate");
             return false;
         }
-        let tokens: Vec<token::Token> = self
-            .tokens
-            .iter()
-            .map(|t| token::Token::decode(t.token.as_slice()).unwrap())
-            .collect();
+        let tokens: Vec<token::Token> = self.tokens.iter().map(|t| stored_token(&t.token)).collect();
         return self.validate_tokens(&tokens).await;
     }
 }
@@ -1531,6 +1544,27 @@ mod tests {
         };
         assert!(issued_ticket(&ticket, &other, 1_000, Some(TICKET_LIFETIME), &trust).is_err());
         assert!(issued_ticket(&ticket, &asked, 2_000, Some(TICKET_LIFETIME), &trust).is_err());
+    }
+
+    #[tokio::test]
+    async fn incomplete_or_corrupt_wallet_state_fails_without_panicking() {
+        // Credentials without their group keys.
+        let mut wd = WalletData::default();
+        wd.transfer_credential.credential = Some(vec![1]);
+        wd.network_credential.credential = Some(vec![1]);
+        assert!(!wd.get_tickets(1).await);
+        // Out of tickets.
+        assert!(!wd.withdraw(1).await);
+        // A token with neither a base nor a history, and a stored token that
+        // doesn't decode.
+        let entry: TokenEntry = token::Token::default().into();
+        assert_eq!(entry.whole_value, 0);
+        let corrupt = TokenEntry {
+            token: vec![0xff, 0xff],
+            ..entry
+        };
+        let token: token::Token = corrupt.into();
+        assert_eq!(token, token::Token::default());
     }
 
     #[test]

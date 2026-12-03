@@ -105,10 +105,11 @@ impl BrioletteValidate {
     // TODO(redpig) move this onto a Token trait
     async fn check_tokenmap(token: token::Token, tokenmap_uri: &String) -> Result<(), ()> {
         let uri: Uri = tokenmap_uri.parse().map_err(|_| ())?;
+        let base = token.base.as_ref().ok_or(())?;
         if let Ok(mut client) = TokenMapClient::multiconnect(&uri).await {
             trace!("connected to tokenmap!");
             let request = UpdateRequest {
-                id: token.clone().base.unwrap().signature,
+                id: base.signature.clone(),
                 token: Some(token.clone()),
             };
             if let Ok(response) = client.update(request).await {
