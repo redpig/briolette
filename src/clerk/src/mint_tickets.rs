@@ -47,8 +47,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .quiet(false)
         .verbosity(2)
         .timestamp(stderrlog::Timestamp::Millisecond)
-        .init()
-        .unwrap();
+        .init()?;
     let args = Args::parse();
     let mut client = ClerkClient::multiconnect(&Uri::try_from(args.clerk_uri.clone())?).await?;
     let update = client

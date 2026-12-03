@@ -52,8 +52,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
     let mut client = ValidateClient::multiconnect(&http::uri::Uri::try_from(&args.validate_uri)?).await?;
 
-    let token_0 = std::fs::read(&args.token).expect("mint client generated token is missing");
-    let token = token::Token::decode(token_0.as_slice()).unwrap();
+    let token_0 = std::fs::read(&args.token)
+        .map_err(|e| format!("mint client generated token is missing: {e}"))?;
+    let token = token::Token::decode(token_0.as_slice())?;
 
     let request = ValidateTokensRequest {
         version: Version::Current.into(),

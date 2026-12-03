@@ -64,24 +64,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .quiet(false)
         .verbosity(1)
         .timestamp(stderrlog::Timestamp::Millisecond)
-        .init()
-        .unwrap();
+        .init()?;
     let args = Args::parse();
-    let addr = args.listen_address.parse().unwrap();
-    let epoch_pk =
-        std::fs::read(&args.epoch_signing_public_key).expect("data/clerk not populated yet");
+    let addr = args.listen_address.parse()?;
+    let epoch_pk = std::fs::read(&args.epoch_signing_public_key)
+        .map_err(|e| format!("data/clerk not populated yet: {e}"))?;
     info!("Fetching the epoch from {}", args.clerk_uri);
     let epoch = TrustedEpoch::new(args.clerk_uri.clone(), epoch_pk);
-    if let Ok(tokenmap_uri) = BrioletteValidate::tokenmap_uri(&epoch).await {
-        info!("Setting up server...");
-        let validate = BrioletteValidate::new(epoch, tokenmap_uri);
-        tonic::transport::Server::builder()
-            .add_service(ValidateServer::new(validate))
-            .serve(addr)
-            .await?;
-    } else {
-        error!("Failed to acquire a valid EpochUpdate!");
-        assert!(false);
-    }
+    let tokenmap_uri = BrioletteValidate::tokenmap_uri(&epoch)
+        .await
+        .map_err(|code| format!("Failed to acquire a valid EpochUpdate: {code:?}"))?;
+    info!("Setting up server...");
+    let validate = BrioletteValidate::new(epoch, tokenmap_uri);
+    tonic::transport::Server::builder()
+        .add_service(ValidateServer::new(validate))
+        .serve(addr)
+        .await?;
     Ok(())
 }
