@@ -330,13 +330,14 @@ impl BrioletteClerk {
             });
         }
 
-        // Send the update only if the known_epoch is older than the current epoch.
+        // Send the update only if the known_epoch is older than the current
+        // epoch, and its extended data only if the requester doesn't hold it.
         let mut reply = EpochReply::default();
         if let Some(eu) = self.epoch_update.read().unwrap().clone() {
             let euc = eu.clone();
             let data = euc.data.unwrap();
             if request.known_epoch < data.epoch {
-                reply.update = Some(eu);
+                reply.update = Some(eu.for_extended_data_holder(&request.known_extended_data_hash));
             }
         } else {
             return Err(BrioletteError {
@@ -443,12 +444,43 @@ mod tests {
             ticket_dir: std::env::temp_dir().join("briolette-clerk-tests-no-stock"),
             epoch_verifying_key: epoch_key.public_key().into(),
             epoch_update: Arc::new(RwLock::new(Some(EpochUpdate {
-                data: Some(EpochData::default()),
+                data: Some(EpochData {
+                    epoch: 100,
+                    extended_epoch_data_hash: extended_data.hash(),
+                    ..Default::default()
+                }),
                 extended_data: Some(extended_data),
                 ..Default::default()
             }))),
             tokenmap_uri: Uri::from_static("http://[::1]:1"),
         }
+    }
+
+    #[test]
+    fn an_epoch_carries_its_extended_data_only_to_those_without_it() {
+        let clerk = clerk_with(vec![], b"ttc-group");
+        let held = clerk.epoch_update.read().unwrap().clone().unwrap();
+        let hash = held.data.as_ref().unwrap().extended_epoch_data_hash.clone();
+        let get = |known_epoch, known_extended_data_hash: &[u8]| {
+            clerk
+                .get_epoch_impl(&EpochRequest {
+                    known_epoch,
+                    known_extended_data_hash: known_extended_data_hash.to_vec(),
+                    ..Default::default()
+                })
+                .unwrap()
+                .update
+        };
+        // A requester without the extended data, or with other extended
+        // data, gets it.
+        assert_eq!(get(0, b""), Some(held.clone()));
+        assert_eq!(get(0, b"another"), Some(held.clone()));
+        // One that holds it gets the epoch alone.
+        let without = get(0, &hash).unwrap();
+        assert_eq!(without.extended_data, None);
+        assert_eq!(without.data, held.data);
+        // One that is current gets nothing.
+        assert_eq!(get(100, b""), None);
     }
 
     #[test]

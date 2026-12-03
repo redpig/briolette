@@ -51,12 +51,19 @@ service Clerk {
 message EpochRequest {
   briolette.Version version = 1;
   uint64 known_epoch = 2;  // Last seen epoch
+  // The hash of the ExtendedEpochData the requester holds, if any. An update
+  // whose extended data has this hash leaves it out.
+  bytes known_extended_data_hash = 3;
 }
 
 message EpochReply {
   EpochUpdate update = 1;
 }
 
+// The epoch's trust bundle: what the network trusts, which changes rarely
+// (keys, groups and policies). EpochData commits to it by hash, and an epoch
+// update carries it only to a requester that doesn't already hold it, so a
+// change to it is signed, visible and rare.
 message ExtendedEpochData {
   // Lists the current set of supported token transfer credential group public keys.
   // This does not necessarily change upon revocation.  Even if a member private key (v0)
@@ -73,7 +80,8 @@ message ExtendedEpochData {
   reserved 3;
   // Enable management of trusted mints.
   repeated bytes mint_signing_keys = 4;
-  // Indicate how long the next epoch will be.
+  // How long epochs are expected to last: advice on when to look for the
+  // next one, not a commitment. An epoch begins when the clerk publishes it.
   uint64 epoch_seconds = 5;
   // TODO: Add trust bundle updates so key revocations, etc are not terrible.
   // TODO: Add epoch key distribution to the registrar.
@@ -142,13 +150,15 @@ message EpochData {
   // requested in groups the bitfield covers and that aren't revoked.
   // TODO: Explore unique id revocations.
   bytes group_bitfield = 2;
-  // For now, SHA256 of serialized ExtendedEpochData.
+  // SHA256 of the serialized ExtendedEpochData in force for the epoch.
   bytes extended_epoch_data_hash = 3;
 }
 
 message EpochUpdate {
   Version version = 1;
   EpochData data = 2;
+  // The ExtendedEpochData that EpochData commits to. It is left out for a
+  // requester that already holds it (EpochRequest.known_extended_data_hash).
   ExtendedEpochData extended_data = 3;
   // Signature over EpochData
   bytes epoch_signature = 4;

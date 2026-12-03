@@ -16,6 +16,7 @@ use briolette_crypto::v0;
 use briolette_proto::briolette::clerk::clerk_client::ClerkClient;
 use briolette_proto::briolette::clerk::{
     EpochRequest, EpochUpdate, EpochVerify, GetTicketsRequest, TicketRequest, TicketRequests,
+    ExtendedEpochData,
 };
 use briolette_proto::briolette::mint::mint_client::MintClient;
 use briolette_proto::briolette::mint::GetTokensRequest;
@@ -37,7 +38,6 @@ use chrono::Utc;
 use log::*;
 use briolette_proto::group_bitfield;
 use rand::seq::SliceRandom;
-use sha2::{Digest, Sha256};
 
 use async_trait::async_trait;
 use http::uri::Uri;
@@ -129,9 +129,54 @@ pub struct Epoch {
     // group isn't listed rejoins.
     #[serde(default)]
     nac_groups: Vec<Vec<u8>>,
+    // The hash of the trust bundle in force, and the last MAX_BUNDLES
+    // bundles the wallet has held (encoded, oldest first), so an update
+    // that leaves out a bundle the wallet holds can still be taken.
+    #[serde(default)]
+    bundle_hash: Vec<u8>,
+    #[serde(default)]
+    bundles: Vec<Vec<u8>>,
 }
 
+/// How many trust bundles a wallet keeps.
+const MAX_BUNDLES: usize = 8;
+
 impl Epoch {
+    /// The held trust bundle with hash `hash`, if any.
+    fn held_bundle(&self, hash: &[u8]) -> Option<ExtendedEpochData> {
+        self.bundles
+            .iter()
+            .filter_map(|b| ExtendedEpochData::decode(b.as_slice()).ok())
+            .find(|b| b.hash() == hash)
+    }
+
+    /// Makes `bundle` the one in force, and keeps it among the last
+    /// MAX_BUNDLES held.
+    fn take_bundle(&mut self, bundle: &ExtendedEpochData) {
+        // TODO: Unify naming of *signing keys
+        self.ttc_group_public_keys = bundle.ttc_group_public_keys.clone();
+        self.epoch_signing_keys = bundle.epoch_signing_keys.clone();
+        self.ticket_classes = bundle
+            .ticket_classes
+            .iter()
+            .map(|c| (c.lifetime, c.mint_keys.clone()))
+            .collect();
+        self.treasury_group_public_keys = bundle.treasury_group_public_keys.clone();
+        self.mint_signing_keys = bundle.mint_signing_keys.clone();
+        self.nac_groups = bundle
+            .group_policies
+            .iter()
+            .map(|p| p.nac_group_public_key.clone())
+            .collect();
+        self.bundle_hash = bundle.hash();
+        let encoded = bundle.encode_to_vec();
+        self.bundles.retain(|b| *b != encoded);
+        self.bundles.push(encoded);
+        if self.bundles.len() > MAX_BUNDLES {
+            self.bundles.remove(0);
+        }
+    }
+
     /// What the epoch trusts for ticket tokens.
     pub fn ticket_trust(&self) -> token::TicketTrust {
         token::TicketTrust {
@@ -695,42 +740,28 @@ impl Wallet for WalletData {
             eprintln!("could not verify epoch update -- no valid signing key found!");
             return false;
         }
-        self.epoch.epoch_update = Some(update.clone());
-        self.epoch.eu_serialized = update.encode_to_vec();
-        if update.extended_data.is_none() {
-            eprintln!("extended data is missing!");
+        let Some(data) = update.data.as_ref() else {
             return false;
-        }
-        if let Some(data) = update.data.as_ref() {
-            self.epoch.epoch = data.epoch;
-            self.epoch.group_bitfield = data.group_bitfield.clone();
-            // Before we continue, confirm the extended hash is legitimate.
-            let eed_hash =
-                Sha256::digest(update.extended_data.clone().unwrap().encode_to_vec()).to_vec();
-            if vec_utils::vec_equal(&eed_hash, &data.extended_epoch_data_hash) == false {
-                eprintln!("Extended data hash mismatched.");
-                self.epoch.epoch_update = None;
-                self.epoch.eu_serialized.clear();
-                return false;
-            }
-        }
-        if let Some(extended) = update.extended_data.as_ref() {
-            // TODO: Unify naming of *signing keys
-            self.epoch.ttc_group_public_keys = extended.ttc_group_public_keys.clone();
-            self.epoch.epoch_signing_keys = extended.epoch_signing_keys.clone();
-            self.epoch.ticket_classes = extended
-                .ticket_classes
-                .iter()
-                .map(|c| (c.lifetime, c.mint_keys.clone()))
-                .collect();
-            self.epoch.treasury_group_public_keys = extended.treasury_group_public_keys.clone();
-            self.epoch.mint_signing_keys = extended.mint_signing_keys.clone();
-            self.epoch.nac_groups = extended
-                .group_policies
-                .iter()
-                .map(|p| p.nac_group_public_key.clone())
-                .collect();
-        }
+        };
+        // The trust bundle the epoch commits to: the one the update carries
+        // (which verify() checked against the commitment), or one the wallet
+        // already holds.
+        let Some(bundle) = update
+            .extended_data
+            .clone()
+            .or_else(|| self.epoch.held_bundle(&data.extended_epoch_data_hash))
+        else {
+            eprintln!("epoch update without a trust bundle the wallet holds");
+            return false;
+        };
+        // Keep the whole update, bundle included, to pass on.
+        let mut whole = update.clone();
+        whole.extended_data = Some(bundle.clone());
+        self.epoch.eu_serialized = whole.encode_to_vec();
+        self.epoch.epoch_update = Some(whole);
+        self.epoch.epoch = data.epoch;
+        self.epoch.group_bitfield = data.group_bitfield.clone();
+        self.epoch.take_bundle(&bundle);
         return true;
     }
 
@@ -738,6 +769,7 @@ impl Wallet for WalletData {
         let request = tonic::Request::new(EpochRequest {
             version: Version::Current.into(),
             known_epoch: self.epoch.epoch,
+            known_extended_data_hash: self.epoch.bundle_hash.clone(),
         });
         match ClerkClient::multiconnect(&self.clerk_uri).await {
             Ok(mut client) => {
@@ -1267,6 +1299,19 @@ mod tests {
         let mut wd = WalletData::default();
         wd.clerk_uri = setup_clerk(&tmp, &tokenmap_uri).await.unwrap();
         assert_eq!(wd.synchronize().await, true);
+        // Fetching the epoch again, the wallet names the bundle it holds, so
+        // the clerk leaves it out and the wallet uses its own copy.
+        let bundle_hash = wd.epoch.bundle_hash.clone();
+        assert!(!bundle_hash.is_empty());
+        wd.epoch.epoch = 0;
+        assert_eq!(wd.synchronize().await, true);
+        assert_eq!(wd.epoch.bundle_hash, bundle_hash);
+        assert_eq!(wd.epoch.bundles.len(), 1);
+        // Without its copy, the wallet couldn't take the epoch alone.
+        let mut forgetful = wd.clone();
+        forgetful.epoch.bundles.clear();
+        forgetful.epoch.epoch = 0;
+        assert_eq!(forgetful.synchronize().await, false);
         teardown();
     }
 
@@ -1351,6 +1396,70 @@ mod tests {
         let recipient = ticket_in_group(b"payee", 7).encode_to_vec();
         assert!(!wd.transfer(1, recipient));
         assert_eq!(wd.tokens.len(), 1, "no token is given up");
+    }
+
+    /// An epoch update for `epoch` committing to `bundle`, signed by `key`,
+    /// carrying the bundle if `carry`.
+    fn epoch_update_with(
+        key: &p256::ecdsa::SigningKey,
+        epoch: u64,
+        bundle: &ExtendedEpochData,
+        carry: bool,
+    ) -> EpochUpdate {
+        use briolette_proto::briolette::clerk::EpochData;
+        use p256::ecdsa::signature::Signer;
+        use p256::pkcs8::EncodePublicKey;
+        let data = EpochData {
+            epoch,
+            extended_epoch_data_hash: bundle.hash(),
+            ..Default::default()
+        };
+        let signature: p256::ecdsa::Signature = key.sign(&data.encode_to_vec());
+        EpochUpdate {
+            epoch_signature: signature.to_vec(),
+            signing_key: key.verifying_key().to_public_key_der().unwrap().as_bytes().to_vec(),
+            data: Some(data),
+            extended_data: carry.then(|| bundle.clone()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_wallet_takes_an_epoch_whose_bundle_it_holds_or_gets() {
+        use p256::pkcs8::EncodePublicKey;
+        let key = p256::ecdsa::SigningKey::random(&mut rand::rngs::OsRng);
+        let key_der = key.verifying_key().to_public_key_der().unwrap().as_bytes().to_vec();
+        let bundle = |n: u8| ExtendedEpochData {
+            epoch_signing_keys: vec![key_der.clone()],
+            mint_signing_keys: vec![vec![n]],
+            ..Default::default()
+        };
+        let update = |epoch, n, carry| epoch_update_with(&key, epoch, &bundle(n), carry);
+        let mut wd = WalletData::default();
+        // A wallet without the bundle can't take the epoch alone.
+        assert!(!wd.gossip_synchronize(&update(1, 0, false)));
+        assert!(wd.gossip_synchronize(&update(1, 0, true)));
+        assert_eq!(wd.epoch.mint_signing_keys, vec![vec![0]]);
+        assert_eq!(wd.epoch.bundle_hash, bundle(0).hash());
+        // Later epochs may leave out the bundle it holds; it keeps the whole
+        // update to pass on.
+        assert!(wd.gossip_synchronize(&update(2, 0, false)));
+        assert_eq!(wd.epoch.epoch, 2);
+        assert_eq!(
+            wd.epoch.epoch_update.as_ref().unwrap().extended_data,
+            Some(bundle(0))
+        );
+        // A new bundle comes with its epoch.
+        assert!(!wd.gossip_synchronize(&update(3, 1, false)));
+        assert!(wd.gossip_synchronize(&update(3, 1, true)));
+        assert_eq!(wd.epoch.mint_signing_keys, vec![vec![1]]);
+        // The wallet keeps the last MAX_BUNDLES bundles.
+        for n in 2..=MAX_BUNDLES as u8 {
+            assert!(wd.gossip_synchronize(&update(2 + n as u64, n, true)));
+        }
+        assert_eq!(wd.epoch.bundles.len(), MAX_BUNDLES);
+        assert!(wd.gossip_synchronize(&update(20, 1, false)));
+        assert!(!wd.gossip_synchronize(&update(21, 0, false)));
     }
 
     #[tokio::test(flavor = "multi_thread")]
