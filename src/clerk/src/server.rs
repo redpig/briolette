@@ -160,11 +160,6 @@ impl BrioletteClerk {
         // Check if the NAC and TTC group public keys are in our
         // trusted stack (in EpochUpdate::ExtendedEpochData.
         let eed = eu.clone().unwrap().extended_data.unwrap();
-        if eed.ttc_group_public_keys.contains(&request.ttc_public_key) == false {
-            return Err(BrioletteError {
-                code: BrioletteErrorCode::UnknownTokenTransferGroupPublicKey.into(),
-            });
-        }
         // Only NAC groups listed in the epoch may request tickets, and each
         // gets its own ticket lifetime.
         let Some(lifetime) =
@@ -187,6 +182,24 @@ impl BrioletteClerk {
         if request.known_epoch < ed.epoch {
             return Err(BrioletteError {
                 code: BrioletteErrorCode::EpochUpdateRequired.into(),
+            });
+        }
+        // The TTC group must be listed, and not retired by the epoch the
+        // tickets start in.
+        let ttc_groups: Vec<_> = eed
+            .ttc_group_public_keys
+            .iter()
+            .filter(|k| k.key == request.ttc_public_key)
+            .collect();
+        if ttc_groups.is_empty() {
+            return Err(BrioletteError {
+                code: BrioletteErrorCode::UnknownTokenTransferGroupPublicKey.into(),
+            });
+        }
+        if !ttc_groups.iter().any(|k| k.trusted_on(ed.epoch)) {
+            trace!("ticket request for a retired TTC group");
+            return Err(BrioletteError {
+                code: BrioletteErrorCode::RetiredGroupKey.into(),
             });
         }
 
@@ -431,13 +444,14 @@ mod tests {
     use briolette_proto::briolette::clerk::{
         EpochData, ExtendedEpochData, TicketRequest, TicketRequests,
     };
+    use briolette_proto::briolette::token::TrustedKey;
     use p256::SecretKey;
     use rand_core::OsRng;
 
     fn clerk_with(policies: Vec<GroupPolicy>, ttc_gpk: &[u8]) -> BrioletteClerk {
         let epoch_key = SecretKey::random(&mut OsRng);
         let extended_data = ExtendedEpochData {
-            ttc_group_public_keys: vec![ttc_gpk.to_vec()],
+            ttc_group_public_keys: vec![TrustedKey::current(ttc_gpk.to_vec())],
             group_policies: policies,
             ..Default::default()
         };
@@ -660,6 +674,44 @@ mod tests {
             let err = clerk.get_tickets_impl(&request).await.unwrap_err();
             assert_eq!(err.code, i32::from(expected), "group {group}");
         }
+    }
+
+    #[tokio::test]
+    async fn tickets_are_refused_for_a_retired_or_unknown_ttc_group() {
+        let ttc_gpk = b"ttc-group".to_vec();
+        let (nac_gpk, mut request) = signed_ticket_request(&ttc_gpk, &[0]);
+        request.known_epoch = 100;
+        let clerk = clerk_with(
+            vec![GroupPolicy {
+                nac_group_public_key: nac_gpk,
+                ticket_lifetime: 7,
+            }],
+            &ttc_gpk,
+        );
+        // The epoch is 100.
+        let retire = |until| {
+            let mut eu = clerk.epoch_update.write().unwrap();
+            let bundle = eu.as_mut().unwrap().extended_data.as_mut().unwrap();
+            bundle.ttc_group_public_keys[0].until = until;
+        };
+        let code = |request| {
+            let clerk = &clerk;
+            async move {
+                let err = clerk.get_tickets_impl(&request).await.unwrap_err();
+                BrioletteErrorCode::try_from(err.code).unwrap()
+            }
+        };
+        // Past the group check, the request is signed for epoch 0.
+        retire(101);
+        assert_eq!(code(request.clone()).await, BrioletteErrorCode::InvalidSignature);
+        retire(100);
+        assert_eq!(code(request.clone()).await, BrioletteErrorCode::RetiredGroupKey);
+        let mut unknown = request.clone();
+        unknown.ttc_public_key = b"another group".to_vec();
+        assert_eq!(
+            code(unknown).await,
+            BrioletteErrorCode::UnknownTokenTransferGroupPublicKey
+        );
     }
 
     /// A TTC member: its credential and secret key.

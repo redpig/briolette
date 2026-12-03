@@ -73,7 +73,11 @@ message ExtendedEpochData {
   //
   // Simulation and active data collection will be required to understand how long effective
   // propagation for a given deployment will take.
-  repeated bytes ttc_group_public_keys = 1;
+  //
+  // A retired group stays listed, with its retirement time, while its tickets last.
+  // 1 held the groups before they had retirement dates.
+  reserved 1;
+  repeated briolette.token.TrustedKey ttc_group_public_keys = 13;
   // Enable key rotation on epoch signatures.
   repeated bytes epoch_signing_keys = 2;
   // Ticket signing keys, before tickets were tokens.
@@ -98,8 +102,10 @@ message ExtendedEpochData {
   // them, each with its own lifetime, and every group policy gives one of
   // their lifetimes; wallets refuse a bundle that doesn't hold to that.
   repeated briolette.token.TicketClass ticket_classes = 9;
-  // The groups of the treasuries that issue ticket tokens.
-  repeated bytes treasury_group_public_keys = 10;
+  // The groups of the treasuries that issue ticket tokens. 10 held them
+  // before they had retirement dates.
+  reserved 10;
+  repeated briolette.token.TrustedKey treasury_group_public_keys = 14;
   // Double-spend challenges aren't published here: the epoch generator passes
   // them to the registrar, which closes each challenged NAC group in the same
   // epoch and serves the challenges to rejoining devices (ChallengesCall).

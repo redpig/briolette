@@ -97,14 +97,18 @@ message FieldSpec {
   bool required = 4;
 }
 
-// A mint key and when it was retired. A token the key signed is trusted only
-// if it is dated before `until`: a ticket token by its created_on, a coin by
-// the created_on of the ticket its base sends it to. A retired key stays
+// A trusted key and when it was retired: a mint key, or a group public key
+// of treasuries or of TTC credentials. A key is trusted only for tokens dated
+// before `until`: a ticket token by its created_on (for its mint key, its
+// treasury's group and its holder's group), a coin by the created_on of the
+// ticket its base sends it to (for its mint key). A transfer is signed by the
+// holder of a ticket, so it is dated by that ticket. A retired key stays
 // listed beside its replacement for as long as what it signed is in use.
 // Backdating with a retired key is bounded: a ticket must be current, so its
 // created_on is within one lifetime of now.
 message TrustedKey {
-  // The key's public key (DER).
+  // The public key: DER for a mint key, the encoded group public key for a
+  // group.
   bytes key = 1;
   // When the key was retired (seconds since 1970); 0 while it is in use.
   uint64 until = 2;

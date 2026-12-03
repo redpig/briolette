@@ -42,11 +42,14 @@ impl TrustedKey {
 }
 
 /// What a verifier trusts for ticket tokens: each lifetime class's mint
-/// keys, and the groups of the treasuries that issue them.
+/// keys, the groups of the treasuries that issue them, and the TTC groups of
+/// their holders. A ticket is dated by its created_on, and each key must be
+/// trusted on that date.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TicketTrust {
     pub classes: Vec<TicketClass>,
-    pub treasury_group_public_keys: Vec<Vec<u8>>,
+    pub treasury_group_public_keys: Vec<TrustedKey>,
+    pub ttc_group_public_keys: Vec<TrustedKey>,
 }
 
 pub trait TokenVerify {
@@ -55,11 +58,11 @@ pub trait TokenVerify {
     ///   created_on of the ticket the base sends it to;
     /// - every ticket it names is a valid ticket token (under `tickets`)
     ///   that it carries, and is current;
-    /// - every transfer is signed by the holder of the ticket before it;
+    /// - every transfer is signed by the holder of the ticket before it, in
+    ///   that holder's TTC group;
     /// - its value never grows.
     fn verify(
         &self,
-        group_public_key: &Vec<u8>,
         trusted_mints: &[TrustedKey],
         tickets: &TicketTrust,
     ) -> Result<bool, BrioletteErrorCode>;
@@ -68,11 +71,10 @@ pub trait TokenVerify {
 impl TokenVerify for Token {
     fn verify(
         &self,
-        group_public_key: &Vec<u8>,
         trusted_mints: &[TrustedKey],
         tickets: &TicketTrust,
     ) -> Result<bool, BrioletteErrorCode> {
-        self.verify_chain(group_public_key, trusted_mints, tickets, true)
+        self.verify_chain(trusted_mints, tickets, true)
     }
 }
 
@@ -81,16 +83,14 @@ impl Token {
     /// current, for evidence that outlives them.
     pub fn verify_signatures(
         &self,
-        group_public_key: &Vec<u8>,
         trusted_mints: &[TrustedKey],
         tickets: &TicketTrust,
     ) -> Result<bool, BrioletteErrorCode> {
-        self.verify_chain(group_public_key, trusted_mints, tickets, false)
+        self.verify_chain(trusted_mints, tickets, false)
     }
 
     fn verify_chain(
         &self,
-        group_public_key: &Vec<u8>,
         trusted_mints: &[TrustedKey],
         tickets: &TicketTrust,
         check_time: bool,
@@ -117,12 +117,12 @@ impl Token {
             .ok_or(BrioletteErrorCode::InvalidTicketToken)?
             .created_on;
         base.check_base(descriptor, trusted_mints, minted_on)?;
-        let mut holder = self.recipient_holder(base, group_public_key, tickets, check_time)?;
+        let mut holder = self.recipient_holder(base, tickets, check_time)?;
         // 2. Each transfer: signed by the holder of the ticket before it.
         let mut last_signature = &base.signature;
         for history in self.history.iter() {
-            let next = self.recipient_holder(history, group_public_key, tickets, check_time)?;
-            if !history.signed_by(&holder, last_signature, group_public_key) {
+            let next = self.recipient_holder(history, tickets, check_time)?;
+            if !history.signed_by(&holder.credential, last_signature, &holder.group_public_key) {
                 return Err(BrioletteErrorCode::InvalidHistorySignature);
             }
             last_signature = &history.signature;
@@ -135,22 +135,17 @@ impl Token {
         return Ok(true);
     }
 
-    /// The holder's credential of the ticket that `entry` transfers the coin
-    /// to, after checking the ticket token. With `check_time`, the ticket
-    /// must be current.
+    /// The holder of the ticket that `entry` transfers the coin to, after
+    /// checking the ticket token. With `check_time`, the ticket must be
+    /// current.
     fn recipient_holder(
         &self,
         entry: &History,
-        group_public_key: &Vec<u8>,
         tickets: &TicketTrust,
         check_time: bool,
-    ) -> Result<Vec<u8>, BrioletteErrorCode> {
+    ) -> Result<TicketHolder, BrioletteErrorCode> {
         let ticket = self.recipient_ticket(entry)?;
-        let holder = ticket.verify_ticket(
-            &tickets.classes,
-            &tickets.treasury_group_public_keys,
-            std::slice::from_ref(group_public_key),
-        )?;
+        let holder = ticket.verify_ticket(tickets)?;
         if check_time {
             ticket.ticket_is_current(Utc::now().timestamp() as u64)?;
         }
@@ -595,22 +590,17 @@ impl Token {
         Some(ticket.created_on + ticket.lifetime as u64 * EPOCH_SECONDS as u64)
     }
 
-    /// Checks an issued ticket token and returns its holder's credential:
-    /// - it is a ticket, minted by a mint key of the class for its lifetime
-    ///   that is trusted on its created_on;
+    /// Checks an issued ticket token under `trust` and returns its holder.
+    /// Every key must be trusted on the ticket's created_on:
+    /// - it is a ticket, minted by a mint key of the class for its lifetime;
     /// - it was issued by the treasury it was minted to, whose credential is
-    ///   in one of `treasury_group_public_keys`;
-    /// - the holder's credential is in one of `ttc_group_public_keys`;
+    ///   in one of the treasury groups;
+    /// - the holder's credential is in one of the TTC groups;
     /// - every amendment is signed by the holder, to the same credential.
     ///
     /// Whether the ticket is current is checked separately, with
-    /// ticket_expires_on().
-    pub fn verify_ticket(
-        &self,
-        ticket_classes: &[TicketClass],
-        treasury_group_public_keys: &[Vec<u8>],
-        ttc_group_public_keys: &[Vec<u8>],
-    ) -> Result<Vec<u8>, BrioletteErrorCode> {
+    /// ticket_is_current().
+    pub fn verify_ticket(&self, trust: &TicketTrust) -> Result<TicketHolder, BrioletteErrorCode> {
         let invalid = BrioletteErrorCode::InvalidTicketToken;
         let missing = BrioletteErrorCode::InvalidMissingFields;
         let descriptor = self.descriptor.as_ref().ok_or(missing)?;
@@ -627,7 +617,8 @@ impl Token {
             .recipient_credential()
             .filter(|c| !c.is_empty())
             .ok_or(invalid)?;
-        let mint_keys: Vec<TrustedKey> = ticket_classes
+        let mint_keys: Vec<TrustedKey> = trust
+            .classes
             .iter()
             .filter(|c| c.lifetime == ticket.lifetime)
             .flat_map(|c| c.mint_keys.iter().cloned())
@@ -649,18 +640,14 @@ impl Token {
             .and_then(|t| t.recipient_credential())
             .filter(|c| !c.is_empty())
             .ok_or(invalid)?;
-        let by_treasury = treasury_group_public_keys
-            .iter()
-            .any(|g| issue.signed_by(treasury, &base.signature, g));
-        if !by_treasury {
-            return Err(BrioletteErrorCode::InvalidHistorySignature);
-        }
-        let Some(ttc_group) = ttc_group_public_keys
-            .iter()
-            .find(|g| v0::credential_in_group(holder, g))
-        else {
-            return Err(BrioletteErrorCode::CredentialInvalidForGroup);
-        };
+        trusted_group(&trust.treasury_group_public_keys, ticket.created_on, |g| {
+            issue.signed_by(treasury, &base.signature, g)
+        })?
+        .ok_or(BrioletteErrorCode::InvalidHistorySignature)?;
+        let ttc_group = trusted_group(&trust.ttc_group_public_keys, ticket.created_on, |g| {
+            v0::credential_in_group(holder, g)
+        })?
+        .ok_or(BrioletteErrorCode::CredentialInvalidForGroup)?;
 
         // Amendments: by the holder, to the same credential.
         let mut previous = &issue.signature;
@@ -674,8 +661,40 @@ impl Token {
             }
             previous = &entry.signature;
         }
-        Ok(holder.clone())
+        Ok(TicketHolder {
+            credential: holder.clone(),
+            group_public_key: ttc_group.clone(),
+        })
     }
+}
+
+/// A ticket's holder: their credential, and the TTC group it is in.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TicketHolder {
+    pub credential: Vec<u8>,
+    pub group_public_key: Vec<u8>,
+}
+
+/// The first of `groups` for which `holds` is true, if that group is trusted
+/// on `date`: Ok(None) if it holds for none, and RetiredGroupKey if it holds
+/// only for groups retired by `date`.
+fn trusted_group<'a>(
+    groups: &'a [TrustedKey],
+    date: u64,
+    holds: impl Fn(&Vec<u8>) -> bool,
+) -> Result<Option<&'a Vec<u8>>, BrioletteErrorCode> {
+    let mut retired = false;
+    for group in groups.iter().filter(|g| holds(&g.key)) {
+        if group.trusted_on(date) {
+            return Ok(Some(&group.key));
+        }
+        retired = true;
+    }
+    if retired {
+        trace!("group retired before {date}");
+        return Err(BrioletteErrorCode::RetiredGroupKey);
+    }
+    Ok(None)
 }
 
 /// The built-in schemas and their fields' tags. A schema's ID is the hash of
@@ -959,19 +978,12 @@ impl DoubleSpendEvidence {
     /// they expire.
     pub fn verify(
         &self,
-        ttc_group_public_keys: &[Vec<u8>],
         mint_signing_keys: &[TrustedKey],
         tickets: &TicketTrust,
     ) -> Result<Vec<u8>, BrioletteErrorCode> {
         let invalid = BrioletteErrorCode::InvalidDoubleSpendEvidence;
         let ticket = self.ticket.as_ref().ok_or(invalid)?;
-        let credential = ticket
-            .verify_ticket(
-                &tickets.classes,
-                &tickets.treasury_group_public_keys,
-                ttc_group_public_keys,
-            )
-            .map_err(|_| invalid)?;
+        let holder = ticket.verify_ticket(tickets).map_err(|_| invalid)?;
 
         // Each conflicting entry is signed under the ticket's credential with
         // the basename, which makes them all carry the same pseudonym. Where
@@ -980,10 +992,7 @@ impl DoubleSpendEvidence {
             return Err(invalid);
         }
         for entry in &self.conflicting {
-            let signed = ttc_group_public_keys
-                .iter()
-                .any(|gpk| entry.signed_by(&credential, &self.basename, gpk));
-            if !signed {
+            if !entry.signed_by(&holder.credential, &self.basename, &holder.group_public_key) {
                 return Err(invalid);
             }
         }
@@ -1014,12 +1023,7 @@ impl DoubleSpendEvidence {
             return Ok(pseudonym);
         }
         let prefix = self.prefix.as_ref().ok_or(invalid)?;
-        let verified = ttc_group_public_keys.iter().any(|gpk| {
-            prefix
-                .verify_signatures(gpk, mint_signing_keys, tickets)
-                .is_ok()
-        });
-        if !verified {
+        if prefix.verify_signatures(mint_signing_keys, tickets).is_err() {
             return Err(invalid);
         }
         // The prefix must end with the transfer to the ticket, whose signature
@@ -1340,14 +1344,18 @@ pub mod test_support {
             vec![TrustedKey::current(der(&self.mint))]
         }
 
-        /// The ticket class and treasury group these authorities use.
-        pub fn ticket_trust(&self) -> TicketTrust {
+        /// The ticket class and treasury group these authorities use, for
+        /// holders in the TTC group `ttc_group_public_key`.
+        pub fn ticket_trust(&self, ttc_group_public_key: &[u8]) -> TicketTrust {
             TicketTrust {
                 classes: vec![TicketClass {
                     lifetime: TICKET_LIFETIME,
                     mint_keys: vec![TrustedKey::current(der(&self.ticket_mint))],
                 }],
-                treasury_group_public_keys: vec![self.treasury_group_public_key.clone()],
+                treasury_group_public_keys: vec![TrustedKey::current(
+                    self.treasury_group_public_key.clone(),
+                )],
+                ttc_group_public_keys: vec![TrustedKey::current(ttc_group_public_key.to_vec())],
             }
         }
 
@@ -1506,8 +1514,13 @@ mod evidence_tests {
             self.authorities.mint_keys()
         }
 
+        /// The authorities' tickets, for holders in the TTC group, listed
+        /// after another group, so the holder's group must be found.
         fn ticket_trust(&self) -> TicketTrust {
-            self.authorities.ticket_trust()
+            let mut trust = self.authorities.ticket_trust(&self.gpk);
+            let other = self.authorities.treasury_group_public_key.clone();
+            trust.ttc_group_public_keys.insert(0, TrustedKey::current(other));
+            trust
         }
 
         /// A TTC member: its credential and secret key.
@@ -1561,7 +1574,7 @@ mod evidence_tests {
         }
 
         fn verify(&self, evidence: &DoubleSpendEvidence) -> Result<Vec<u8>, BrioletteErrorCode> {
-            evidence.verify(&[self.keys.gpk.clone()], &self.keys.mint_keys(), &self.keys.ticket_trust())
+            evidence.verify(&self.keys.mint_keys(), &self.keys.ticket_trust())
         }
 
         fn to(&self, nonce: &[u8]) -> Token {
@@ -1666,7 +1679,7 @@ mod evidence_tests {
             evidence: Some(evidence),
         };
         let proven = |c: &DoubleSpendChallenge| {
-            c.is_proven(&[s.keys.gpk.clone()], &s.keys.mint_keys(), &s.keys.ticket_trust())
+            c.is_proven(&s.keys.mint_keys(), &s.keys.ticket_trust())
         };
         assert!(proven(&challenge));
         // The challenge must ask about the basename and pseudonym the evidence
@@ -1790,11 +1803,20 @@ mod ticket_tests {
         }
 
         fn verify(&self, ticket: &Token) -> Result<Vec<u8>, BrioletteErrorCode> {
-            ticket.verify_ticket(
-                &self.classes,
-                &[self.treasuries.gpk.clone()],
-                &[self.ttc.gpk.clone()],
-            )
+            ticket.verify_ticket(&self.trust()).map(|h| h.credential)
+        }
+
+        /// The class, the treasury group, and the TTC group listed after
+        /// another group, so the holder's group must be found.
+        fn trust(&self) -> TicketTrust {
+            TicketTrust {
+                classes: self.classes.clone(),
+                treasury_group_public_keys: vec![TrustedKey::current(self.treasuries.gpk.clone())],
+                ttc_group_public_keys: vec![
+                    TrustedKey::current(self.treasuries.gpk.clone()),
+                    TrustedKey::current(self.ttc.gpk.clone()),
+                ],
+            }
         }
     }
 
@@ -1871,6 +1893,27 @@ mod ticket_tests {
         assert_eq!(s.verify(&ticket), Err(BrioletteErrorCode::RetiredMintKey));
     }
 
+    #[test]
+    fn a_retired_group_trusts_only_tickets_created_before_it_retired() {
+        let s = setup();
+        // Created on 1_000.
+        let ticket = s.issued();
+        for treasury in [true, false] {
+            let retired_on = |until| {
+                let mut trust = s.trust();
+                let groups = if treasury {
+                    &mut trust.treasury_group_public_keys
+                } else {
+                    &mut trust.ttc_group_public_keys
+                };
+                groups.last_mut().unwrap().until = until;
+                ticket.verify_ticket(&trust).map(|h| h.credential)
+            };
+            assert_eq!(retired_on(1_001), Ok(s.holder_credential.clone()));
+            assert_eq!(retired_on(1_000), Err(BrioletteErrorCode::RetiredGroupKey));
+        }
+    }
+
     /// Sets a ticket token's uint field `tag` to `value`.
     fn set_uint(ticket: &mut Token, tag: u32, value: u64) {
         match ticket.descriptor.as_mut().unwrap().field_mut(tag) {
@@ -1890,7 +1933,9 @@ mod ticket_tests {
         assert_eq!(s.verify(&ticket), Err(BrioletteErrorCode::InvalidHistorySignature));
         // The treasury must be in a treasury group.
         let ticket = s.issued();
-        let wrong_group = ticket.verify_ticket(&s.classes, &[s.ttc.gpk.clone()], &[s.ttc.gpk.clone()]);
+        let mut trust = s.trust();
+        trust.treasury_group_public_keys = vec![TrustedKey::current(s.ttc.gpk.clone())];
+        let wrong_group = ticket.verify_ticket(&trust);
         assert_eq!(wrong_group, Err(BrioletteErrorCode::InvalidHistorySignature));
         // The holder's credential must be in the TTC group.
         let mut ticket = s.minted(LIFETIME);
@@ -2102,11 +2147,12 @@ mod coin_tests {
         }
 
         fn verify(&self, coin: &Token) -> Result<bool, BrioletteErrorCode> {
-            coin.verify(
-                &self.alice.gpk,
-                &self.authorities.mint_keys(),
-                &self.authorities.ticket_trust(),
-            )
+            coin.verify(&self.authorities.mint_keys(), &self.trust())
+        }
+
+        /// The authorities' tickets, for holders in Alice and Bob's group.
+        fn trust(&self) -> TicketTrust {
+            self.authorities.ticket_trust(&self.alice.gpk)
         }
 
         /// A coin minted to Alice and transferred to Bob.
@@ -2145,7 +2191,7 @@ mod coin_tests {
         // A ticket from a class the verifier doesn't trust.
         let other = Authorities::new();
         assert_eq!(
-            coin.verify(&s.alice.gpk, &s.authorities.mint_keys(), &other.ticket_trust()),
+            coin.verify(&s.authorities.mint_keys(), &other.ticket_trust(&s.alice.gpk)),
             Err(BrioletteErrorCode::UnknownMintPublicKey)
         );
         // An expired ticket fails, though its signatures still check.
@@ -2153,7 +2199,7 @@ mod coin_tests {
         expired.transfer(&s.current_ticket(&s.bob), s.alice.secret_key.clone()).unwrap();
         assert_eq!(s.verify(&expired), Err(BrioletteErrorCode::TicketExpired));
         assert_eq!(
-            expired.verify_signatures(&s.alice.gpk, &s.authorities.mint_keys(), &s.authorities.ticket_trust()),
+            expired.verify_signatures(&s.authorities.mint_keys(), &s.trust()),
             Ok(true)
         );
         // A ticket that starts in the future.
@@ -2177,7 +2223,7 @@ mod coin_tests {
             keys
         };
         let verify = |keys: &[TrustedKey]| {
-            coin.verify(&s.alice.gpk, keys, &s.authorities.ticket_trust())
+            coin.verify(keys, &s.trust())
         };
         assert_eq!(verify(&retired_on(minted_on + 1)), Ok(true));
         assert_eq!(
@@ -2188,6 +2234,36 @@ mod coin_tests {
         let mut rotated = retired_on(minted_on);
         rotated.extend(Authorities::new().mint_keys());
         assert_eq!(verify(&rotated), Err(BrioletteErrorCode::RetiredMintKey));
+    }
+
+    #[test]
+    fn a_coin_passes_between_holders_in_a_retired_group_and_its_replacement() {
+        let s = setup();
+        let (mut isk, mut gpk) = (vec![], vec![]);
+        assert!(v0::generate_issuer_keypair(&mut isk, &mut gpk));
+        let carol = member(&(isk, gpk), b"carol");
+        // Alice and Bob's group is retired after Alice's ticket starts, and
+        // Carol is in its replacement.
+        let minted_on = Setup::now() - 100;
+        let mut trust = s.trust();
+        trust.ttc_group_public_keys[0].until = minted_on + 1;
+        trust.ttc_group_public_keys.push(TrustedKey::current(carol.gpk.clone()));
+        let alice = s.authorities.ticket_at(&s.alice.credential, minted_on);
+        let carols = s.authorities.ticket_at(&carol.credential, Setup::now());
+        let mut coin = s.authorities.mint(3, &alice);
+        coin.transfer(&carols, s.alice.secret_key.clone()).unwrap();
+        let verify = |coin: &Token| coin.verify(&s.authorities.mint_keys(), &trust);
+        assert_eq!(verify(&coin), Ok(true));
+        // Carol signs in her own group.
+        let mut onward = coin.clone();
+        let alices_next = s.authorities.ticket_at(&s.alice.credential, minted_on);
+        onward.transfer(&alices_next, carol.secret_key.clone()).unwrap();
+        assert_eq!(verify(&onward), Ok(true));
+        // Bob's ticket starts after the retirement.
+        let mut late = coin.clone();
+        late.transfer(&s.current_ticket(&s.bob), carol.secret_key.clone())
+            .unwrap();
+        assert_eq!(verify(&late), Err(BrioletteErrorCode::RetiredGroupKey));
     }
 
     #[test]
@@ -2319,7 +2395,7 @@ mod schema_tests {
             base: Some(History::default()),
             ..Default::default()
         };
-        let refused = |t: &Token| t.verify(&vec![], &vec![], &TicketTrust::default());
+        let refused = |t: &Token| t.verify(&[], &TicketTrust::default());
         assert_eq!(refused(&token), Err(BrioletteErrorCode::UnknownTokenSchema));
         token.descriptor.as_mut().unwrap().schema = b"unknown".to_vec();
         assert_eq!(refused(&token), Err(BrioletteErrorCode::UnknownTokenSchema));

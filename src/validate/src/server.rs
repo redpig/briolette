@@ -87,7 +87,6 @@ impl BrioletteValidate {
         let tickets = extended_data.ticket_trust();
         for token in request.tokens.iter() {
             token.verify(
-                &extended_data.ttc_group_public_keys[0],
                 &extended_data.mint_signing_keys,
                 &tickets,
             )?;

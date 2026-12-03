@@ -117,7 +117,7 @@ async fn make_epoch_update(args: &Args, previous: Option<EpochUpdate>) -> EpochU
     }
     let (_, treasury_gpk) =
         tickets::treasury_issuer(&args.ticket_dir).expect("could not read the treasury issuer");
-    eed.treasury_group_public_keys.push(treasury_gpk);
+    eed.treasury_group_public_keys.push(TrustedKey::current(treasury_gpk));
     // We need to establish trust
     let mint_pk_in =
         std::fs::read(&args.mint_public_key).expect("Please generate Mint keys before running!");
@@ -126,7 +126,7 @@ async fn make_epoch_update(args: &Args, previous: Option<EpochUpdate>) -> EpochU
     // Now load in a TTC gpk
     let ttc_gpk = std::fs::read(&args.ttc_group_public_key)
         .expect("Please generate wallet group keys before running!");
-    eed.ttc_group_public_keys.push(ttc_gpk);
+    eed.ttc_group_public_keys.push(TrustedKey::current(ttc_gpk));
 
     // Add the service URIs
     // TODO(redpig): Populate via config server message or commandline args

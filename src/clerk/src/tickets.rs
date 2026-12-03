@@ -132,7 +132,7 @@ pub fn ticket_trust(dir: &Path) -> io::Result<TicketTrust> {
     }
     trust.classes.sort_by_key(|c| c.lifetime);
     if let Ok(gpk) = std::fs::read(dir.join("treasury_issuer.gpk")) {
-        trust.treasury_group_public_keys.push(gpk);
+        trust.treasury_group_public_keys.push(TrustedKey::current(gpk));
     }
     Ok(trust)
 }
@@ -236,7 +236,7 @@ mod tests {
     fn minted_stock_issues_verifiable_tickets_once() {
         let dir = temp_dir();
         assert_eq!(mint_stock(&dir, 7, 1_000, &[0, 3], 2).unwrap(), 4);
-        let trust = ticket_trust(&dir).unwrap();
+        let mut trust = ticket_trust(&dir).unwrap();
         assert_eq!(trust.classes.len(), 1);
         assert_eq!(trust.classes[0].lifetime, 7);
         assert_eq!(trust.treasury_group_public_keys.len(), 1);
@@ -248,16 +248,15 @@ mod tests {
         let (mut sk, mut pk, mut credential, mut signature) = (vec![], vec![], vec![], vec![]);
         assert!(v0::generate_wallet_keypair(&nonce, &mut sk, &mut pk));
         assert!(v0::issue_credential(&pk, &isk, &nonce, &mut credential, &mut signature));
+        trust.ttc_group_public_keys.push(TrustedKey::current(gpk));
 
         let (_, treasury_sk) = treasury(&dir, 7).unwrap();
         let mut ids = vec![];
         for _ in 0..2 {
             let mut ticket = take_from_stock(&dir, 7, 1_000, 3).unwrap().unwrap();
             ticket.issue_ticket(&credential, &treasury_sk).unwrap();
-            let holder = ticket
-                .verify_ticket(&trust.classes, &trust.treasury_group_public_keys, &[gpk.clone()])
-                .unwrap();
-            assert_eq!(holder, credential);
+            let holder = ticket.verify_ticket(&trust).unwrap();
+            assert_eq!(holder.credential, credential);
             let data = ticket.descriptor.as_ref().unwrap().ticket().unwrap();
             assert_eq!((data.group_number, data.lifetime, data.created_on), (3, 7, 1_000));
             ids.push(ticket.id());

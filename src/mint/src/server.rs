@@ -106,18 +106,15 @@ impl BrioletteMint {
         // 3. Verify the ticket: a ticket token, issued to a credential in a
         //    known TTC group, and current.
         let ticket = request.ticket.clone().unwrap();
-        let trust = briolette_clerk::tickets::ticket_trust(&self.ticket_dir).map_err(|e| {
+        let mut trust = briolette_clerk::tickets::ticket_trust(&self.ticket_dir).map_err(|e| {
             error!("could not read the ticket classes: {e}");
             BrioletteError {
                 code: BrioletteErrorCode::InvalidServerState.into(),
             }
         })?;
+        trust.ttc_group_public_keys = vec![token::TrustedKey::current(self.ttc_group_public_key.clone())];
         let checked = ticket
-            .verify_ticket(
-                &trust.classes,
-                &trust.treasury_group_public_keys,
-                std::slice::from_ref(&self.ttc_group_public_key),
-            )
+            .verify_ticket(&trust)
             .and_then(|_| ticket.ticket_is_current(chrono::Utc::now().timestamp() as u64));
         if let Err(code) = checked {
             trace!("the recipient's ticket isn't valid: {:?}", code);
