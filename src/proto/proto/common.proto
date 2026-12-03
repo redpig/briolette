@@ -72,6 +72,7 @@ enum ErrorCode {
   TICKET_ISSUED_TWICE = 119;
   TICKET_STOCK_EXHAUSTED = 120;
   INVALID_TICKET_CLASSES = 121;
+  RETIRED_MINT_KEY = 122;
 }
 message Error {
     ErrorCode code = 1;

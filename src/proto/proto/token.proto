@@ -97,11 +97,25 @@ message FieldSpec {
   bool required = 4;
 }
 
+// A mint key and when it was retired. A token the key signed is trusted only
+// if it is dated before `until`: a ticket token by its created_on, a coin by
+// the created_on of the ticket its base sends it to. A retired key stays
+// listed beside its replacement for as long as what it signed is in use.
+// Backdating with a retired key is bounded: a ticket must be current, so its
+// created_on is within one lifetime of now.
+message TrustedKey {
+  // The key's public key (DER).
+  bytes key = 1;
+  // When the key was retired (seconds since 1970); 0 while it is in use.
+  uint64 until = 2;
+}
+
 // The ticket mint keys for one ticket lifetime. A ticket token minted by one
 // of them must carry that lifetime.
 message TicketClass {
   uint32 lifetime = 1;
-  repeated bytes mint_keys = 2;
+  repeated TrustedKey mint_keys = 3;
+  reserved 2;
 }
 
 message Tag {

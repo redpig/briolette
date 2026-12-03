@@ -78,8 +78,9 @@ message ExtendedEpochData {
   repeated bytes epoch_signing_keys = 2;
   // Ticket signing keys, before tickets were tokens.
   reserved 3;
-  // Enable management of trusted mints.
-  repeated bytes mint_signing_keys = 4;
+  // The coin mint keys. 4 held them before they had retirement dates.
+  reserved 4;
+  repeated briolette.token.TrustedKey mint_signing_keys = 12;
   // How long epochs are expected to last: advice on when to look for the
   // next one, not a commitment. An epoch begins when the clerk publishes it.
   uint64 epoch_seconds = 5;

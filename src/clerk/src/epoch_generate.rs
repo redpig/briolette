@@ -18,7 +18,7 @@ use briolette_proto::briolette::clerk::{
 };
 use briolette_clerk::server::double_spend_challenges;
 use briolette_clerk::tickets;
-use briolette_proto::briolette::token::TicketClass;
+use briolette_proto::briolette::token::{TicketClass, TrustedKey};
 use briolette_proto::briolette::registrar::registrar_client::RegistrarClient;
 use briolette_proto::briolette::registrar::{NacGroupsRequest, SecurityLevel};
 use briolette_proto::briolette::tokenmap::revocation_data_request::Select;
@@ -105,12 +105,14 @@ async fn make_epoch_update(args: &Args, previous: Option<EpochUpdate>) -> EpochU
             .expect("could not read or generate a ticket mint key");
         eed.ticket_classes.push(TicketClass {
             lifetime,
-            mint_keys: vec![mint_key
-                .verifying_key()
-                .to_public_key_der()
-                .unwrap()
-                .as_bytes()
-                .to_vec()],
+            mint_keys: vec![TrustedKey::current(
+                mint_key
+                    .verifying_key()
+                    .to_public_key_der()
+                    .unwrap()
+                    .as_bytes()
+                    .to_vec(),
+            )],
         });
     }
     let (_, treasury_gpk) =
@@ -119,7 +121,7 @@ async fn make_epoch_update(args: &Args, previous: Option<EpochUpdate>) -> EpochU
     // We need to establish trust
     let mint_pk_in =
         std::fs::read(&args.mint_public_key).expect("Please generate Mint keys before running!");
-    eed.mint_signing_keys.push(mint_pk_in);
+    eed.mint_signing_keys.push(TrustedKey::current(mint_pk_in));
 
     // Now load in a TTC gpk
     let ttc_gpk = std::fs::read(&args.ttc_group_public_key)

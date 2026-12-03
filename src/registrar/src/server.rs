@@ -20,7 +20,7 @@ use briolette_proto::briolette::registrar::{
     NacGroupsReply, NacGroupsRequest, RegisterReply, RegisterRequest, RejoinReply, RejoinRequest,
     SecurityLevel, Signature,
 };
-use briolette_proto::briolette::token::TicketTrust;
+use briolette_proto::briolette::token::{TicketTrust, TrustedKey};
 use briolette_proto::briolette::Version;
 use briolette_proto::briolette::{Error as BrioletteError, ErrorCode as BrioletteErrorCode};
 
@@ -546,7 +546,7 @@ impl BrioletteRegistrar {
     pub fn nac_groups_call_impl(
         &self,
         request: &NacGroupsRequest,
-        mint_signing_keys: &Vec<Vec<u8>>,
+        mint_signing_keys: &[TrustedKey],
         tickets: &TicketTrust,
     ) -> Result<NacGroupsReply, BrioletteError> {
         let now = now_seconds();

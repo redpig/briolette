@@ -120,11 +120,12 @@ pub struct Epoch {
     ttc_group_public_keys: Vec<Vec<u8>>,
     epoch_signing_keys: Vec<Vec<u8>>,
     // The ticket classes (lifetime, mint keys) and the treasuries' groups.
+    // Mint keys are kept as (key, until), as in token::TrustedKey.
     #[serde(default)]
-    ticket_classes: Vec<(u32, Vec<Vec<u8>>)>,
+    ticket_classes: Vec<(u32, Vec<(Vec<u8>, u64)>)>,
     #[serde(default)]
     treasury_group_public_keys: Vec<Vec<u8>>,
-    mint_signing_keys: Vec<Vec<u8>>,
+    mint_signing_keys: Vec<(Vec<u8>, u64)>,
     // The NAC groups whose members may request tickets, each with the
     // lifetime of its tickets. A wallet whose group isn't listed rejoins.
     #[serde(default)]
@@ -140,6 +141,21 @@ pub struct Epoch {
 
 /// How many trust bundles a wallet keeps.
 const MAX_BUNDLES: usize = 8;
+
+/// Mint keys as the wallet keeps them: (key, until).
+fn kept_keys(keys: &[token::TrustedKey]) -> Vec<(Vec<u8>, u64)> {
+    keys.iter().map(|k| (k.key.clone(), k.until)).collect()
+}
+
+/// Mint keys the wallet keeps, as token::TrustedKey.
+fn trusted_keys(keys: &[(Vec<u8>, u64)]) -> Vec<token::TrustedKey> {
+    keys.iter()
+        .map(|(key, until)| token::TrustedKey {
+            key: key.clone(),
+            until: *until,
+        })
+        .collect()
+}
 
 /// The entry for a ticket the clerk issued for `asked`, if the wallet can
 /// take it: a valid ticket token issued to the credential and group asked
@@ -207,10 +223,10 @@ impl Epoch {
         self.ticket_classes = bundle
             .ticket_classes
             .iter()
-            .map(|c| (c.lifetime, c.mint_keys.clone()))
+            .map(|c| (c.lifetime, kept_keys(&c.mint_keys)))
             .collect();
         self.treasury_group_public_keys = bundle.treasury_group_public_keys.clone();
-        self.mint_signing_keys = bundle.mint_signing_keys.clone();
+        self.mint_signing_keys = kept_keys(&bundle.mint_signing_keys);
         self.group_policies = bundle
             .group_policies
             .iter()
@@ -233,11 +249,16 @@ impl Epoch {
                 .iter()
                 .map(|(lifetime, mint_keys)| token::TicketClass {
                     lifetime: *lifetime,
-                    mint_keys: mint_keys.clone(),
+                    mint_keys: trusted_keys(mint_keys),
                 })
                 .collect(),
             treasury_group_public_keys: self.treasury_group_public_keys.clone(),
         }
+    }
+
+    /// The coin mint keys the epoch trusts.
+    pub fn mint_keys(&self) -> Vec<token::TrustedKey> {
+        trusted_keys(&self.mint_signing_keys)
     }
 }
 
@@ -561,7 +582,7 @@ impl Wallet for WalletData {
         let unproven = challenges.iter().any(|c| {
             !c.is_proven(
                 &self.epoch.ttc_group_public_keys,
-                &self.epoch.mint_signing_keys,
+                &self.epoch.mint_keys(),
                 &self.epoch.ticket_trust(),
             )
         });
@@ -737,7 +758,7 @@ impl Wallet for WalletData {
         for token in tokens.iter() {
             if let Err(e) = token.verify(
                 self.transfer_credential.group_public_key.as_ref().unwrap(),
-                &self.epoch.mint_signing_keys,
+                &self.epoch.mint_keys(),
                 &self.epoch.ticket_trust(),
             ) {
                 error!("invalid token: {:?}", e);
@@ -1468,7 +1489,10 @@ mod tests {
         let key_der = key.verifying_key().to_public_key_der().unwrap().as_bytes().to_vec();
         let bundle = |n: u8| ExtendedEpochData {
             epoch_signing_keys: vec![key_der.clone()],
-            mint_signing_keys: vec![vec![n]],
+            mint_signing_keys: vec![token::TrustedKey {
+                key: vec![n],
+                until: n as u64,
+            }],
             ..Default::default()
         };
         let update = |epoch, n, carry| epoch_update_with(&key, epoch, &bundle(n), carry);
@@ -1476,7 +1500,7 @@ mod tests {
         // A wallet without the bundle can't take the epoch alone.
         assert!(!wd.gossip_synchronize(&update(1, 0, false)));
         assert!(wd.gossip_synchronize(&update(1, 0, true)));
-        assert_eq!(wd.epoch.mint_signing_keys, vec![vec![0]]);
+        assert_eq!(wd.epoch.mint_signing_keys, vec![(vec![0], 0)]);
         assert_eq!(wd.epoch.bundle_hash, bundle(0).hash());
         // Later epochs may leave out the bundle it holds; it keeps the whole
         // update to pass on.
@@ -1489,7 +1513,8 @@ mod tests {
         // A new bundle comes with its epoch.
         assert!(!wd.gossip_synchronize(&update(3, 1, false)));
         assert!(wd.gossip_synchronize(&update(3, 1, true)));
-        assert_eq!(wd.epoch.mint_signing_keys, vec![vec![1]]);
+        assert_eq!(wd.epoch.mint_signing_keys, vec![(vec![1], 1)]);
+        assert_eq!(wd.epoch.mint_keys(), bundle(1).mint_signing_keys);
         // The wallet keeps the last MAX_BUNDLES bundles.
         for n in 2..=MAX_BUNDLES as u8 {
             assert!(wd.gossip_synchronize(&update(2 + n as u64, n, true)));
@@ -1717,7 +1742,7 @@ mod tests {
             Ok(true),
             t.verify(
                 wd.transfer_credential.group_public_key.as_ref().unwrap(),
-                &wd.epoch.mint_signing_keys,
+                &wd.epoch.mint_keys(),
                 &wd.epoch.ticket_trust()
             )
         );
@@ -1764,7 +1789,7 @@ mod tests {
             Ok(true),
             t2.verify(
                 wd.transfer_credential.group_public_key.as_ref().unwrap(),
-                &wd.epoch.mint_signing_keys,
+                &wd.epoch.mint_keys(),
                 &wd.epoch.ticket_trust()
             )
         );
@@ -1775,7 +1800,7 @@ mod tests {
             Err(BrioletteErrorCode::InvalidHistorySignature),
             t2.verify(
                 wd.transfer_credential.group_public_key.as_ref().unwrap(),
-                &wd.epoch.mint_signing_keys,
+                &wd.epoch.mint_keys(),
                 &wd.epoch.ticket_trust()
             )
         );
@@ -1787,7 +1812,7 @@ mod tests {
             Err(BrioletteErrorCode::InvalidHistorySignature),
             t2.verify(
                 wd.transfer_credential.group_public_key.as_ref().unwrap(),
-                &wd.epoch.mint_signing_keys,
+                &wd.epoch.mint_keys(),
                 &wd.epoch.ticket_trust()
             )
         );
@@ -1799,7 +1824,7 @@ mod tests {
             Ok(true),
             t2.verify(
                 wd.transfer_credential.group_public_key.as_ref().unwrap(),
-                &wd.epoch.mint_signing_keys,
+                &wd.epoch.mint_keys(),
                 &wd.epoch.ticket_trust()
             )
         );
@@ -1815,7 +1840,7 @@ mod tests {
             Ok(true),
             t2.verify(
                 wd.transfer_credential.group_public_key.as_ref().unwrap(),
-                &wd.epoch.mint_signing_keys,
+                &wd.epoch.mint_keys(),
                 &wd.epoch.ticket_trust()
             )
         );
@@ -1829,7 +1854,7 @@ mod tests {
             Ok(true),
             t2.verify(
                 wd.transfer_credential.group_public_key.as_ref().unwrap(),
-                &wd.epoch.mint_signing_keys,
+                &wd.epoch.mint_keys(),
                 &wd.epoch.ticket_trust()
             )
         );
@@ -1847,7 +1872,7 @@ mod tests {
             Err(BrioletteErrorCode::InvalidHistorySignature),
             t2.verify(
                 wd.transfer_credential.group_public_key.as_ref().unwrap(),
-                &wd.epoch.mint_signing_keys,
+                &wd.epoch.mint_keys(),
                 &wd.epoch.ticket_trust()
             )
         );
@@ -1856,7 +1881,7 @@ mod tests {
             Ok(true),
             t2.verify(
                 wd.transfer_credential.group_public_key.as_ref().unwrap(),
-                &wd.epoch.mint_signing_keys,
+                &wd.epoch.mint_keys(),
                 &wd.epoch.ticket_trust()
             )
         );
@@ -1936,7 +1961,7 @@ mod tests {
         assert_eq!(
             evidence.verify(
                 &wd.epoch.ttc_group_public_keys,
-                &wd.epoch.mint_signing_keys,
+                &wd.epoch.mint_keys(),
                 &wd.epoch.ticket_trust(),
             ),
             Ok(v0::pseudonym(&data.ttc.unwrap().signature).unwrap())
@@ -2123,7 +2148,7 @@ mod tests {
             Err(BrioletteErrorCode::InvalidSplitExceedsValue),
             tok_over.verify(
                 wd.transfer_credential.group_public_key.as_ref().unwrap(),
-                &wd.epoch.mint_signing_keys,
+                &wd.epoch.mint_keys(),
                 &wd.epoch.ticket_trust(),
             )
         );

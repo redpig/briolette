@@ -23,7 +23,7 @@
 //!   the epoch as minted.
 
 use briolette_crypto::v0;
-use briolette_proto::briolette::token::{TicketClass, TicketData, TicketTrust, Token};
+use briolette_proto::briolette::token::{TicketClass, TicketData, TicketTrust, Token, TrustedKey};
 use p256::ecdsa::SigningKey;
 use p256::pkcs8::{DecodePrivateKey, EncodePrivateKey, EncodePublicKey};
 use p256::SecretKey;
@@ -127,7 +127,7 @@ pub fn ticket_trust(dir: &Path) -> io::Result<TicketTrust> {
         };
         trust.classes.push(TicketClass {
             lifetime,
-            mint_keys: vec![std::fs::read(dir.join(&name))?],
+            mint_keys: vec![TrustedKey::current(std::fs::read(dir.join(&name))?)],
         });
     }
     trust.classes.sort_by_key(|c| c.lifetime);
