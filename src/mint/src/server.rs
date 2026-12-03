@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use briolette_proto::briolette::clerk::TrustedEpoch;
 use briolette_proto::briolette::mint::{GetTokensReply, GetTokensRequest};
 use briolette_proto::briolette::token;
 use briolette_proto::briolette::tokenmap::token_map_client::TokenMapClient;
@@ -27,31 +28,28 @@ use p256::{PublicKey, SecretKey};
 use prost::Message;
 use rand_core::OsRng;
 use sha2::{Digest, Sha256};
-use std::path::PathBuf;
+use std::sync::Arc;
 use tonic::transport::Uri;
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct BrioletteMint {
     signing_key: SigningKey,
     verifying_key: VerifyingKey,
-    ttc_group_public_key: Vec<u8>,
-    // The clerk's ticket directory, with the ticket classes' mint keys and
-    // the treasuries' group. It is read for each request, since the classes
-    // are made with the first epoch.
-    ticket_dir: PathBuf,
+    // The clerk's epoch, whose trust bundle says which tickets the mint
+    // takes.
+    epoch: Arc<TrustedEpoch>,
     tokenmap_uri: String,
 }
 
 impl BrioletteMint {
     pub fn new(
         mint_secret_key: Vec<u8>,
-        ttc_group_public_key: Vec<u8>,
-        ticket_dir: PathBuf,
+        epoch: TrustedEpoch,
         tokenmap_uri: String,
     ) -> Result<Self, String> {
-        if mint_secret_key.len() == 0 || ttc_group_public_key.len() == 0 {
+        if mint_secret_key.len() == 0 {
             // TODO: clean this up.
-            return Err("the mint key and TTC group must not be empty.".to_string());
+            return Err("the mint key must not be empty.".to_string());
         }
         // Instantiate useful objects.
         let vk: VerifyingKey;
@@ -68,8 +66,7 @@ impl BrioletteMint {
         Ok(Self {
             signing_key: sk,
             verifying_key: vk,
-            ttc_group_public_key,
-            ticket_dir,
+            epoch: Arc::new(epoch),
             tokenmap_uri,
         })
     }
@@ -103,16 +100,16 @@ impl BrioletteMint {
             });
         }
 
-        // 3. Verify the ticket: a ticket token, issued to a credential in a
-        //    known TTC group, and current.
+        // 3. Verify the ticket: a ticket token the epoch's trust bundle
+        //    trusts, and current.
         let ticket = request.ticket.clone().unwrap();
-        let mut trust = briolette_clerk::tickets::ticket_trust(&self.ticket_dir).map_err(|e| {
-            error!("could not read the ticket classes: {e}");
-            BrioletteError {
-                code: BrioletteErrorCode::InvalidServerState.into(),
+        let trust = match self.epoch.bundle().await {
+            Ok(bundle) => bundle.ticket_trust(),
+            Err(code) => {
+                error!("no trusted epoch to check tickets with: {code:?}");
+                return Err(BrioletteError { code: code.into() });
             }
-        })?;
-        trust.ttc_group_public_keys = vec![token::TrustedKey::current(self.ttc_group_public_key.clone())];
+        };
         let checked = ticket
             .verify_ticket(&trust)
             .and_then(|_| ticket.ticket_is_current(chrono::Utc::now().timestamp() as u64));

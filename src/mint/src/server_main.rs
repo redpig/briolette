@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use briolette_mint::server::BrioletteMint;
+use briolette_proto::briolette::clerk::TrustedEpoch;
 use clap::Parser as ClapParser;
 use log::*;
 use p256::ecdsa::SigningKey;
@@ -52,17 +53,23 @@ struct Args {
         default_value = "data/mint/mint.sk"
     )]
     mint_secret_key: PathBuf,
-    // The clerk's ticket directory: the ticket classes and treasuries.
-    #[arg(short = 'T', long, value_name = "DIR", default_value = "data/clerk")]
-    ticket_dir: PathBuf,
-    // Path to token transfer credential group public key
+    // The clerk, whose epoch's trust bundle says which tickets to take.
     #[arg(
-        short = 'g',
-        long = "ttc_group_public_key",
-        value_name = "FILE",
-        default_value = "data/registrar/ttc_issuer.gpk"
+        short = 'c',
+        long,
+        value_name = "URI",
+        default_value = "http://[::1]:50052"
     )]
-    token_transfer_credential_group_public_key: PathBuf,
+    clerk_uri: String,
+    // Path to the clerk's epoch public key, which the clerk writes when it
+    // first starts.
+    #[arg(
+        short = 'E',
+        long,
+        value_name = "FILE",
+        default_value = "data/clerk/epoch.pk"
+    )]
+    epoch_public_key: PathBuf,
     // TokenMap server URI
     #[arg(
         short = 'm',
@@ -128,9 +135,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         &args.mint_public_key,
         &mut sk,
     ));
-    let ttc_gpk = std::fs::read(&args.token_transfer_credential_group_public_key)
-        .expect("No token transfer credential publick key available (run the registrar!)");
-    let mint = BrioletteMint::new(sk, ttc_gpk, args.ticket_dir.clone(), args.tokenmap_uri).unwrap();
+    // The clerk may be starting too: wait for its epoch key.
+    let mut epoch_pk = std::fs::read(&args.epoch_public_key);
+    for _ in 0..60 {
+        if epoch_pk.is_ok() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        epoch_pk = std::fs::read(&args.epoch_public_key);
+    }
+    let epoch_pk = epoch_pk.expect("no epoch public key (run the clerk!)");
+    let epoch = TrustedEpoch::new(args.clerk_uri, epoch_pk);
+    let mint = BrioletteMint::new(sk, epoch, args.tokenmap_uri).unwrap();
     tonic::transport::Server::builder()
         .add_service(MintServer::new(mint))
         .serve(addr)

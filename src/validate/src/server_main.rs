@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use briolette_proto::briolette::clerk::TrustedEpoch;
 use briolette_validate::server::BrioletteValidate;
 use clap::Parser as ClapParser;
 use log::*;
@@ -69,11 +70,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let addr = args.listen_address.parse().unwrap();
     let epoch_pk =
         std::fs::read(&args.epoch_signing_public_key).expect("data/clerk not populated yet");
-    info!("Fetching initial EpochUpdate from {}", args.clerk_uri);
-    if let Ok(eu) = BrioletteValidate::fetch_epoch_update(&args.clerk_uri, &epoch_pk).await {
+    info!("Fetching the epoch from {}", args.clerk_uri);
+    let epoch = TrustedEpoch::new(args.clerk_uri.clone(), epoch_pk);
+    if let Ok(tokenmap_uri) = BrioletteValidate::tokenmap_uri(&epoch).await {
         info!("Setting up server...");
-        let validate = BrioletteValidate::new(&eu).await.unwrap();
-        // TODO(redpig) add a task which fetches the new EpochUpdates after the defined interval
+        let validate = BrioletteValidate::new(epoch, tokenmap_uri);
         tonic::transport::Server::builder()
             .add_service(ValidateServer::new(validate))
             .serve(addr)

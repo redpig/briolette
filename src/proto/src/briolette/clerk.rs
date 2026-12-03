@@ -187,6 +187,125 @@ impl BrioletteClientHelper for clerk_client::ClerkClient<tonic::transport::Chann
     }
 }
 
+/// How long a follower of the epoch waits before asking the clerk again,
+/// when the epoch it holds has ended but no new one has been made.
+const RECHECK_SECONDS: u64 = 60;
+
+/// The clerk's current epoch, as a service that checks tokens follows it:
+/// fetched from the clerk, verified with the epoch key, and fetched again
+/// once its window has passed. A service therefore takes a new trust bundle,
+/// with a rotated key say, within an epoch of it being made.
+pub struct TrustedEpoch {
+    clerk_uri: String,
+    epoch_public_key: Vec<u8>,
+    held: std::sync::RwLock<Option<HeldEpoch>>,
+}
+
+#[derive(Clone)]
+struct HeldEpoch {
+    // Verified, with its trust bundle.
+    update: EpochUpdate,
+    // When to ask the clerk again (seconds since 1970).
+    next_check: u64,
+}
+
+impl TrustedEpoch {
+    pub fn new(clerk_uri: String, epoch_public_key: Vec<u8>) -> Self {
+        TrustedEpoch {
+            clerk_uri,
+            epoch_public_key,
+            held: std::sync::RwLock::new(None),
+        }
+    }
+
+    /// The trust bundle in force. The epoch is fetched first if none is held
+    /// or the held one's window has passed; if the clerk can't be reached
+    /// then, the held epoch's bundle is used.
+    pub async fn bundle(&self) -> Result<ExtendedEpochData, BrioletteErrorCode> {
+        let now = chrono::Utc::now().timestamp() as u64;
+        let held = self.held.read().unwrap().clone();
+        if let Some(held) = held.as_ref().filter(|h| now < h.next_check) {
+            return Ok(held.update.extended_data.clone().unwrap());
+        }
+        let held_update = held.as_ref().map(|h| &h.update);
+        let update = match self.fetch(held_update).await {
+            Ok(update) => update,
+            Err(code) => {
+                let Some(held) = held else {
+                    return Err(code);
+                };
+                log::warn!("keeping epoch {}: {code:?}", held.update.data.as_ref().unwrap().epoch);
+                held.update
+            }
+        };
+        let bundle = update.extended_data.clone().unwrap();
+        *self.held.write().unwrap() = Some(HeldEpoch {
+            next_check: next_check(&update, now),
+            update,
+        });
+        Ok(bundle)
+    }
+
+    async fn fetch(&self, held: Option<&EpochUpdate>) -> Result<EpochUpdate, BrioletteErrorCode> {
+        let failed = BrioletteErrorCode::ClerkFetchFailure;
+        let uri = tonic::transport::Uri::try_from(self.clerk_uri.clone()).map_err(|_| failed)?;
+        let mut client = clerk_client::ClerkClient::multiconnect(&uri)
+            .await
+            .map_err(|_| failed)?;
+        let request = EpochRequest {
+            known_extended_data_hash: held
+                .and_then(|h| h.extended_data.as_ref())
+                .map(|b| b.hash())
+                .unwrap_or_default(),
+            ..Default::default()
+        };
+        let update = client
+            .get_epoch(request)
+            .await
+            .map_err(|_| failed)?
+            .into_inner()
+            .update
+            .ok_or(failed)?;
+        take_update(held, update, &self.epoch_public_key)
+    }
+}
+
+/// The epoch a follower holding `held` takes from `update`: `update` with the
+/// bundle it commits to (`held`'s, if the clerk left it out), if it verifies
+/// with the epoch key; `held` if `update` is older.
+fn take_update(
+    held: Option<&EpochUpdate>,
+    mut update: EpochUpdate,
+    epoch_public_key: &Vec<u8>,
+) -> Result<EpochUpdate, BrioletteErrorCode> {
+    if update.extended_data.is_none() {
+        let committed = update.data.as_ref().map(|d| d.extended_epoch_data_hash.clone());
+        update.extended_data = held
+            .and_then(|h| h.extended_data.clone())
+            .filter(|b| Some(b.hash()) == committed);
+    }
+    if update.verify(epoch_public_key)? != true {
+        return Err(BrioletteErrorCode::InvalidEpochSignature);
+    }
+    // verify() checks a carried bundle; a follower needs one.
+    if update.extended_data.is_none() {
+        return Err(BrioletteErrorCode::InvalidMissingFields);
+    }
+    let epoch = |u: &EpochUpdate| u.data.as_ref().map_or(0, |d| d.epoch);
+    match held {
+        Some(held) if epoch(&update) < epoch(held) => Ok(held.clone()),
+        _ => Ok(update),
+    }
+}
+
+/// When a follower holding `update` asks the clerk again: when its window
+/// ends, or RECHECK_SECONDS after `now` if it already has.
+fn next_check(update: &EpochUpdate, now: u64) -> u64 {
+    let start = update.data.as_ref().map_or(0, |d| d.epoch);
+    let seconds = update.extended_data.as_ref().map_or(0, |e| e.epoch_seconds);
+    (start + seconds).max(now + RECHECK_SECONDS)
+}
+
 impl DoubleSpendChallenge {
     /// Whether the challenge's evidence proves a double spend under its
     /// basename, by the holder of its pseudonym. Answering a challenge reveals
@@ -408,5 +527,80 @@ mod rotation_tests {
         let mut after = bundle(b"mint", b"ttc", b"treasury", &[(7, b"tickets")]);
         after.carry_retired_keys(&before, ROTATED_ON + 1);
         assert_eq!(after.mint_signing_keys, vec![current(b"mint"), retired(b"mint2", ROTATED_ON + 1)]);
+    }
+}
+
+#[cfg(test)]
+mod trusted_epoch_tests {
+    use super::*;
+    use p256::ecdsa::signature::Signer;
+    use p256::ecdsa::SigningKey;
+    use p256::pkcs8::EncodePublicKey;
+    use rand::rngs::OsRng;
+
+    /// An update for `epoch`, an hour long, committing to `bundle` and
+    /// carrying it.
+    fn update(key: &SigningKey, epoch: u64, bundle: &ExtendedEpochData) -> EpochUpdate {
+        let data = EpochData {
+            epoch,
+            extended_epoch_data_hash: bundle.hash(),
+            ..Default::default()
+        };
+        let signature: Signature = key.sign(&data.encode_to_vec());
+        EpochUpdate {
+            epoch_signature: signature.to_vec(),
+            data: Some(data),
+            extended_data: Some(bundle.clone()),
+            ..Default::default()
+        }
+    }
+
+    /// Extended data for hour-long epochs.
+    fn bundle(n: u8) -> ExtendedEpochData {
+        ExtendedEpochData {
+            mint_signing_keys: vec![TrustedKey::current(vec![n])],
+            epoch_seconds: 3600,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_follower_takes_a_verified_newer_epoch_with_its_bundle() {
+        let key = SigningKey::random(&mut OsRng);
+        let pk = key.verifying_key().to_public_key_der().unwrap().as_bytes().to_vec();
+        let first = update(&key, 3600, &bundle(1));
+        assert_eq!(take_update(None, first.clone(), &pk), Ok(first.clone()));
+        // A later epoch may leave out the bundle the follower holds.
+        let second = update(&key, 7200, &bundle(1));
+        let mut without = second.clone();
+        without.extended_data = None;
+        assert_eq!(take_update(Some(&first), without.clone(), &pk), Ok(second.clone()));
+        // But not one it doesn't hold.
+        let rotated = update(&key, 7200, &bundle(2));
+        let mut without = rotated.clone();
+        without.extended_data = None;
+        assert_eq!(
+            take_update(Some(&first), without, &pk),
+            Err(BrioletteErrorCode::InvalidMissingFields)
+        );
+        assert_eq!(take_update(Some(&first), rotated.clone(), &pk), Ok(rotated));
+        // An epoch signed by another key is refused, and an older one leaves
+        // the held epoch in place.
+        let other = update(&SigningKey::random(&mut OsRng), 7200, &bundle(1));
+        assert_eq!(
+            take_update(Some(&first), other, &pk),
+            Err(BrioletteErrorCode::InvalidEpochSignature)
+        );
+        assert_eq!(take_update(Some(&second), first, &pk), Ok(second));
+    }
+
+    #[test]
+    fn a_follower_asks_again_when_its_epoch_ends() {
+        let key = SigningKey::random(&mut OsRng);
+        let held = update(&key, 3600, &bundle(1));
+        assert_eq!(next_check(&held, 3600), 7200);
+        assert_eq!(next_check(&held, 7200 - RECHECK_SECONDS + 1), 7201);
+        // Once it has ended, every RECHECK_SECONDS.
+        assert_eq!(next_check(&held, 8000), 8000 + RECHECK_SECONDS);
     }
 }
