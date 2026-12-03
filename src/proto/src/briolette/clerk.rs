@@ -13,6 +13,7 @@
 // limitations under the License.
 
 tonic::include_proto!("briolette.clerk");
+use crate::briolette::token::{self, TrustedKey};
 use crate::briolette::ErrorCode as BrioletteErrorCode;
 use crate::BrioletteClientHelper;
 use p256::ecdsa::{signature::Verifier, Signature, VerifyingKey};
@@ -99,6 +100,61 @@ impl ExtendedEpochData {
             return invalid;
         }
         Ok(())
+    }
+
+    /// Keeps the keys of `previous` that this extended data no longer lists,
+    /// retired on `retire_on` if they weren't already, so the tickets and
+    /// coins they signed stay valid. A retired key is left out once two of
+    /// the longest ticket lifetimes have passed since it retired: a coin's
+    /// tickets all start within one lifetime of its first, and evidence of a
+    /// double spend is kept until the spender's ticket expires.
+    ///
+    /// A key this extended data lists is kept as it lists it, so a retired
+    /// key can be put back in use.
+    pub fn carry_retired_keys(&mut self, previous: &ExtendedEpochData, retire_on: u64) {
+        let longest = self
+            .ticket_classes
+            .iter()
+            .chain(&previous.ticket_classes)
+            .map(|c| c.lifetime)
+            .max()
+            .unwrap_or(0);
+        let kept_after = retire_on.saturating_sub(2 * token::lifetime_seconds(longest));
+        let carry = |previous: &[TrustedKey], next: &mut Vec<TrustedKey>| {
+            for key in previous {
+                if next.iter().any(|k| k.key == key.key) {
+                    continue;
+                }
+                let until = if key.until == 0 { retire_on } else { key.until };
+                if until > kept_after {
+                    next.push(TrustedKey {
+                        key: key.key.clone(),
+                        until,
+                    });
+                }
+            }
+        };
+        carry(&previous.mint_signing_keys, &mut self.mint_signing_keys);
+        carry(&previous.ttc_group_public_keys, &mut self.ttc_group_public_keys);
+        carry(
+            &previous.treasury_group_public_keys,
+            &mut self.treasury_group_public_keys,
+        );
+        for class in &previous.ticket_classes {
+            match self.ticket_classes.iter_mut().find(|c| c.lifetime == class.lifetime) {
+                Some(next) => carry(&class.mint_keys, &mut next.mint_keys),
+                None => {
+                    let mut mint_keys = vec![];
+                    carry(&class.mint_keys, &mut mint_keys);
+                    if !mint_keys.is_empty() {
+                        self.ticket_classes.push(token::TicketClass {
+                            lifetime: class.lifetime,
+                            mint_keys,
+                        });
+                    }
+                }
+            }
+        }
     }
 
     /// The ticket lifetime for members of a NAC group, if the extended data
@@ -259,5 +315,98 @@ mod ticket_class_tests {
         let b = bundle(&[1, 7], low_high);
         assert_eq!(b.ticket_lifetime(b"high"), Some(7));
         assert_eq!(b.ticket_lifetime(b"other"), None);
+    }
+}
+
+#[cfg(test)]
+mod rotation_tests {
+    use super::*;
+    use crate::briolette::token::{lifetime_seconds, TicketClass};
+
+    fn current(key: &[u8]) -> TrustedKey {
+        TrustedKey::current(key.to_vec())
+    }
+
+    fn retired(key: &[u8], until: u64) -> TrustedKey {
+        TrustedKey {
+            key: key.to_vec(),
+            until,
+        }
+    }
+
+    /// A bundle whose keys are all in use, with one ticket class per
+    /// (lifetime, mint key).
+    fn bundle(mint: &[u8], ttc: &[u8], treasury: &[u8], classes: &[(u32, &[u8])]) -> ExtendedEpochData {
+        ExtendedEpochData {
+            mint_signing_keys: vec![current(mint)],
+            ttc_group_public_keys: vec![current(ttc)],
+            treasury_group_public_keys: vec![current(treasury)],
+            ticket_classes: classes
+                .iter()
+                .map(|(lifetime, key)| TicketClass {
+                    lifetime: *lifetime,
+                    mint_keys: vec![current(key)],
+                })
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    const ROTATED_ON: u64 = 100_000_000;
+
+    #[test]
+    fn a_replaced_key_is_kept_retired_until_nothing_it_signed_is_in_use() {
+        let before = bundle(b"mint", b"ttc", b"treasury", &[(7, b"tickets")]);
+        // Every key is replaced.
+        let fresh = || bundle(b"mint2", b"ttc2", b"treasury2", &[(7, b"tickets2")]);
+        let mut after = fresh();
+        after.carry_retired_keys(&before, ROTATED_ON);
+        assert_eq!(after.mint_signing_keys, vec![current(b"mint2"), retired(b"mint", ROTATED_ON)]);
+        assert_eq!(after.ttc_group_public_keys, vec![current(b"ttc2"), retired(b"ttc", ROTATED_ON)]);
+        assert_eq!(
+            after.treasury_group_public_keys,
+            vec![current(b"treasury2"), retired(b"treasury", ROTATED_ON)]
+        );
+        assert_eq!(
+            after.ticket_classes[0].mint_keys,
+            vec![current(b"tickets2"), retired(b"tickets", ROTATED_ON)]
+        );
+
+        // Later epochs keep the retirement time, until two of the longest
+        // lifetimes have passed.
+        let dropped_on = ROTATED_ON + 2 * lifetime_seconds(7);
+        let mut kept = fresh();
+        kept.carry_retired_keys(&after, dropped_on - 1);
+        assert_eq!(kept, after);
+        let mut dropped = fresh();
+        dropped.carry_retired_keys(&after, dropped_on);
+        assert_eq!(dropped, fresh());
+    }
+
+    #[test]
+    fn a_dropped_class_keeps_its_keys_and_lifetime_while_its_tickets_last() {
+        let before = bundle(b"mint", b"ttc", b"treasury", &[(7, b"week"), (30, b"month")]);
+        let fresh = || bundle(b"mint", b"ttc", b"treasury", &[(7, b"week")]);
+        let mut after = fresh();
+        after.carry_retired_keys(&before, ROTATED_ON);
+        assert_eq!(after.ticket_classes.len(), 2);
+        assert_eq!(after.ticket_classes[1].lifetime, 30);
+        assert_eq!(after.ticket_classes[1].mint_keys, vec![retired(b"month", ROTATED_ON)]);
+        // The retired class's lifetime still counts as the longest.
+        let mut kept = fresh();
+        kept.carry_retired_keys(&after, ROTATED_ON + 2 * lifetime_seconds(30) - 1);
+        assert_eq!(kept, after);
+        let mut dropped = fresh();
+        dropped.carry_retired_keys(&after, ROTATED_ON + 2 * lifetime_seconds(30));
+        assert_eq!(dropped, fresh());
+    }
+
+    #[test]
+    fn a_retired_key_listed_again_is_back_in_use() {
+        let mut before = bundle(b"mint2", b"ttc", b"treasury", &[(7, b"tickets")]);
+        before.mint_signing_keys.push(retired(b"mint", ROTATED_ON));
+        let mut after = bundle(b"mint", b"ttc", b"treasury", &[(7, b"tickets")]);
+        after.carry_retired_keys(&before, ROTATED_ON + 1);
+        assert_eq!(after.mint_signing_keys, vec![current(b"mint"), retired(b"mint2", ROTATED_ON + 1)]);
     }
 }

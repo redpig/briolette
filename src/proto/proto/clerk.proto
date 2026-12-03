@@ -88,7 +88,6 @@ message ExtendedEpochData {
   // How long epochs are expected to last: advice on when to look for the
   // next one, not a commitment. An epoch begins when the clerk publishes it.
   uint64 epoch_seconds = 5;
-  // TODO: Add trust bundle updates so key revocations, etc are not terrible.
   // TODO: Add epoch key distribution to the registrar.
   // Add service URIs for failover, recovery registration, etc.
   briolette.ServiceMap service_map = 6;

@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use briolette_proto::briolette::clerk::clerk_client::ClerkClient;
+use briolette_proto::briolette::clerk::EpochVerify;
 use briolette_proto::briolette::clerk::{
     DoubleSpendChallenge, EpochData, EpochRequest, EpochUpdate, ExtendedEpochData, GroupPolicy,
 };
@@ -128,6 +129,30 @@ async fn make_epoch_update(args: &Args, previous: Option<EpochUpdate>) -> EpochU
         .expect("Please generate wallet group keys before running!");
     eed.ttc_group_public_keys.push(TrustedKey::current(ttc_gpk));
 
+    // A key is rotated by replacing its file. The keys the previous epoch
+    // trusted that this one doesn't list stay listed, retired as of this
+    // epoch, while what they signed can still be in use.
+    let window = now - (now % eed.epoch_seconds);
+    if let Some(previous) = previous.as_ref() {
+        match (previous.verify(&epoch_update.signing_key), &previous.extended_data) {
+            (Ok(true), Some(before)) => {
+                eed.carry_retired_keys(before, window);
+                let retired = eed
+                    .mint_signing_keys
+                    .iter()
+                    .chain(&eed.ttc_group_public_keys)
+                    .chain(&eed.treasury_group_public_keys)
+                    .chain(eed.ticket_classes.iter().flat_map(|c| &c.mint_keys))
+                    .filter(|k| k.until != 0)
+                    .count();
+                info!("the trust bundle keeps {retired} retired keys");
+            }
+            _ => panic!(
+                "the previous epoch doesn't verify with the epoch key, so its retired keys can't be carried"
+            ),
+        }
+    }
+
     // Add the service URIs
     // TODO(redpig): Populate via config server message or commandline args
     eed.service_map
@@ -146,7 +171,6 @@ async fn make_epoch_update(args: &Args, previous: Option<EpochUpdate>) -> EpochU
     let group_bytes = group_bitfield::bytes_for(args.group_max);
     let group_bitfield: Vec<u8>;
     let challenges;
-    let window = now - (now % eed.epoch_seconds);
     if let Ok((groups, open_challenges)) =
         get_revoked_groups(args.group_max, window, &args.tokenmap_uri).await
     {

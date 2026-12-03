@@ -28,6 +28,11 @@ use std::ops::Add;
 // TODO: make configurable
 const EPOCH_SECONDS: u32 = 86400;
 
+/// How long a ticket with `lifetime` (in epochs) lasts, in seconds.
+pub fn lifetime_seconds(lifetime: u32) -> u64 {
+    lifetime as u64 * EPOCH_SECONDS as u64
+}
+
 impl TrustedKey {
     /// A key in use.
     pub fn current(key: Vec<u8>) -> Self {
@@ -587,7 +592,7 @@ impl Token {
     /// When a ticket token expires: its start epoch plus its lifetime.
     pub fn ticket_expires_on(&self) -> Option<u64> {
         let ticket = self.descriptor.as_ref()?.ticket()?;
-        Some(ticket.created_on + ticket.lifetime as u64 * EPOCH_SECONDS as u64)
+        Some(ticket.created_on + lifetime_seconds(ticket.lifetime))
     }
 
     /// Checks an issued ticket token under `trust` and returns its holder.
