@@ -118,8 +118,7 @@ message TrustedKey {
 // of them must carry that lifetime.
 message TicketClass {
   uint32 lifetime = 1;
-  repeated TrustedKey mint_keys = 3;
-  reserved 2;
+  repeated TrustedKey mint_keys = 2;
 }
 
 message Tag {
