@@ -16,6 +16,7 @@ use briolette_crypto::v0;
 use briolette_proto::briolette::clerk::clerk_client::ClerkClient;
 use briolette_proto::briolette::clerk::{
     EpochRequest, EpochUpdate, EpochVerify, GetTicketsRequest, TicketRequest, TicketRequests,
+    ExtendedEpochData,
 };
 use briolette_proto::briolette::mint::mint_client::MintClient;
 use briolette_proto::briolette::mint::GetTokensRequest;
@@ -37,7 +38,6 @@ use chrono::Utc;
 use log::*;
 use briolette_proto::group_bitfield;
 use rand::seq::SliceRandom;
-use sha2::{Digest, Sha256};
 
 use async_trait::async_trait;
 use http::uri::Uri;
@@ -117,21 +117,131 @@ pub struct Epoch {
     eu_serialized: Vec<u8>,
     pub epoch: u64,
     group_bitfield: Vec<u8>,
-    ttc_group_public_keys: Vec<Vec<u8>>,
+    // The TTC groups, kept as (key, until), as in token::TrustedKey.
+    ttc_group_public_keys: Vec<(Vec<u8>, u64)>,
     epoch_signing_keys: Vec<Vec<u8>>,
     // The ticket classes (lifetime, mint keys) and the treasuries' groups.
+    // Keys are kept as (key, until), as in token::TrustedKey.
     #[serde(default)]
-    ticket_classes: Vec<(u32, Vec<Vec<u8>>)>,
+    ticket_classes: Vec<(u32, Vec<(Vec<u8>, u64)>)>,
     #[serde(default)]
-    treasury_group_public_keys: Vec<Vec<u8>>,
-    mint_signing_keys: Vec<Vec<u8>>,
-    // The NAC groups whose members may request tickets. A wallet whose
-    // group isn't listed rejoins.
+    treasury_group_public_keys: Vec<(Vec<u8>, u64)>,
+    mint_signing_keys: Vec<(Vec<u8>, u64)>,
+    // The NAC groups whose members may request tickets, each with the
+    // lifetime of its tickets. A wallet whose group isn't listed rejoins.
     #[serde(default)]
-    nac_groups: Vec<Vec<u8>>,
+    group_policies: Vec<(Vec<u8>, u32)>,
+    // The hash of the trust bundle in force, and the last MAX_BUNDLES
+    // bundles the wallet has held (encoded, oldest first), so an update
+    // that leaves out a bundle the wallet holds can still be taken.
+    #[serde(default)]
+    bundle_hash: Vec<u8>,
+    #[serde(default)]
+    bundles: Vec<Vec<u8>>,
+}
+
+/// How many trust bundles a wallet keeps.
+const MAX_BUNDLES: usize = 8;
+
+/// Keys as the wallet keeps them: (key, until).
+fn kept_keys(keys: &[token::TrustedKey]) -> Vec<(Vec<u8>, u64)> {
+    keys.iter().map(|k| (k.key.clone(), k.until)).collect()
+}
+
+/// Keys the wallet keeps, as token::TrustedKey.
+fn trusted_keys(keys: &[(Vec<u8>, u64)]) -> Vec<token::TrustedKey> {
+    keys.iter()
+        .map(|(key, until)| token::TrustedKey {
+            key: key.clone(),
+            until: *until,
+        })
+        .collect()
+}
+
+/// The entry for a ticket the clerk issued for `asked`, if the wallet can
+/// take it: a valid ticket token issued to the credential and group asked
+/// for, starting in `epoch`, with the `lifetime` of the wallet's NAC group.
+/// A ticket with another lifetime than its group's would single the wallet
+/// out, and only the wallet can see that.
+fn issued_ticket(
+    ticket: &token::Token,
+    asked: &TicketRequest,
+    epoch: u64,
+    lifetime: Option<u32>,
+    trust: &token::TicketTrust,
+) -> Result<TicketEntry, String> {
+    let holder = ticket
+        .verify_ticket(trust)
+        .map_err(|e| format!("an invalid ticket: {e:?}"))?
+        .credential;
+    let data = ticket
+        .descriptor
+        .as_ref()
+        .and_then(|d| d.ticket())
+        .ok_or("a ticket token without ticket data")?;
+    if holder != asked.credential || data.group_number != asked.group_number || data.created_on != epoch {
+        return Err("a ticket that wasn't requested".to_string());
+    }
+    if lifetime != Some(data.lifetime) {
+        return Err(format!(
+            "a ticket with lifetime {} for a group whose tickets have {:?}",
+            data.lifetime, lifetime
+        ));
+    }
+    Ok(TicketEntry {
+        ticket: ticket.encode_to_vec(),
+        credential: holder,
+        group_number: data.group_number,
+        created_on: data.created_on,
+        lifetime: data.lifetime,
+    })
 }
 
 impl Epoch {
+    /// The ticket lifetime for members of a NAC group, from the bundle in
+    /// force.
+    fn ticket_lifetime(&self, nac_group_public_key: &[u8]) -> Option<u32> {
+        self.group_policies
+            .iter()
+            .find(|(group, _)| group == nac_group_public_key)
+            .map(|(_, lifetime)| *lifetime)
+    }
+
+    /// The held trust bundle with hash `hash`, if any.
+    fn held_bundle(&self, hash: &[u8]) -> Option<ExtendedEpochData> {
+        self.bundles
+            .iter()
+            .filter_map(|b| ExtendedEpochData::decode(b.as_slice()).ok())
+            .find(|b| b.hash() == hash)
+    }
+
+    /// Makes `bundle` the one in force, and keeps it among the last
+    /// MAX_BUNDLES held.
+    fn take_bundle(&mut self, bundle: &ExtendedEpochData) {
+        // TODO: Unify naming of *signing keys
+        self.ttc_group_public_keys = kept_keys(&bundle.ttc_group_public_keys);
+        self.epoch_signing_keys = bundle.epoch_signing_keys.clone();
+        self.ticket_classes = bundle
+            .ticket_classes
+            .iter()
+            .map(|c| (c.lifetime, kept_keys(&c.mint_keys)))
+            .collect();
+        self.treasury_group_public_keys = kept_keys(&bundle.treasury_group_public_keys);
+        self.mint_signing_keys = kept_keys(&bundle.mint_signing_keys);
+        self.group_policies = bundle
+            .group_policies
+            .iter()
+            .map(|p| (p.nac_group_public_key.clone(), p.ticket_lifetime))
+            .collect();
+        self.bundle_hash = bundle.hash();
+        let encoded = bundle.encode_to_vec();
+        self.bundles.retain(|b| *b != encoded);
+        self.bundles.push(encoded);
+        if self.bundles.len() > MAX_BUNDLES {
+            self.bundles.remove(0);
+        }
+    }
+
     /// What the epoch trusts for ticket tokens.
     pub fn ticket_trust(&self) -> token::TicketTrust {
         token::TicketTrust {
@@ -140,11 +250,17 @@ impl Epoch {
                 .iter()
                 .map(|(lifetime, mint_keys)| token::TicketClass {
                     lifetime: *lifetime,
-                    mint_keys: mint_keys.clone(),
+                    mint_keys: trusted_keys(mint_keys),
                 })
                 .collect(),
-            treasury_group_public_keys: self.treasury_group_public_keys.clone(),
+            treasury_group_public_keys: trusted_keys(&self.treasury_group_public_keys),
+            ttc_group_public_keys: trusted_keys(&self.ttc_group_public_keys),
         }
+    }
+
+    /// The coin mint keys the epoch trusts.
+    pub fn mint_keys(&self) -> Vec<token::TrustedKey> {
+        trusted_keys(&self.mint_signing_keys)
     }
 }
 
@@ -217,17 +333,13 @@ pub struct TokenEntry {
 
 impl From<token::Token> for TokenEntry {
     fn from(item: token::Token) -> Self {
-        let history: &token::History;
-        if item.history.len() == 0 {
-            // Grab from token base
-            history = item.base.as_ref().unwrap();
-        } else {
-            history = item.history.last().unwrap();
-        }
-        // The holder of the ticket the coin was last transferred to.
-        let credential: Vec<u8> = history
-            .transfer
-            .as_ref()
+        // The holder of the ticket the coin was last transferred to: by its
+        // last history entry, or its base if it has none.
+        let credential: Vec<u8> = item
+            .history
+            .last()
+            .or(item.base.as_ref())
+            .and_then(|h| h.transfer.as_ref())
             .and_then(|t| t.recipient_ticket())
             .and_then(|id| item.linked_token(id))
             .and_then(|ticket| ticket.ticket_holder())
@@ -235,7 +347,8 @@ impl From<token::Token> for TokenEntry {
             .unwrap_or_default();
         let value = item
             .effective_amount()
-            .unwrap_or_else(|| item.descriptor.as_ref().unwrap().value().cloned().unwrap());
+            .or_else(|| item.descriptor.as_ref().and_then(|d| d.value().cloned()))
+            .unwrap_or_default();
         Self {
             token: item.encode_to_vec(),
             credential,
@@ -246,15 +359,24 @@ impl From<token::Token> for TokenEntry {
     }
 }
 
+/// A token the wallet stored. One that doesn't decode is logged and comes
+/// back empty: it verifies nowhere and can't be transferred.
+fn stored_token(encoded: &[u8]) -> token::Token {
+    token::Token::decode(encoded).unwrap_or_else(|e| {
+        error!("a stored token doesn't decode: {e}");
+        token::Token::default()
+    })
+}
+
 impl From<TicketEntry> for token::Token {
     fn from(item: TicketEntry) -> Self {
-        token::Token::decode(item.ticket.as_slice()).unwrap()
+        stored_token(&item.ticket)
     }
 }
 
 impl From<TokenEntry> for token::Token {
     fn from(item: TokenEntry) -> Self {
-        token::Token::decode(item.token.as_slice()).unwrap()
+        stored_token(&item.token)
     }
 }
 
@@ -467,8 +589,7 @@ impl Wallet for WalletData {
         // double spend under its basename.
         let unproven = challenges.iter().any(|c| {
             !c.is_proven(
-                &self.epoch.ttc_group_public_keys,
-                &self.epoch.mint_signing_keys,
+                &self.epoch.mint_keys(),
                 &self.epoch.ticket_trust(),
             )
         });
@@ -549,22 +670,28 @@ impl Wallet for WalletData {
         }
         // A wallet whose NAC group closed rejoins before requesting tickets.
         let nac_group = self.network_credential.group_public_key.clone().unwrap_or_default();
-        if !self.epoch.nac_groups.is_empty()
-            && !self.epoch.nac_groups.contains(&nac_group)
+        if !self.epoch.group_policies.is_empty()
+            && !self.epoch.group_policies.iter().any(|(g, _)| *g == nac_group)
             && !self.rejoin().await
         {
             return false;
         }
+        let (Some(ttc_credential), Some(ttc_group), Some(nac_credential), Some(nac_group)) = (
+            self.transfer_credential.credential.clone(),
+            self.transfer_credential.group_public_key.clone(),
+            self.network_credential.credential.clone(),
+            self.network_credential.group_public_key.clone(),
+        ) else {
+            error!("get_tickets() needs the wallet's TTC and NAC credentials");
+            return false;
+        };
         let mut requests = TicketRequests::default();
         for _i in 0..count {
             let mut credential = vec![];
-            assert!(
-                v0::randomize_credential(
-                    &self.transfer_credential.credential.clone().unwrap(),
-                    &mut credential
-                ),
-                "failed to randomize the wallet ttc credential!"
-            );
+            if !v0::randomize_credential(&ttc_credential, &mut credential) {
+                error!("failed to randomize the wallet ttc credential!");
+                return false;
+            }
             // A random group that isn't revoked.
             // TODO: Inject to seedable.
             let mut rng = rand::thread_rng();
@@ -584,21 +711,24 @@ impl Wallet for WalletData {
         let requests_serialized = requests.encode_to_vec();
         let basename = Some(self.epoch.epoch.to_le_bytes().to_vec());
         let mut signature = vec![];
-        assert!(v0::sign(
+        if !v0::sign(
             &requests_serialized,
-            &self.network_credential.credential.clone().unwrap(),
+            &nac_credential,
             &self.network_credential.secret_key,
             &basename,
             true,
-            &mut signature
-        ));
+            &mut signature,
+        ) {
+            error!("failed to sign the ticket request with the NAC");
+            return false;
+        }
 
         let requested = requests.request.clone();
         let request = GetTicketsRequest {
             version: Version::Current.into(),
             known_epoch: self.epoch.epoch,
-            nac_public_key: self.network_credential.group_public_key.clone().unwrap(),
-            ttc_public_key: self.transfer_credential.group_public_key.clone().unwrap(),
+            nac_public_key: nac_group.clone(),
+            ttc_public_key: ttc_group,
             requests: Some(requests),
             nac_signature: signature,
         };
@@ -615,35 +745,16 @@ impl Wallet for WalletData {
                     // credential requested for it, in the group asked for,
                     // starting this epoch.
                     let trust = self.epoch.ticket_trust();
-                    let ttc_group = self.transfer_credential.group_public_key.clone().unwrap();
                     let mut entries = vec![];
+                    let lifetime = self.epoch.ticket_lifetime(&nac_group);
                     for (ticket, asked) in msg.tickets.iter().zip(&requested) {
-                        let holder = match ticket.verify_ticket(
-                            &trust.classes,
-                            &trust.treasury_group_public_keys,
-                            std::slice::from_ref(&ttc_group),
-                        ) {
-                            Ok(holder) => holder,
+                        match issued_ticket(ticket, asked, self.epoch.epoch, lifetime, &trust) {
+                            Ok(entry) => entries.push(entry),
                             Err(e) => {
-                                eprintln!("the clerk returned an invalid ticket: {:?}", e);
+                                eprintln!("the clerk returned a ticket the wallet can't take: {e}");
                                 return false;
                             }
-                        };
-                        let data = ticket.descriptor.as_ref().and_then(|d| d.ticket()).unwrap();
-                        if holder != asked.credential
-                            || data.group_number != asked.group_number
-                            || data.created_on != self.epoch.epoch
-                        {
-                            eprintln!("the clerk returned a ticket that wasn't requested");
-                            return false;
                         }
-                        entries.push(TicketEntry {
-                            ticket: ticket.encode_to_vec(),
-                            credential: holder,
-                            group_number: data.group_number,
-                            created_on: data.created_on,
-                            lifetime: data.lifetime,
-                        });
                     }
                     self.tickets.extend(entries);
                     return true;
@@ -660,8 +771,7 @@ impl Wallet for WalletData {
     fn verify_tokens(&self, tokens: &Vec<token::Token>) -> bool {
         for token in tokens.iter() {
             if let Err(e) = token.verify(
-                self.transfer_credential.group_public_key.as_ref().unwrap(),
-                &self.epoch.mint_signing_keys,
+                &self.epoch.mint_keys(),
                 &self.epoch.ticket_trust(),
             ) {
                 error!("invalid token: {:?}", e);
@@ -695,42 +805,34 @@ impl Wallet for WalletData {
             eprintln!("could not verify epoch update -- no valid signing key found!");
             return false;
         }
-        self.epoch.epoch_update = Some(update.clone());
-        self.epoch.eu_serialized = update.encode_to_vec();
-        if update.extended_data.is_none() {
-            eprintln!("extended data is missing!");
+        let Some(data) = update.data.as_ref() else {
+            return false;
+        };
+        // The trust bundle the epoch commits to: the one the update carries
+        // (which verify() checked against the commitment), or one the wallet
+        // already holds.
+        let Some(bundle) = update
+            .extended_data
+            .clone()
+            .or_else(|| self.epoch.held_bundle(&data.extended_epoch_data_hash))
+        else {
+            eprintln!("epoch update without a trust bundle the wallet holds");
+            return false;
+        };
+        // A bundle with too many ticket classes, or policies giving lifetimes
+        // no class has, could single out its tickets' holders.
+        if let Err(code) = bundle.check_ticket_classes() {
+            eprintln!("refusing a trust bundle with invalid ticket classes: {:?}", code);
             return false;
         }
-        if let Some(data) = update.data.as_ref() {
-            self.epoch.epoch = data.epoch;
-            self.epoch.group_bitfield = data.group_bitfield.clone();
-            // Before we continue, confirm the extended hash is legitimate.
-            let eed_hash =
-                Sha256::digest(update.extended_data.clone().unwrap().encode_to_vec()).to_vec();
-            if vec_utils::vec_equal(&eed_hash, &data.extended_epoch_data_hash) == false {
-                eprintln!("Extended data hash mismatched.");
-                self.epoch.epoch_update = None;
-                self.epoch.eu_serialized.clear();
-                return false;
-            }
-        }
-        if let Some(extended) = update.extended_data.as_ref() {
-            // TODO: Unify naming of *signing keys
-            self.epoch.ttc_group_public_keys = extended.ttc_group_public_keys.clone();
-            self.epoch.epoch_signing_keys = extended.epoch_signing_keys.clone();
-            self.epoch.ticket_classes = extended
-                .ticket_classes
-                .iter()
-                .map(|c| (c.lifetime, c.mint_keys.clone()))
-                .collect();
-            self.epoch.treasury_group_public_keys = extended.treasury_group_public_keys.clone();
-            self.epoch.mint_signing_keys = extended.mint_signing_keys.clone();
-            self.epoch.nac_groups = extended
-                .group_policies
-                .iter()
-                .map(|p| p.nac_group_public_key.clone())
-                .collect();
-        }
+        // Keep the whole update, bundle included, to pass on.
+        let mut whole = update.clone();
+        whole.extended_data = Some(bundle.clone());
+        self.epoch.eu_serialized = whole.encode_to_vec();
+        self.epoch.epoch_update = Some(whole);
+        self.epoch.epoch = data.epoch;
+        self.epoch.group_bitfield = data.group_bitfield.clone();
+        self.epoch.take_bundle(&bundle);
         return true;
     }
 
@@ -738,6 +840,7 @@ impl Wallet for WalletData {
         let request = tonic::Request::new(EpochRequest {
             version: Version::Current.into(),
             known_epoch: self.epoch.epoch,
+            known_extended_data_hash: self.epoch.bundle_hash.clone(),
         });
         match ClerkClient::multiconnect(&self.clerk_uri).await {
             Ok(mut client) => {
@@ -763,11 +866,10 @@ impl Wallet for WalletData {
     }
 
     async fn withdraw(&mut self, amount: u32) -> bool {
-        if self.tickets.len() == 0 {
+        let Some(ticket) = self.tickets.pop() else {
             eprintln!("out of tickets!");
             return false;
-        }
-        let ticket = self.tickets.pop().unwrap();
+        };
         let request = tonic::Request::new(GetTokensRequest {
             version: Version::Current.into(),
             amount: Some(token::Amount {
@@ -891,11 +993,7 @@ impl Wallet for WalletData {
             error!("No tokens to validate");
             return false;
         }
-        let tokens: Vec<token::Token> = self
-            .tokens
-            .iter()
-            .map(|t| token::Token::decode(t.token.as_slice()).unwrap())
-            .collect();
+        let tokens: Vec<token::Token> = self.tokens.iter().map(|t| stored_token(&t.token)).collect();
         return self.validate_tokens(&tokens).await;
     }
 }
@@ -905,13 +1003,13 @@ mod tests {
     use super::*;
     use briolette_clerk::server::BrioletteClerk;
     use briolette_mint::server::BrioletteMint;
+    use briolette_proto::briolette::clerk::TrustedEpoch;
     use briolette_proto::briolette::clerk::clerk_server::ClerkServer;
     use briolette_proto::briolette::mint::mint_server::MintServer;
     use briolette_proto::briolette::registrar::registrar_server::RegistrarServer;
     use briolette_proto::briolette::tokenmap::token_map_server::TokenMapServer;
     use briolette_proto::briolette::validate::validate_server::ValidateServer;
     use briolette_proto::briolette::ErrorCode as BrioletteErrorCode;
-    use briolette_proto::briolette::{ServiceMapInterface, ServiceName};
     use briolette_registrar::server::BrioletteRegistrar;
     use briolette_tokenmap::server::BrioletteTokenMap;
     use briolette_validate::server::BrioletteValidate;
@@ -1119,7 +1217,7 @@ mod tests {
         Err(())
     }
 
-    async fn setup_mint(tmp: &TempDir, tokenmap_uri: Uri) -> Result<Uri, ()> {
+    async fn setup_mint(tmp: &TempDir, clerk_uri: Uri, tokenmap_uri: Uri) -> Result<Uri, ()> {
         // Setup a registrar server
         let socket = tmp.path().join("mint.socket");
         let client_path = format!(
@@ -1136,15 +1234,10 @@ mod tests {
             // These are generated by mint server binaries.
             let msk = std::fs::read(Path::new("../../data/mint/mint.sk"))
                 .expect("../../data/mint/mint.sk not populated yet");
-            let ttc_gpk = std::fs::read("../../data/wallet/ttc.gpk")
-                .expect("../../data/wallet/ttc.gpk not populated yet");
-            let mint = BrioletteMint::new(
-                msk,
-                ttc_gpk,
-                "../../data/clerk".into(),
-                tokenmap_uri.to_string(),
-            )
-            .unwrap();
+            let epoch_pk = std::fs::read("../../data/clerk/epoch.pk")
+                .expect("../../data/clerk not populated yet");
+            let epoch = TrustedEpoch::new(clerk_uri.to_string(), epoch_pk);
+            let mint = BrioletteMint::new(msk, epoch, tokenmap_uri.to_string()).unwrap();
             info!("Launching test mint at {:?}...", socket);
             let uds = UnixListener::bind(socket).unwrap();
             let uds_stream = UnixListenerStream::new(uds);
@@ -1193,27 +1286,14 @@ mod tests {
             // These are generated by validate server binaries.
             let epoch_pk = std::fs::read("../../data/clerk/epoch.pk")
                 .expect("../../data/clerk not populated yet");
-            let mut epoch_update =
-                BrioletteValidate::fetch_epoch_update(&clerk_uri.to_string(), &epoch_pk).await;
-            assert_eq!(epoch_update.is_ok(), true);
-
-            // While the Tokenmap URI resides in here, we just doctor it since the Validator
-            // is not re-checking the EU.
-            let eu = epoch_update.as_mut().unwrap();
-            let eed = eu.extended_data.as_mut().unwrap();
-            eed.service_map.remove_all(ServiceName::Tokenmap);
-            eed.service_map
-                .add(ServiceName::Tokenmap, &tokenmap_uri.to_string());
-            let known_tms = eed.service_map.get(ServiceName::Tokenmap);
-            eu.extended_data = Some(eed.clone());
-
+            let epoch = TrustedEpoch::new(clerk_uri.to_string(), epoch_pk);
+            // The epoch's extended data lists the real tokenmap; the
+            // validator uses the test one.
             println!(
                 "Configuring validation against test tokenmap: {}",
                 tokenmap_uri
             );
-            println!("Known tokenmaps: {:?}", known_tms);
-
-            let validate = BrioletteValidate::new(&eu).await.unwrap();
+            let validate = BrioletteValidate::new(epoch, tokenmap_uri.to_string());
             info!("Launching test mint at {:?}...", socket);
             let uds = UnixListener::bind(socket).unwrap();
             let uds_stream = UnixListenerStream::new(uds);
@@ -1267,6 +1347,19 @@ mod tests {
         let mut wd = WalletData::default();
         wd.clerk_uri = setup_clerk(&tmp, &tokenmap_uri).await.unwrap();
         assert_eq!(wd.synchronize().await, true);
+        // Fetching the epoch again, the wallet names the bundle it holds, so
+        // the clerk leaves it out and the wallet uses its own copy.
+        let bundle_hash = wd.epoch.bundle_hash.clone();
+        assert!(!bundle_hash.is_empty());
+        wd.epoch.epoch = 0;
+        assert_eq!(wd.synchronize().await, true);
+        assert_eq!(wd.epoch.bundle_hash, bundle_hash);
+        assert_eq!(wd.epoch.bundles.len(), 1);
+        // Without its copy, the wallet couldn't take the epoch alone.
+        let mut forgetful = wd.clone();
+        forgetful.epoch.bundles.clear();
+        forgetful.epoch.epoch = 0;
+        assert_eq!(forgetful.synchronize().await, false);
         teardown();
     }
 
@@ -1353,6 +1446,148 @@ mod tests {
         assert_eq!(wd.tokens.len(), 1, "no token is given up");
     }
 
+    /// An epoch update for `epoch` committing to `bundle`, signed by `key`,
+    /// carrying the bundle if `carry`.
+    fn epoch_update_with(
+        key: &p256::ecdsa::SigningKey,
+        epoch: u64,
+        bundle: &ExtendedEpochData,
+        carry: bool,
+    ) -> EpochUpdate {
+        use briolette_proto::briolette::clerk::EpochData;
+        use p256::ecdsa::signature::Signer;
+        use p256::pkcs8::EncodePublicKey;
+        let data = EpochData {
+            epoch,
+            extended_epoch_data_hash: bundle.hash(),
+            ..Default::default()
+        };
+        let signature: p256::ecdsa::Signature = key.sign(&data.encode_to_vec());
+        EpochUpdate {
+            epoch_signature: signature.to_vec(),
+            signing_key: key.verifying_key().to_public_key_der().unwrap().as_bytes().to_vec(),
+            data: Some(data),
+            extended_data: carry.then(|| bundle.clone()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_wallet_takes_an_epoch_whose_bundle_it_holds_or_gets() {
+        use p256::pkcs8::EncodePublicKey;
+        let key = p256::ecdsa::SigningKey::random(&mut rand::rngs::OsRng);
+        let key_der = key.verifying_key().to_public_key_der().unwrap().as_bytes().to_vec();
+        let bundle = |n: u8| ExtendedEpochData {
+            epoch_signing_keys: vec![key_der.clone()],
+            mint_signing_keys: vec![token::TrustedKey {
+                key: vec![n],
+                until: n as u64,
+            }],
+            ..Default::default()
+        };
+        let update = |epoch, n, carry| epoch_update_with(&key, epoch, &bundle(n), carry);
+        let mut wd = WalletData::default();
+        // A wallet without the bundle can't take the epoch alone.
+        assert!(!wd.gossip_synchronize(&update(1, 0, false)));
+        assert!(wd.gossip_synchronize(&update(1, 0, true)));
+        assert_eq!(wd.epoch.mint_signing_keys, vec![(vec![0], 0)]);
+        assert_eq!(wd.epoch.bundle_hash, bundle(0).hash());
+        // Later epochs may leave out the bundle it holds; it keeps the whole
+        // update to pass on.
+        assert!(wd.gossip_synchronize(&update(2, 0, false)));
+        assert_eq!(wd.epoch.epoch, 2);
+        assert_eq!(
+            wd.epoch.epoch_update.as_ref().unwrap().extended_data,
+            Some(bundle(0))
+        );
+        // A new bundle comes with its epoch.
+        assert!(!wd.gossip_synchronize(&update(3, 1, false)));
+        assert!(wd.gossip_synchronize(&update(3, 1, true)));
+        assert_eq!(wd.epoch.mint_signing_keys, vec![(vec![1], 1)]);
+        assert_eq!(wd.epoch.mint_keys(), bundle(1).mint_signing_keys);
+        // The wallet keeps the last MAX_BUNDLES bundles.
+        for n in 2..=MAX_BUNDLES as u8 {
+            assert!(wd.gossip_synchronize(&update(2 + n as u64, n, true)));
+        }
+        assert_eq!(wd.epoch.bundles.len(), MAX_BUNDLES);
+        assert!(wd.gossip_synchronize(&update(20, 1, false)));
+        assert!(!wd.gossip_synchronize(&update(21, 0, false)));
+    }
+
+    #[test]
+    fn a_wallet_takes_only_tickets_with_its_groups_lifetime() {
+        use briolette_proto::briolette::token::test_support::{Authorities, TICKET_LIFETIME};
+        let authorities = Authorities::new();
+        let (mut isk, mut gpk) = (vec![], vec![]);
+        assert!(v0::generate_issuer_keypair(&mut isk, &mut gpk));
+        let nonce = b"wallet".to_vec();
+        let (mut sk, mut pk, mut credential, mut signature) = (vec![], vec![], vec![], vec![]);
+        assert!(v0::generate_wallet_keypair(&nonce, &mut sk, &mut pk));
+        assert!(v0::issue_credential(&pk, &isk, &nonce, &mut credential, &mut signature));
+        let ticket = authorities.ticket_at(&credential, 1_000);
+        let asked = TicketRequest {
+            credential: ticket.ticket_holder().unwrap().clone(),
+            group_number: 0,
+        };
+        let trust = authorities.ticket_trust(&gpk);
+        let take = |lifetime| issued_ticket(&ticket, &asked, 1_000, lifetime, &trust);
+        let entry = take(Some(TICKET_LIFETIME)).unwrap();
+        assert_eq!(entry.lifetime, TICKET_LIFETIME);
+        assert_eq!(entry.credential, asked.credential);
+        // A lifetime other than the group's singles the wallet out.
+        assert!(take(Some(TICKET_LIFETIME + 1)).is_err());
+        assert!(take(None).is_err());
+        // Nor does it take a ticket it didn't ask for, or from another epoch.
+        let other = TicketRequest {
+            group_number: 1,
+            ..asked.clone()
+        };
+        assert!(issued_ticket(&ticket, &other, 1_000, Some(TICKET_LIFETIME), &trust).is_err());
+        assert!(issued_ticket(&ticket, &asked, 2_000, Some(TICKET_LIFETIME), &trust).is_err());
+    }
+
+    #[tokio::test]
+    async fn incomplete_or_corrupt_wallet_state_fails_without_panicking() {
+        // Credentials without their group keys.
+        let mut wd = WalletData::default();
+        wd.transfer_credential.credential = Some(vec![1]);
+        wd.network_credential.credential = Some(vec![1]);
+        assert!(!wd.get_tickets(1).await);
+        // Out of tickets.
+        assert!(!wd.withdraw(1).await);
+        // A token with neither a base nor a history, and a stored token that
+        // doesn't decode.
+        let entry: TokenEntry = token::Token::default().into();
+        assert_eq!(entry.whole_value, 0);
+        let corrupt = TokenEntry {
+            token: vec![0xff, 0xff],
+            ..entry
+        };
+        let token: token::Token = corrupt.into();
+        assert_eq!(token, token::Token::default());
+    }
+
+    #[test]
+    fn a_wallet_refuses_a_bundle_with_invalid_ticket_classes() {
+        use p256::pkcs8::EncodePublicKey;
+        let key = p256::ecdsa::SigningKey::random(&mut rand::rngs::OsRng);
+        let key_der = key.verifying_key().to_public_key_der().unwrap().as_bytes().to_vec();
+        let classes = |lifetimes: &[u32]| ExtendedEpochData {
+            epoch_signing_keys: vec![key_der.clone()],
+            ticket_classes: lifetimes
+                .iter()
+                .map(|l| token::TicketClass {
+                    lifetime: *l,
+                    mint_keys: vec![],
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let mut wd = WalletData::default();
+        assert!(!wd.gossip_synchronize(&epoch_update_with(&key, 1, &classes(&[1, 2, 3, 7, 30]), true)));
+        assert!(wd.gossip_synchronize(&epoch_update_with(&key, 1, &classes(&[1, 7]), true)));
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn get_tickets_ok() {
         let tmp = TempDir::new("briolette-svc").expect("create new TempDir");
@@ -1377,7 +1612,7 @@ mod tests {
         let tokenmap_uri = setup_tokenmap(&tmp).await.unwrap();
         let registrar_uri = setup_registrar(&tmp).await.unwrap();
         let clerk_uri = setup_clerk(&tmp, &tokenmap_uri).await.unwrap();
-        let mint_uri = setup_mint(&tmp, tokenmap_uri.clone()).await.unwrap();
+        let mint_uri = setup_mint(&tmp, clerk_uri.clone(), tokenmap_uri.clone()).await.unwrap();
         let mut wd = WalletData::default();
         wd.clerk_uri = clerk_uri.clone();
         wd.network_credential.issuer_uri = registrar_uri.clone();
@@ -1400,7 +1635,7 @@ mod tests {
         let tokenmap_uri = setup_tokenmap(&tmp).await.unwrap();
         let registrar_uri = setup_registrar(&tmp).await.unwrap();
         let clerk_uri = setup_clerk(&tmp, &tokenmap_uri).await.unwrap();
-        let mint_uri = setup_mint(&tmp, tokenmap_uri.clone()).await.unwrap();
+        let mint_uri = setup_mint(&tmp, clerk_uri.clone(), tokenmap_uri.clone()).await.unwrap();
         let mut wd = WalletData::default();
         wd.clerk_uri = clerk_uri.clone();
         wd.network_credential.issuer_uri = registrar_uri.clone();
@@ -1427,7 +1662,7 @@ mod tests {
         let tokenmap_uri = setup_tokenmap(&tmp).await.unwrap();
         let registrar_uri = setup_registrar(&tmp).await.unwrap();
         let clerk_uri = setup_clerk(&tmp, &tokenmap_uri).await.unwrap();
-        let mint_uri = setup_mint(&tmp, tokenmap_uri.clone()).await.unwrap();
+        let mint_uri = setup_mint(&tmp, clerk_uri.clone(), tokenmap_uri.clone()).await.unwrap();
         let mut wd = WalletData::default();
         wd.clerk_uri = clerk_uri.clone();
         wd.network_credential.issuer_uri = registrar_uri.clone();
@@ -1457,7 +1692,7 @@ mod tests {
         let tokenmap_uri = setup_tokenmap(&tmp).await.unwrap();
         let registrar_uri = setup_registrar(&tmp).await.unwrap();
         let clerk_uri = setup_clerk(&tmp, &tokenmap_uri).await.unwrap();
-        let mint_uri = setup_mint(&tmp, tokenmap_uri.clone()).await.unwrap();
+        let mint_uri = setup_mint(&tmp, clerk_uri.clone(), tokenmap_uri.clone()).await.unwrap();
         let mut wd = WalletData::default();
         wd.clerk_uri = clerk_uri.clone();
         wd.network_credential.issuer_uri = registrar_uri.clone();
@@ -1487,7 +1722,7 @@ mod tests {
         let tokenmap_uri = setup_tokenmap(&tmp).await.unwrap();
         let registrar_uri = setup_registrar(&tmp).await.unwrap();
         let clerk_uri = setup_clerk(&tmp, &tokenmap_uri).await.unwrap();
-        let mint_uri = setup_mint(&tmp, tokenmap_uri.clone()).await.unwrap();
+        let mint_uri = setup_mint(&tmp, clerk_uri.clone(), tokenmap_uri.clone()).await.unwrap();
         let mut wd = WalletData::default();
         wd.clerk_uri = clerk_uri.clone();
         wd.network_credential.issuer_uri = registrar_uri.clone();
@@ -1517,8 +1752,7 @@ mod tests {
         assert_eq!(
             Ok(true),
             t.verify(
-                wd.transfer_credential.group_public_key.as_ref().unwrap(),
-                &wd.epoch.mint_signing_keys,
+                &wd.epoch.mint_keys(),
                 &wd.epoch.ticket_trust()
             )
         );
@@ -1533,7 +1767,7 @@ mod tests {
         let tokenmap_uri = setup_tokenmap(&tmp).await.unwrap();
         let registrar_uri = setup_registrar(&tmp).await.unwrap();
         let clerk_uri = setup_clerk(&tmp, &tokenmap_uri).await.unwrap();
-        let mint_uri = setup_mint(&tmp, tokenmap_uri.clone()).await.unwrap();
+        let mint_uri = setup_mint(&tmp, clerk_uri.clone(), tokenmap_uri.clone()).await.unwrap();
         let mut wd = WalletData::default();
         wd.clerk_uri = clerk_uri.clone();
         wd.network_credential.issuer_uri = registrar_uri.clone();
@@ -1564,8 +1798,7 @@ mod tests {
         assert_eq!(
             Ok(true),
             t2.verify(
-                wd.transfer_credential.group_public_key.as_ref().unwrap(),
-                &wd.epoch.mint_signing_keys,
+                &wd.epoch.mint_keys(),
                 &wd.epoch.ticket_trust()
             )
         );
@@ -1575,8 +1808,7 @@ mod tests {
         assert_eq!(
             Err(BrioletteErrorCode::InvalidHistorySignature),
             t2.verify(
-                wd.transfer_credential.group_public_key.as_ref().unwrap(),
-                &wd.epoch.mint_signing_keys,
+                &wd.epoch.mint_keys(),
                 &wd.epoch.ticket_trust()
             )
         );
@@ -1587,8 +1819,7 @@ mod tests {
         assert_eq!(
             Err(BrioletteErrorCode::InvalidHistorySignature),
             t2.verify(
-                wd.transfer_credential.group_public_key.as_ref().unwrap(),
-                &wd.epoch.mint_signing_keys,
+                &wd.epoch.mint_keys(),
                 &wd.epoch.ticket_trust()
             )
         );
@@ -1599,8 +1830,7 @@ mod tests {
         assert_ne!(
             Ok(true),
             t2.verify(
-                wd.transfer_credential.group_public_key.as_ref().unwrap(),
-                &wd.epoch.mint_signing_keys,
+                &wd.epoch.mint_keys(),
                 &wd.epoch.ticket_trust()
             )
         );
@@ -1615,8 +1845,7 @@ mod tests {
         assert_ne!(
             Ok(true),
             t2.verify(
-                wd.transfer_credential.group_public_key.as_ref().unwrap(),
-                &wd.epoch.mint_signing_keys,
+                &wd.epoch.mint_keys(),
                 &wd.epoch.ticket_trust()
             )
         );
@@ -1629,8 +1858,7 @@ mod tests {
         assert_ne!(
             Ok(true),
             t2.verify(
-                wd.transfer_credential.group_public_key.as_ref().unwrap(),
-                &wd.epoch.mint_signing_keys,
+                &wd.epoch.mint_keys(),
                 &wd.epoch.ticket_trust()
             )
         );
@@ -1647,8 +1875,7 @@ mod tests {
         assert_eq!(
             Err(BrioletteErrorCode::InvalidHistorySignature),
             t2.verify(
-                wd.transfer_credential.group_public_key.as_ref().unwrap(),
-                &wd.epoch.mint_signing_keys,
+                &wd.epoch.mint_keys(),
                 &wd.epoch.ticket_trust()
             )
         );
@@ -1656,8 +1883,7 @@ mod tests {
         assert_eq!(
             Ok(true),
             t2.verify(
-                wd.transfer_credential.group_public_key.as_ref().unwrap(),
-                &wd.epoch.mint_signing_keys,
+                &wd.epoch.mint_keys(),
                 &wd.epoch.ticket_trust()
             )
         );
@@ -1671,7 +1897,7 @@ mod tests {
         let tokenmap_uri = setup_tokenmap(&tmp).await.unwrap();
         let registrar_uri = setup_registrar(&tmp).await.unwrap();
         let clerk_uri = setup_clerk(&tmp, &tokenmap_uri).await.unwrap();
-        let mint_uri = setup_mint(&tmp, tokenmap_uri.clone()).await.unwrap();
+        let mint_uri = setup_mint(&tmp, clerk_uri.clone(), tokenmap_uri.clone()).await.unwrap();
         let validate_uri = setup_validate(&tmp, clerk_uri.clone(), tokenmap_uri.clone())
             .await
             .unwrap();
@@ -1736,8 +1962,7 @@ mod tests {
         let evidence = data.evidence.unwrap();
         assert_eq!(
             evidence.verify(
-                &wd.epoch.ttc_group_public_keys,
-                &wd.epoch.mint_signing_keys,
+                &wd.epoch.mint_keys(),
                 &wd.epoch.ticket_trust(),
             ),
             Ok(v0::pseudonym(&data.ttc.unwrap().signature).unwrap())
@@ -1756,7 +1981,7 @@ mod tests {
         let tokenmap_uri = setup_tokenmap(&tmp).await.unwrap();
         let registrar_uri = setup_registrar(&tmp).await.unwrap();
         let clerk_uri = setup_clerk(&tmp, &tokenmap_uri).await.unwrap();
-        let mint_uri = setup_mint(&tmp, tokenmap_uri.clone()).await.unwrap();
+        let mint_uri = setup_mint(&tmp, clerk_uri.clone(), tokenmap_uri.clone()).await.unwrap();
         let validate_uri = setup_validate(&tmp, clerk_uri.clone(), tokenmap_uri.clone())
             .await
             .unwrap();
@@ -1826,7 +2051,7 @@ mod tests {
         // In an epoch without the first group, the honest wallet rejoins
         // and the double spender can't.
         for wd in [&mut spender, &mut honest] {
-            wd.epoch.nac_groups = vec![open_group.clone()];
+            wd.epoch.group_policies = vec![(open_group.clone(), 7)];
         }
         assert!(honest.rejoin().await);
         assert_eq!(honest.network_credential.group_public_key, Some(open_group.clone()));
@@ -1888,7 +2113,7 @@ mod tests {
         let tokenmap_uri = setup_tokenmap(&tmp).await.unwrap();
         let registrar_uri = setup_registrar(&tmp).await.unwrap();
         let clerk_uri = setup_clerk(&tmp, &tokenmap_uri).await.unwrap();
-        let mint_uri = setup_mint(&tmp, tokenmap_uri.clone()).await.unwrap();
+        let mint_uri = setup_mint(&tmp, clerk_uri.clone(), tokenmap_uri.clone()).await.unwrap();
         let validate_uri = setup_validate(&tmp, clerk_uri.clone(), tokenmap_uri.clone())
             .await
             .unwrap();
@@ -1923,8 +2148,7 @@ mod tests {
         assert_eq!(
             Err(BrioletteErrorCode::InvalidSplitExceedsValue),
             tok_over.verify(
-                wd.transfer_credential.group_public_key.as_ref().unwrap(),
-                &wd.epoch.mint_signing_keys,
+                &wd.epoch.mint_keys(),
                 &wd.epoch.ticket_trust(),
             )
         );

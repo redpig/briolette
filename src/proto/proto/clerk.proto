@@ -51,12 +51,19 @@ service Clerk {
 message EpochRequest {
   briolette.Version version = 1;
   uint64 known_epoch = 2;  // Last seen epoch
+  // The hash of the ExtendedEpochData the requester holds, if any. An update
+  // whose extended data has this hash leaves it out.
+  bytes known_extended_data_hash = 3;
 }
 
 message EpochReply {
   EpochUpdate update = 1;
 }
 
+// The epoch's trust bundle: what the network trusts, which changes rarely
+// (keys, groups and policies). EpochData commits to it by hash, and an epoch
+// update carries it only to a requester that doesn't already hold it, so a
+// change to it is signed, visible and rare.
 message ExtendedEpochData {
   // Lists the current set of supported token transfer credential group public keys.
   // This does not necessarily change upon revocation.  Even if a member private key (v0)
@@ -66,16 +73,18 @@ message ExtendedEpochData {
   //
   // Simulation and active data collection will be required to understand how long effective
   // propagation for a given deployment will take.
-  repeated bytes ttc_group_public_keys = 1;
+  //
+  // A retired group stays listed, with its retirement time, while its tickets last.
+  repeated briolette.token.TrustedKey ttc_group_public_keys = 1;
   // Enable key rotation on epoch signatures.
   repeated bytes epoch_signing_keys = 2;
   // Ticket signing keys, before tickets were tokens.
   reserved 3;
-  // Enable management of trusted mints.
-  repeated bytes mint_signing_keys = 4;
-  // Indicate how long the next epoch will be.
+  // The coin mint keys.
+  repeated briolette.token.TrustedKey mint_signing_keys = 4;
+  // How long epochs are expected to last: advice on when to look for the
+  // next one, not a commitment. An epoch begins when the clerk publishes it.
   uint64 epoch_seconds = 5;
-  // TODO: Add trust bundle updates so key revocations, etc are not terrible.
   // TODO: Add epoch key distribution to the registrar.
   // Add service URIs for failover, recovery registration, etc.
   briolette.ServiceMap service_map = 6;
@@ -84,10 +93,13 @@ message ExtendedEpochData {
   // listed is refused.
   repeated GroupPolicy group_policies = 7;
   // The ticket classes: each lifetime's ticket mint keys. A ticket token
-  // minted by a class's key must carry that class's lifetime.
+  // minted by a class's key must carry that class's lifetime. A ticket's
+  // lifetime shows its class, so there are at most MAX_TICKET_CLASSES of
+  // them, each with its own lifetime, and every group policy gives one of
+  // their lifetimes; wallets refuse a bundle that doesn't hold to that.
   repeated briolette.token.TicketClass ticket_classes = 9;
   // The groups of the treasuries that issue ticket tokens.
-  repeated bytes treasury_group_public_keys = 10;
+  repeated briolette.token.TrustedKey treasury_group_public_keys = 10;
   // Double-spend challenges aren't published here: the epoch generator passes
   // them to the registrar, which closes each challenged NAC group in the same
   // epoch and serves the challenges to rejoining devices (ChallengesCall).
@@ -142,13 +154,15 @@ message EpochData {
   // requested in groups the bitfield covers and that aren't revoked.
   // TODO: Explore unique id revocations.
   bytes group_bitfield = 2;
-  // For now, SHA256 of serialized ExtendedEpochData.
+  // SHA256 of the serialized ExtendedEpochData in force for the epoch.
   bytes extended_epoch_data_hash = 3;
 }
 
 message EpochUpdate {
   Version version = 1;
   EpochData data = 2;
+  // The ExtendedEpochData that EpochData commits to. It is left out for a
+  // requester that already holds it (EpochRequest.known_extended_data_hash).
   ExtendedEpochData extended_data = 3;
   // Signature over EpochData
   bytes epoch_signature = 4;

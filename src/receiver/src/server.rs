@@ -69,6 +69,9 @@ impl From<TransactionState> for Transaction {
 pub struct Transaction {
     amount: token::Amount,
     peer: Option<SocketAddr>,
+    // The hash of the extended data the peer's epoch commits to, so an
+    // update gossiped to it can leave out extended data it holds.
+    peer_extended_data_hash: Vec<u8>,
 }
 #[derive(Clone)]
 pub struct BrioletteReceiver {
@@ -137,6 +140,11 @@ impl BrioletteReceiver {
         let tx_data = Transaction {
             amount: amount,
             peer: peer,
+            peer_extended_data_hash: request
+                .epoch
+                .as_ref()
+                .map(|e| e.extended_epoch_data_hash.clone())
+                .unwrap_or_default(),
         };
 
         let mut reply = InitiateReply::default();
@@ -270,9 +278,14 @@ impl BrioletteReceiver {
                 }
             }
         } else {
-            // If they didn't supply an epoch, then send ours back.
+            // If they didn't supply an epoch, then send ours back, without its
+            // extended data if they hold it.
             let wallet = self.wallet.read().unwrap();
-            reply.epoch_update = wallet.epoch.epoch_update.clone();
+            reply.epoch_update = wallet
+                .epoch
+                .epoch_update
+                .as_ref()
+                .map(|u| u.for_extended_data_holder(&tx_data.peer_extended_data_hash));
         }
         self.transactions
             .write()

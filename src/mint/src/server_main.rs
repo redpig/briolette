@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use briolette_mint::server::BrioletteMint;
+use briolette_proto::briolette::clerk::TrustedEpoch;
 use clap::Parser as ClapParser;
 use log::*;
 use p256::ecdsa::SigningKey;
@@ -52,17 +53,23 @@ struct Args {
         default_value = "data/mint/mint.sk"
     )]
     mint_secret_key: PathBuf,
-    // The clerk's ticket directory: the ticket classes and treasuries.
-    #[arg(short = 'T', long, value_name = "DIR", default_value = "data/clerk")]
-    ticket_dir: PathBuf,
-    // Path to token transfer credential group public key
+    // The clerk, whose epoch's trust bundle says which tickets to take.
     #[arg(
-        short = 'g',
-        long = "ttc_group_public_key",
-        value_name = "FILE",
-        default_value = "data/registrar/ttc_issuer.gpk"
+        short = 'c',
+        long,
+        value_name = "URI",
+        default_value = "http://[::1]:50052"
     )]
-    token_transfer_credential_group_public_key: PathBuf,
+    clerk_uri: String,
+    // Path to the clerk's epoch public key, which the clerk writes when it
+    // first starts.
+    #[arg(
+        short = 'E',
+        long,
+        value_name = "FILE",
+        default_value = "data/clerk/epoch.pk"
+    )]
+    epoch_public_key: PathBuf,
     // TokenMap server URI
     #[arg(
         short = 'm',
@@ -73,43 +80,41 @@ struct Args {
     tokenmap_uri: String,
 }
 
+/// Reads the mint's secret key from `secret_key_file` into
+/// `secret_key_out`, or generates one and writes it and its public key to
+/// the files.
 fn read_or_generate_key(
     secret_key_file: &Path,
     public_key_file: &Path,
     secret_key_out: &mut Vec<u8>,
-) -> bool {
-    let mut generate = true;
+) -> Result<(), Box<dyn std::error::Error>> {
     if let Ok(mut secret_key_in) = std::fs::read(secret_key_file) {
         info!("loaded keys from disk: {}", secret_key_file.display());
-        generate = false;
         secret_key_out.append(&mut secret_key_in);
-    }
-    if generate {
+    } else {
         // Generate a new secret key public key, and group key.
         info!(
             "generating new issuer keypair: {}",
             secret_key_file.display(),
         );
         let secret_key = SecretKey::random(&mut OsRng);
-        //let sk = secret_key.to_pkcs8_der().unwrap();
         let signing_key: SigningKey = secret_key.clone().into();
-        //secret_key_out.append(&mut sk.clone().as_bytes().to_vec());
         secret_key_out.append(&mut signing_key.to_bytes().to_vec());
 
         let pk: Vec<u8> = secret_key
             .public_key()
             .to_public_key_der()
-            .unwrap()
+            .map_err(|e| e.to_string())?
             .into_vec();
         // Attempt to update the supplied path with the new keys.
         if !secret_key_file.as_os_str().is_empty() {
-            briolette_proto::write_secret_file(secret_key_file, secret_key_out).unwrap();
+            briolette_proto::write_secret_file(secret_key_file, secret_key_out)?;
         }
         if !public_key_file.as_os_str().is_empty() {
-            std::fs::write(public_key_file, pk.clone()).unwrap();
+            std::fs::write(public_key_file, pk)?;
         }
     }
-    return true;
+    Ok(())
 }
 
 #[tokio::main]
@@ -118,19 +123,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .quiet(false)
         .verbosity(3)
         .timestamp(stderrlog::Timestamp::Millisecond)
-        .init()
-        .unwrap();
+        .init()?;
     let args = Args::parse();
-    let addr = args.listen_address.parse().unwrap();
+    let addr = args.listen_address.parse()?;
     let mut sk = vec![];
-    assert!(read_or_generate_key(
-        &args.mint_secret_key,
-        &args.mint_public_key,
-        &mut sk,
-    ));
-    let ttc_gpk = std::fs::read(&args.token_transfer_credential_group_public_key)
-        .expect("No token transfer credential publick key available (run the registrar!)");
-    let mint = BrioletteMint::new(sk, ttc_gpk, args.ticket_dir.clone(), args.tokenmap_uri).unwrap();
+    read_or_generate_key(&args.mint_secret_key, &args.mint_public_key, &mut sk)?;
+    // The clerk may be starting too: wait for its epoch key.
+    let mut epoch_pk = std::fs::read(&args.epoch_public_key);
+    for _ in 0..60 {
+        if epoch_pk.is_ok() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        epoch_pk = std::fs::read(&args.epoch_public_key);
+    }
+    let epoch_pk = epoch_pk.map_err(|e| format!("no epoch public key (run the clerk!): {e}"))?;
+    let epoch = TrustedEpoch::new(args.clerk_uri, epoch_pk);
+    let mint = BrioletteMint::new(sk, epoch, args.tokenmap_uri)?;
     tonic::transport::Server::builder()
         .add_service(MintServer::new(mint))
         .serve(addr)

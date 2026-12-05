@@ -37,6 +37,7 @@ briolette-tokenmap = { path = "../tokenmap", version = "*" }
 briolette-mint = { path = "../mint", version = "*" }
 briolette-validate = { path = "../validate", version = "*" }
 pretty_assertions = "1"
+briolette-proto = { path = "../proto", version = "*", features = ["test-support"] }
 stderrlog = "0.5.4"
 glob = "0.3.1"
 

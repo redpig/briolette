@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use briolette_proto::briolette::clerk::TrustedEpoch;
 use briolette_validate::server::BrioletteValidate;
 use clap::Parser as ClapParser;
 use log::*;
@@ -63,24 +64,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .quiet(false)
         .verbosity(1)
         .timestamp(stderrlog::Timestamp::Millisecond)
-        .init()
-        .unwrap();
+        .init()?;
     let args = Args::parse();
-    let addr = args.listen_address.parse().unwrap();
-    let epoch_pk =
-        std::fs::read(&args.epoch_signing_public_key).expect("data/clerk not populated yet");
-    info!("Fetching initial EpochUpdate from {}", args.clerk_uri);
-    if let Ok(eu) = BrioletteValidate::fetch_epoch_update(&args.clerk_uri, &epoch_pk).await {
-        info!("Setting up server...");
-        let validate = BrioletteValidate::new(&eu).await.unwrap();
-        // TODO(redpig) add a task which fetches the new EpochUpdates after the defined interval
-        tonic::transport::Server::builder()
-            .add_service(ValidateServer::new(validate))
-            .serve(addr)
-            .await?;
-    } else {
-        error!("Failed to acquire a valid EpochUpdate!");
-        assert!(false);
-    }
+    let addr = args.listen_address.parse()?;
+    let epoch_pk = std::fs::read(&args.epoch_signing_public_key)
+        .map_err(|e| format!("data/clerk not populated yet: {e}"))?;
+    info!("Fetching the epoch from {}", args.clerk_uri);
+    let epoch = TrustedEpoch::new(args.clerk_uri.clone(), epoch_pk);
+    let tokenmap_uri = BrioletteValidate::tokenmap_uri(&epoch)
+        .await
+        .map_err(|code| format!("Failed to acquire a valid EpochUpdate: {code:?}"))?;
+    info!("Setting up server...");
+    let validate = BrioletteValidate::new(epoch, tokenmap_uri);
+    tonic::transport::Server::builder()
+        .add_service(ValidateServer::new(validate))
+        .serve(addr)
+        .await?;
     Ok(())
 }

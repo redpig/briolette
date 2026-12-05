@@ -12,8 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use briolette_proto::briolette::clerk::clerk_client::ClerkClient;
-use briolette_proto::briolette::clerk::{EpochRequest, EpochUpdate, EpochVerify};
+use briolette_proto::briolette::clerk::TrustedEpoch;
 use briolette_proto::briolette::token;
 use briolette_proto::briolette::token::TokenVerify;
 use briolette_proto::briolette::tokenmap::token_map_client::TokenMapClient;
@@ -27,33 +26,31 @@ use briolette_proto::BrioletteClientHelper;
 use tonic::transport::Uri;
 
 use log::*;
-use std::sync::RwLock;
 
-#[derive(Debug)]
 pub struct BrioletteValidate {
     tokenmap_uri: String,
-    epoch_update: RwLock<EpochUpdate>,
+    // The clerk's epoch, whose trust bundle says which tokens are valid.
+    epoch: TrustedEpoch,
 }
 impl BrioletteValidate {
-    pub async fn new(epoch_update: &EpochUpdate) -> Result<Self, BrioletteErrorCode> {
+    /// A validator following `epoch`, checking tokens against the tokenmap
+    /// at `tokenmap_uri`.
+    pub fn new(epoch: TrustedEpoch, tokenmap_uri: String) -> Self {
+        Self {
+            tokenmap_uri,
+            epoch,
+        }
+    }
+
+    /// The tokenmap URI that `epoch`'s trust bundle lists.
+    pub async fn tokenmap_uri(epoch: &TrustedEpoch) -> Result<String, BrioletteErrorCode> {
         // TODO -- move the service mtch to proto lib
-        let extended_data;
-        if let Some(ed) = &epoch_update.extended_data {
-            extended_data = ed.clone();
-        } else {
-            error!("EpochUpdate does not contain the required extended data field!");
-            return Err(BrioletteErrorCode::InvalidMissingFields.into());
-        }
-        let tokenmap_uri = extended_data.service_map.get(ServiceName::Tokenmap);
-        if tokenmap_uri.is_empty() {
-            error!("EpochUpdate does not contain the tokenmap URI!");
-            error!("EpochUpdate: {:?}", epoch_update);
-            return Err(BrioletteErrorCode::InvalidMissingFields.into());
-        }
-        Ok(Self {
-            tokenmap_uri: tokenmap_uri[0].clone(),
-            epoch_update: RwLock::new(epoch_update.clone()),
-        })
+        let bundle = epoch.bundle().await?;
+        let Some(uri) = bundle.service_map.get(ServiceName::Tokenmap).first().cloned() else {
+            error!("the trust bundle does not list a tokenmap URI");
+            return Err(BrioletteErrorCode::InvalidMissingFields);
+        };
+        Ok(uri)
     }
 
     pub async fn validate_tokens_impl(
@@ -74,21 +71,16 @@ impl BrioletteValidate {
                 code: BrioletteErrorCode::InvalidMissingFields.into(),
             });
         }
-        // 3. Verify each token
-        // Grab the reader lock on the EpochUpdate, but clone the ED so we don't need to keep it.
-        // It is a precondition that the stored EpochUpdate has extended data.
-        let extended_data = self
-            .epoch_update
-            .read()
-            .unwrap()
-            .extended_data
-            .clone()
-            .unwrap();
-        let tickets = extended_data.ticket_trust();
+        // 3. Verify each token under the epoch's trust bundle.
+        let bundle = self
+            .epoch
+            .bundle()
+            .await
+            .map_err(|code| BrioletteError { code: code.into() })?;
+        let tickets = bundle.ticket_trust();
         for token in request.tokens.iter() {
             token.verify(
-                &extended_data.ttc_group_public_keys[0],
-                &extended_data.mint_signing_keys,
+                &bundle.mint_signing_keys,
                 &tickets,
             )?;
         }
@@ -110,36 +102,14 @@ impl BrioletteValidate {
         return Ok(reply);
     }
 
-    pub async fn fetch_epoch_update(
-        clerk_uri: &String,
-        epoch_pk: &Vec<u8>,
-    ) -> Result<EpochUpdate, BrioletteErrorCode> {
-        let uri: Uri = clerk_uri
-            .parse()
-            .map_err(|_| BrioletteErrorCode::ClerkFetchFailure)?;
-        if let Ok(mut client) = ClerkClient::multiconnect(&uri).await {
-            let epoch_request = tonic::Request::new(EpochRequest::default());
-            if let Ok(response) = client.get_epoch(epoch_request).await {
-                let msg = response.into_inner();
-                if let Some(update) = msg.update {
-                    if let Ok(true) = update.verify(epoch_pk) {
-                        trace!("EpochUpdate fetched and verified.");
-                        return Ok(update);
-                    }
-                    info!("EpochUpdate failed to verify.");
-                }
-            }
-        }
-        return Err(BrioletteErrorCode::ClerkFetchFailure);
-    }
-
     // TODO(redpig) move this onto a Token trait
     async fn check_tokenmap(token: token::Token, tokenmap_uri: &String) -> Result<(), ()> {
         let uri: Uri = tokenmap_uri.parse().map_err(|_| ())?;
+        let base = token.base.as_ref().ok_or(())?;
         if let Ok(mut client) = TokenMapClient::multiconnect(&uri).await {
             trace!("connected to tokenmap!");
             let request = UpdateRequest {
-                id: token.clone().base.unwrap().signature,
+                id: base.signature.clone(),
                 token: Some(token.clone()),
             };
             if let Ok(response) = client.update(request).await {

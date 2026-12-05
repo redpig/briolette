@@ -74,47 +74,44 @@ struct Args {
     epoch_data: PathBuf,
 }
 
+/// Reads the epoch keypair from `secret_key_file` into `pk` and `sk`, or
+/// generates one and writes it to the files.
 fn read_or_generate_key(
     secret_key_file: &Path,
     public_key_file: &Path,
     pk: &mut Vec<u8>,
     sk: &mut Vec<u8>,
-) -> bool {
-    let mut generate = true;
-    if let Ok(secret_key_in) = std::fs::read(secret_key_file) {
+) -> Result<(), Box<dyn std::error::Error>> {
+    let secret_key = if let Ok(secret_key_in) = std::fs::read(secret_key_file) {
         info!("loaded keys from disk: {}", secret_key_file.display());
-        generate = false;
-        sk.append(&mut secret_key_in.clone());
-        let nsk: SecretKey = SecretKey::from_pkcs8_der(secret_key_in.as_slice()).unwrap();
-        let public_key = nsk.public_key();
-        pk.append(&mut public_key.to_public_key_der().unwrap().into_vec().clone());
-    }
-    if generate {
-        // Generate a new secret key public key, and group key.
+        SecretKey::from_pkcs8_der(secret_key_in.as_slice()).map_err(|e| e.to_string())?
+    } else {
         info!(
             "generating new issuer keypair: {}, {}",
             secret_key_file.display(),
             public_key_file.display()
         );
         let secret_key = SecretKey::random(&mut OsRng);
-        let nsk = secret_key.to_pkcs8_der().unwrap();
-        pk.append(
-            &mut secret_key
-                .public_key()
-                .to_public_key_der()
-                .unwrap()
-                .into_vec(),
-        );
-        sk.append(&mut nsk.clone().as_bytes().to_vec());
+        let der = secret_key.to_pkcs8_der().map_err(|e| e.to_string())?;
         // Attempt to update the supplied path with the new keys.
         if !secret_key_file.as_os_str().is_empty() {
-            briolette_proto::write_secret_file(secret_key_file, nsk.as_bytes()).unwrap();
+            briolette_proto::write_secret_file(secret_key_file, der.as_bytes())?;
         }
         if !public_key_file.as_os_str().is_empty() {
-            std::fs::write(public_key_file, pk.clone()).unwrap();
+            let public_der = secret_key.public_key().to_public_key_der().map_err(|e| e.to_string())?;
+            std::fs::write(public_key_file, public_der.as_bytes())?;
         }
-    }
-    return true;
+        secret_key
+    };
+    sk.extend(secret_key.to_pkcs8_der().map_err(|e| e.to_string())?.as_bytes());
+    pk.extend(
+        secret_key
+            .public_key()
+            .to_public_key_der()
+            .map_err(|e| e.to_string())?
+            .as_bytes(),
+    );
+    Ok(())
 }
 
 #[tokio::main]
@@ -123,11 +120,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .quiet(false)
         .verbosity(3)
         .timestamp(stderrlog::Timestamp::Millisecond)
-        .init()
-        .unwrap();
+        .init()?;
     let args = Args::parse();
 
-    let addr = args.listen_address.parse().unwrap();
+    let addr = args.listen_address.parse()?;
     // If there is a key in data, use it. Otherwise generate it.
 
     let mut pk: Vec<u8> = vec![];
@@ -137,15 +133,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         &args.epoch_signing_public_key,
         &mut pk,
         &mut epoch_sk,
-    );
-    let epoch_pk = PublicKey::from_public_key_der(pk.as_slice()).unwrap();
+    )?;
+    let epoch_pk = PublicKey::from_public_key_der(pk.as_slice()).map_err(|e| e.to_string())?;
     let epoch_vk: VerifyingKey = epoch_pk.into();
     let clerk;
     if let Ok(loaded_clerk) = BrioletteClerk::load(&args.epoch_data) {
         clerk = loaded_clerk;
     } else {
-        clerk = BrioletteClerk::new(&args.ticket_dir, &epoch_vk, args.tokenmap_uri);
-        clerk.store(&args.epoch_data).unwrap();
+        clerk = BrioletteClerk::new(&args.ticket_dir, &epoch_vk, args.tokenmap_uri)?;
+        clerk.store(&args.epoch_data)?;
     }
     tonic::transport::Server::builder()
         .add_service(ClerkServer::new(clerk))

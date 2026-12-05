@@ -106,27 +106,27 @@ impl BrioletteClerk {
         let es = BrioletteClerkSerializable {
             ticket_dir: self.ticket_dir.to_string_lossy().to_string(),
             epoch_verifying_key: self.epoch_verifying_key.clone().into(),
-            epoch_update: self
-                .epoch_update
-                .read()
-                .unwrap()
+            epoch_update: read(&self.epoch_update)
                 .clone()
-                .ok_or(EpochUpdate::default())
-                .unwrap_or(EpochUpdate::default())
+                .unwrap_or_default()
                 .encode_to_vec(),
             tokenmap_uri: self.tokenmap_uri.to_string(),
         };
-        briolette_proto::write_secret_file(&data_file, serde_json::to_vec(&es).unwrap())?;
+        briolette_proto::write_secret_file(&data_file, serde_json::to_vec(&es)?)?;
         Ok(true)
     }
 
-    pub fn new(ticket_dir: &Path, epoch_public_key: &VerifyingKey, tokenmap_uri: String) -> Self {
-        Self {
+    pub fn new(
+        ticket_dir: &Path,
+        epoch_public_key: &VerifyingKey,
+        tokenmap_uri: String,
+    ) -> Result<Self, tonic::codegen::http::uri::InvalidUri> {
+        Ok(Self {
             ticket_dir: ticket_dir.to_path_buf(),
             epoch_verifying_key: epoch_public_key.clone(),
             epoch_update: Arc::new(RwLock::new(None)),
-            tokenmap_uri: Uri::try_from(tokenmap_uri).unwrap(),
-        }
+            tokenmap_uri: Uri::try_from(tokenmap_uri)?,
+        })
     }
 
     // We always provide a non-async implementation for cleaner testing.
@@ -144,27 +144,20 @@ impl BrioletteClerk {
         }
 
         // 2. Check for the ticket requests
-        if request.requests.is_none() {
+        let Some(ticket_requests) = request.requests.as_ref() else {
             return Err(BrioletteError {
                 code: BrioletteErrorCode::InvalidMissingFields.into(),
             });
-        }
+        };
 
-        // Grab a thread-local copy of epoch update
-        let eu = self.epoch_update.read().unwrap().clone();
-        if eu.is_none() {
+        // Grab a thread-local copy of epoch update, with its extended data
+        // (the NAC and TTC group public keys this clerk trusts) and data.
+        let eu = read(&self.epoch_update).clone();
+        let Some((eed, ed)) = eu.and_then(|eu| Some((eu.extended_data?, eu.data?))) else {
             return Err(BrioletteError {
                 code: BrioletteErrorCode::InvalidServerState.into(),
             });
-        }
-        // Check if the NAC and TTC group public keys are in our
-        // trusted stack (in EpochUpdate::ExtendedEpochData.
-        let eed = eu.clone().unwrap().extended_data.unwrap();
-        if eed.ttc_group_public_keys.contains(&request.ttc_public_key) == false {
-            return Err(BrioletteError {
-                code: BrioletteErrorCode::UnknownTokenTransferGroupPublicKey.into(),
-            });
-        }
+        };
         // Only NAC groups listed in the epoch may request tickets, and each
         // gets its own ticket lifetime.
         let Some(lifetime) =
@@ -181,7 +174,6 @@ impl BrioletteClerk {
         // TODO Add pseudonym extraction and storage per-epoch to limit ticket
         //      requests
 
-        let ed = eu.clone().unwrap().data.unwrap();
 
         // If they have the wrong epoch, the basename will be incorrect.
         if request.known_epoch < ed.epoch {
@@ -189,13 +181,31 @@ impl BrioletteClerk {
                 code: BrioletteErrorCode::EpochUpdateRequired.into(),
             });
         }
+        // The TTC group must be listed, and not retired by the epoch the
+        // tickets start in.
+        let ttc_groups: Vec<_> = eed
+            .ttc_group_public_keys
+            .iter()
+            .filter(|k| k.key == request.ttc_public_key)
+            .collect();
+        if ttc_groups.is_empty() {
+            return Err(BrioletteError {
+                code: BrioletteErrorCode::UnknownTokenTransferGroupPublicKey.into(),
+            });
+        }
+        if !ttc_groups.iter().any(|k| k.trusted_on(ed.epoch)) {
+            trace!("ticket request for a retired TTC group");
+            return Err(BrioletteError {
+                code: BrioletteErrorCode::RetiredGroupKey.into(),
+            });
+        }
 
         // Serialize TicketRequests and verify the supplied NAC signature.
-        let tr_msg = request.requests.clone().unwrap().encode_to_vec();
-        let basename = Some(ed.epoch.to_le_bytes().to_vec());
+        let tr_msg = ticket_requests.encode_to_vec();
+        let basename = ed.epoch.to_le_bytes().to_vec();
         if v0::verify(
             &request.nac_public_key,
-            &basename,
+            &Some(basename.clone()),
             &None,
             &request.nac_signature,
             &tr_msg,
@@ -208,7 +218,7 @@ impl BrioletteClerk {
         }
         // Check every request before issuing any: each group must be one the
         // epoch covers and not revoked, and each credential in the TTC group.
-        let requests = request.requests.clone().unwrap().request;
+        let requests = ticket_requests.request.clone();
         for ticket_req in &requests {
             if ticket_req.group_number >= group_bitfield::group_count(&ed.group_bitfield) {
                 return Err(BrioletteError {
@@ -263,7 +273,7 @@ impl BrioletteClerk {
         // TODO: optionally track ticket grouping
         let nac_sig = LinkableSignature {
             signature: request.nac_signature.clone(),
-            basename: basename.clone().unwrap(),
+            basename,
             group_public_key: request.nac_public_key.clone(),
         };
         if update_ticket_store(reply.tickets.clone(), nac_sig, &self.tokenmap_uri).await == false {
@@ -288,23 +298,28 @@ impl BrioletteClerk {
             });
         }
 
-        if !request.data.is_some()
-            || !request.extended_data.is_some()
-            || request.epoch_signature.len() == 0
-            || request.signing_key.len() == 0
-        {
+        let Some(eed) = request.extended_data.as_ref().filter(|_| {
+            request.data.is_some()
+                && request.epoch_signature.len() != 0
+                && request.signing_key.len() != 0
+        }) else {
             return Err(BrioletteError {
                 code: BrioletteErrorCode::InvalidMissingFields.into(),
             });
-        }
+        };
         let epoch_pk: PublicKey = self.epoch_verifying_key.clone().into();
-        let epoch_pk_der: Vec<u8> = epoch_pk.to_public_key_der().unwrap().as_bytes().to_vec();
-        request.verify(&epoch_pk_der)?;
+        let Ok(epoch_pk_der) = epoch_pk.to_public_key_der() else {
+            return Err(BrioletteError {
+                code: BrioletteErrorCode::InvalidServerState.into(),
+            });
+        };
+        request.verify(&epoch_pk_der.as_bytes().to_vec())?;
+        eed.check_ticket_classes()?;
         if true {
             // Small block for the lock
             // Update internal state.
             trace!("Grabbing EU write lock...");
-            let mut eu = self.epoch_update.write().unwrap();
+            let mut eu = write(&self.epoch_update);
             trace!("Got it!");
             *eu = Some(request.clone());
             trace!("Releasing write lock...");
@@ -330,13 +345,13 @@ impl BrioletteClerk {
             });
         }
 
-        // Send the update only if the known_epoch is older than the current epoch.
+        // Send the update only if the known_epoch is older than the current
+        // epoch, and its extended data only if the requester doesn't hold it.
         let mut reply = EpochReply::default();
-        if let Some(eu) = self.epoch_update.read().unwrap().clone() {
-            let euc = eu.clone();
-            let data = euc.data.unwrap();
-            if request.known_epoch < data.epoch {
-                reply.update = Some(eu);
+        if let Some(eu) = read(&self.epoch_update).clone() {
+            let epoch = eu.data.as_ref().map_or(0, |d| d.epoch);
+            if request.known_epoch < epoch {
+                reply.update = Some(eu.for_extended_data_holder(&request.known_extended_data_hash));
             }
         } else {
             return Err(BrioletteError {
@@ -346,6 +361,17 @@ impl BrioletteClerk {
 
         return Ok(reply);
     }
+}
+
+/// Reads `lock`. A lock is poisoned only by a panic while it is held, and
+/// none of the clerk's code panics, so a poisoned lock is read as is.
+fn read<T>(lock: &RwLock<T>) -> std::sync::RwLockReadGuard<'_, T> {
+    lock.read().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Writes `lock`, as read() reads it.
+fn write<T>(lock: &RwLock<T>) -> std::sync::RwLockWriteGuard<'_, T> {
+    lock.write().unwrap_or_else(|e| e.into_inner())
 }
 
 async fn update_ticket_store(
@@ -429,13 +455,14 @@ mod tests {
     use briolette_proto::briolette::clerk::{
         EpochData, ExtendedEpochData, TicketRequest, TicketRequests,
     };
+    use briolette_proto::briolette::token::TrustedKey;
     use p256::SecretKey;
     use rand_core::OsRng;
 
     fn clerk_with(policies: Vec<GroupPolicy>, ttc_gpk: &[u8]) -> BrioletteClerk {
         let epoch_key = SecretKey::random(&mut OsRng);
         let extended_data = ExtendedEpochData {
-            ttc_group_public_keys: vec![ttc_gpk.to_vec()],
+            ttc_group_public_keys: vec![TrustedKey::current(ttc_gpk.to_vec())],
             group_policies: policies,
             ..Default::default()
         };
@@ -443,12 +470,81 @@ mod tests {
             ticket_dir: std::env::temp_dir().join("briolette-clerk-tests-no-stock"),
             epoch_verifying_key: epoch_key.public_key().into(),
             epoch_update: Arc::new(RwLock::new(Some(EpochUpdate {
-                data: Some(EpochData::default()),
+                data: Some(EpochData {
+                    epoch: 100,
+                    extended_epoch_data_hash: extended_data.hash(),
+                    ..Default::default()
+                }),
                 extended_data: Some(extended_data),
                 ..Default::default()
             }))),
             tokenmap_uri: Uri::from_static("http://[::1]:1"),
         }
+    }
+
+    #[test]
+    fn an_epoch_carries_its_extended_data_only_to_those_without_it() {
+        let clerk = clerk_with(vec![], b"ttc-group");
+        let held = clerk.epoch_update.read().unwrap().clone().unwrap();
+        let hash = held.data.as_ref().unwrap().extended_epoch_data_hash.clone();
+        let get = |known_epoch, known_extended_data_hash: &[u8]| {
+            clerk
+                .get_epoch_impl(&EpochRequest {
+                    known_epoch,
+                    known_extended_data_hash: known_extended_data_hash.to_vec(),
+                    ..Default::default()
+                })
+                .unwrap()
+                .update
+        };
+        // A requester without the extended data, or with other extended
+        // data, gets it.
+        assert_eq!(get(0, b""), Some(held.clone()));
+        assert_eq!(get(0, b"another"), Some(held.clone()));
+        // One that holds it gets the epoch alone.
+        let without = get(0, &hash).unwrap();
+        assert_eq!(without.extended_data, None);
+        assert_eq!(without.data, held.data);
+        // One that is current gets nothing.
+        assert_eq!(get(100, b""), None);
+    }
+
+    #[test]
+    fn an_epoch_with_too_many_ticket_classes_is_refused() {
+        use briolette_proto::briolette::token::TicketClass;
+        use p256::ecdsa::{signature::Signer, Signature, SigningKey};
+        let key = SigningKey::random(&mut OsRng);
+        let clerk = BrioletteClerk::new(
+            &std::env::temp_dir(),
+            key.verifying_key(),
+            "http://[::1]:1".to_string(),
+        )
+        .unwrap();
+        let bundle = ExtendedEpochData {
+            ticket_classes: [1, 2, 3, 7, 30]
+                .iter()
+                .map(|l| TicketClass {
+                    lifetime: *l,
+                    mint_keys: vec![],
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let data = EpochData {
+            epoch: 1,
+            extended_epoch_data_hash: bundle.hash(),
+            ..Default::default()
+        };
+        let signature: Signature = key.sign(&data.encode_to_vec());
+        let update = EpochUpdate {
+            epoch_signature: signature.to_vec(),
+            signing_key: b"unused".to_vec(),
+            data: Some(data),
+            extended_data: Some(bundle),
+            ..Default::default()
+        };
+        let err = clerk.add_epoch_impl(&update).unwrap_err();
+        assert_eq!(err.code, BrioletteErrorCode::InvalidTicketClasses as i32);
     }
 
     #[test]
@@ -590,6 +686,44 @@ mod tests {
             let err = clerk.get_tickets_impl(&request).await.unwrap_err();
             assert_eq!(err.code, i32::from(expected), "group {group}");
         }
+    }
+
+    #[tokio::test]
+    async fn tickets_are_refused_for_a_retired_or_unknown_ttc_group() {
+        let ttc_gpk = b"ttc-group".to_vec();
+        let (nac_gpk, mut request) = signed_ticket_request(&ttc_gpk, &[0]);
+        request.known_epoch = 100;
+        let clerk = clerk_with(
+            vec![GroupPolicy {
+                nac_group_public_key: nac_gpk,
+                ticket_lifetime: 7,
+            }],
+            &ttc_gpk,
+        );
+        // The epoch is 100.
+        let retire = |until| {
+            let mut eu = clerk.epoch_update.write().unwrap();
+            let bundle = eu.as_mut().unwrap().extended_data.as_mut().unwrap();
+            bundle.ttc_group_public_keys[0].until = until;
+        };
+        let code = |request| {
+            let clerk = &clerk;
+            async move {
+                let err = clerk.get_tickets_impl(&request).await.unwrap_err();
+                BrioletteErrorCode::try_from(err.code).unwrap()
+            }
+        };
+        // Past the group check, the request is signed for epoch 0.
+        retire(101);
+        assert_eq!(code(request.clone()).await, BrioletteErrorCode::InvalidSignature);
+        retire(100);
+        assert_eq!(code(request.clone()).await, BrioletteErrorCode::RetiredGroupKey);
+        let mut unknown = request.clone();
+        unknown.ttc_public_key = b"another group".to_vec();
+        assert_eq!(
+            code(unknown).await,
+            BrioletteErrorCode::UnknownTokenTransferGroupPublicKey
+        );
     }
 
     /// A TTC member: its credential and secret key.
