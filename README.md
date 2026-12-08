@@ -25,19 +25,24 @@ There are a number of features that make up briolette's core design:
   - Detecting and revoking double spenders is scalable – revocation can occur at different points in the system which enable hierarchical revocation capabilities.
   - Offline and online are one system – by creating one system with direct exchange, system operation controls and incentives create one large scale system to reason about, not two.
 
-Every "wallet" carries a private secret which can have its public portion, or
-credential, randomized.  Transference of tokens depends on valid
-credentials which are locked in, or committed to, by the prior holder of the
-token upon transference.  The prior holder must transfer the token using the
-credential that they themselves received the token on.  This creates a
-verifiable chain of history between these random credentials that are not
-directly linked to the participants.  The credentials themselves have
-controlled linkability which provides different privacy properties from
-transactional and global system perspectives.  The current prototype is built
-around ECDAA, implemented in Rust (`src/crypto`) on the BN254 (alt_bn128)
-curve, following the [xaptum/ecdaa](https://github.com/xaptum/ecdaa) design.
-Further research on the underlying crypto approach under way to improve on
-ECDAA.
+Every "wallet" holds anonymous member credentials and, in its secure
+hardware, sets of single-use signing keys.  A wallet proves a member
+credential once, to an operator clerk, to receive tickets: each ticket names a
+hash tree over a set of its single-use keys.  A token is transferred to a
+ticket and an index in it, which commits the token to exactly one key, and
+only that key can transfer the token onward, with one signature.  This creates
+a verifiable chain of history between ticket keys that are not directly linked
+to the participants or to each other.  Each ticket also carries a pseudonym,
+derived from the wallet's credential, that identifies its holder only when the
+holder answers a challenge for a proven double spend.  Hardware that enforces
+single-use keys prevents double spending; where it is bypassed, two signatures
+by one key are the evidence.
+
+This describes Briolette v2.  Its tokens, tickets and membership proofs rest
+on post-quantum primitives: ML-DSA signatures, SHA-256 hash trees, and
+hash-based zero-knowledge proofs of membership.  The current prototype implements v1, built around ECDAA,
+implemented in Rust (`src/crypto`) on the BN254 (alt_bn128) curve, following
+the [xaptum/ecdaa](https://github.com/xaptum/ecdaa) design.
 
 See the [theory of operation](docs/design/theory_of_operation.md) for a more
 detailed description of how the system services operates as well as a

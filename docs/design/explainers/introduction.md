@@ -78,7 +78,7 @@ A framework for digital value exchange
     - Wallets rely on cryptographic keys and those shouldn't be easily copied or misused
 - Your phone (or other digital wallet) should have a few specific features to help with this
     - by protecting the keys that let you send and receive money from being stolen
-    - disallowing transfers of the same token to be signed off more than once (e.g., double spent or "copied")
+    - using keys that can each sign off only once, so the same token can't be transferred twice (e.g., double spent or "copied")
 - Even if these features get bypassed, briolette still provides a mean to detect and trace when tokens are copied
 ---
 
@@ -89,7 +89,7 @@ A framework for digital value exchange
     - these sign offs are kept as a chain of transfers for each token
 - For legitimate transfers, any wallet's sign off looks like any other
     - except that there may be a random, shared "group" number associated
-- When a token is transferred more than once from the same wallet, its sign offs become connected (or linkable)
+- If a wallet's key signs off on the same token twice, the two sign offs prove the token was copied
     - but the system still doesn't know "who" you are
 
 ---
@@ -98,7 +98,7 @@ A framework for digital value exchange
 
 - When a token is shared online with the system operator,
     - branches in the chain of transfers will show if a token has been copied
-        - and provide the random group number along with the linkable sign offs
+        - and provide the random group number along with the two sign offs
 - This allow wallets avoid other wallets in a known "bad" group
     - and services to disallow wallets from getting new groups if they can be linked to the bad behavior
 

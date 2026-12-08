@@ -161,21 +161,21 @@ activity and additional work across the system.
 
 Two additional controls exist to limit both the total amount of tokens held
 over time and the length of time they may persist. Tokens are bound to the
-signed ticket which they were transferred to.  Like tokens themselves, all
-signed tickets carry policy tags, such as  expiration.  Ticket expiration
+ticket which they were transferred to.  Like tokens themselves, all
+tickets carry policy tags, such as  expiration.  Ticket expiration
 limits non-intermediated, or direct, respend, if the ticket has expired. Tokens
 must then be transferred between tickets to keep them valid while offline.
 Tokens may carry an additional policy tag, soft expiration, which indicates how
-many epochs the token will remain valid after the expiration of any signed
+many epochs the token will remain valid after the expiration of any
 ticket in its provenance.
 
 This allows the mint to create long-lived tokens which may be bound to a
-"treasury" signed ticket which also has a long expiration. Similarly, the token
-may then be transferred to a bank which also may have a long-lived signed
+"treasury" ticket which also has a long expiration. Similarly, the token
+may then be transferred to a bank which also may have a long-lived
 ticket. At this point, the treasury or bank may hold the tokens until soft
 expiration epochs after their ticket expires.  However, once transferred to a
 retail consumer, the time will reduce significantly, as retail consumers will
-have shorter signed ticket lifetimes than the other entities. (Depending on
+have shorter ticket lifetimes than the other entities. (Depending on
 operator policy, consumers may have identifiable tickets which are longer lived
 compared to unidentifiable tickets -- this is explored later in the document).
 Each subsequent transfer cannot increase the time before the token must be
@@ -199,18 +199,17 @@ comprehensive (send pull requests! =).
 
 #### Token security
 
-Tokens may only be created by mints.  In the current protocol (v0), this done
-by signing the token's first transfer, its "base", with a randomized ECDSA
-(P-256) signature. The system operator may choose to add any amount of
-information to the token with the knowledge that more data creates more
-transactional overhead (e.g., bytes transferred, verified, and stored).
+Tokens may only be created by mints.  This is done by signing the token's
+first transfer, its "base", with an ML-DSA signature.  The base names the mint
+key by its key ID, and wallets trust the mint keys their trust bundle lists.
+The system operator may choose to add any amount of information to the token
+with the knowledge that more data creates more transactional overhead (e.g.,
+bytes transferred, verified, and stored).
 
-Future concerns around post-quantum attacks against cryptography may be
-addressed in future protocol designs.  Retrofitting the current protocol is
-possible, but it would increase transaction overhead.  For instance, the ECDSA
-signature could be replaced by an inclusion proof in a sparse Merkle tree whose
-root is included in the Wallet trust root, via state updates, rather than the
-mint public keys.
+Every signature in a token, from the mint's to each transfer's, is a
+post-quantum signature, and nothing in a token's history depends on a discrete
+logarithm.  A recorded history can't later be deanonymized by an attacker able
+to compute them.
 
 Beyond minting, tokens are valid only if their entire provenance verifies:
 transaction between wallets and associated tickets and tag-based policies.  The
@@ -236,14 +235,15 @@ global state, as enforced through a required handshake phase which "gossips"
 any state mismatch.  This ensures both parties share the most recent
 system-wide epoch and secure state information known to them through online
 synchronization or other peer transactions.  Then, the token receiver is
-validated by the sender using its signed ticket.
+validated by the sender using its ticket.
 
-To receive funds, a signed ticket must be presented. This does _not_ mean that
-the receiver is a certified wallet.  It may be a point-of-sale unit or web
-service which accepts tokens but cannot itself transfer tokens.  The signed
-ticket must not have expired, be cryptographically valid, as signed by the
-operator's ticket server asymmetric key (presently P-256 ECDSA), and validate
-against any additional policy tags.
+To receive funds, a ticket and an unused index in it must be presented. This
+does _not_ mean that the receiver is a certified wallet.  It may be a
+point-of-sale unit or web service which accepts tokens but cannot itself
+transfer tokens.  The ticket must not have expired, must have been minted by a
+ticket mint the trust bundle lists for its lifetime class and issued by the
+operator's ticket treasury, and must validate against any additional policy
+tags, such as one requiring attested single-use keys.
 
 The sender may be validated solely by the cryptographically valid transference
 of tokens, discussed in the next section. However, in some cases, the sender
@@ -251,7 +251,7 @@ may need to verify their access to funds and ability to participate in the
 system.  This may be achieved by allowing null-valued splits.  A null-valued
 split transfers 0 value of a given token to the recipient while enabling the
 recipient to verify the original token value and proof of possession of the
-signed ticket which holds that token.  It does not guarantee the sender will
+ticket which holds that token.  It does not guarantee the sender will
 ultimately transfer those funds. (See atomicity for some discussion on escrow.)
 
 
@@ -260,9 +260,10 @@ ultimately transfer those funds. (See atomicity for some discussion on escrow.)
 A receiver must determine if the tokens sent to them are acceptable.  The
 example transaction protocol in the proof of concept allows the receiver to
 accept or reject tokens prior to their transference.  This process depends on
-the token validity discussed earlier. The token must be signed by a known mint
-and each transaction must be signed using a token transfer credential (TTC) and
-signed ticket that received it. The policy tags must also validate.  If so,
+the token validity discussed earlier. The token must be signed by a known mint,
+each ticket in its history must be valid, and each transfer must be signed by
+the single-use key that the transfer before it named. The policy tags must also
+validate.  If so,
 the receiver can confirm the token is cryptographically valid and, if received,
 will be re-spendable with other wallets.
 
@@ -282,9 +283,12 @@ will:
 
 
   - disallow extraction of all stored secret keys
-  - only sign a given token-with-provenance _once_
+  - only sign with each single-use key _once_
 
-These two assurances disallow double spending.  Wallets will be expected to
+These two assurances disallow double spending.  Each token state can be
+transferred only by one key, so a key that signs once can't transfer a token
+state twice.  Wallet hardware that attests a key's usage limit makes the second
+assurance checkable by the operator before it issues a ticket for the key.  Wallets will be expected to
 implement the remainder of the policy functionality, but that does not mean the
 additional functionality must have high levels of assurance as the impact of
 policy violations will be much lower.
@@ -306,12 +310,13 @@ deposit-time.
 ##### Peer identity
 
 By default, peers are not identifiable in the transaction protocol.  Each will
-be known by a limited use signed ticket which contains a pre-randomized token
-transfer credential.  The operator will be able to link the ticket to an
-ephemeral network access credential (NAC) pseudonym, but not directly link the
-wallet and user to a given transaction.  Peers may only deduce information from
-token history if they themselves have been party to the token in the past or
-know an entity's ticket that has been.
+be known by a limited use ticket, which names a set of single-use keys that
+are unrelated to the wallet's other tickets.  The operator will be able to link
+the ticket to the wallet's other ticket requests in the same epoch, through the
+access ticket the requests used, but not directly link the wallet and user to a
+given transaction.  Peers may only deduce information from token history if
+they themselves have been party to the token in the past or know an entity's
+ticket that has been.
 
 However, there are many retail transactions where the peer identity is
 important.  Peer to peer transactions between friends and family benefit,
@@ -322,16 +327,20 @@ compromised.  Additionally, depositing tokens with a bank or even swapping
 tokens with the operator benefit from a means of securely identifying the peer.
 
 Secure peer identity is possible in two ways.  The first is simply using
-long-lived signed tickets.  A "static" ticket can then receive tokens in an
-on-going fashion. This can easily be used for sharing with peers and helps
+long-lived tickets.  A "static" ticket can then receive tokens in an
+on-going fashion.  Each payment to a ticket needs an index the recipient has
+not used, so a static ticket either comes with a way to get a fresh index,
+such as a merchant's display, derives each payment's index from the payer's
+signing key, or is an online-only ticket whose received tokens are moved
+through the operator's swap service. This can easily be used for sharing with peers and helps
 avoid sending funds to misrepresentation of known peers.  Addressing
 potentially compromised payment intermediaries is done by adding an additional
-identity assertion into the signed ticket.  Namely, the operator may require
-merchants to register a "public" identity which results in a fixed TTC
-alongside their tax identification or other public information that should be
+identity assertion into the ticket.  Namely, the operator may require
+merchants to register a "public" identity which results in long-lived tickets
+carrying their tax identification or other public information that should be
 verifiable by a sender's wallet.  This process would eliminate the ability for
 interception attacks to redirect where payment is sent by simply changing out
-the receiver's signed ticket.
+the receiver's ticket.
 
 ##### Wallet security and policy control
 
@@ -365,8 +374,9 @@ which must occur outside of the system.
 First, the wallet vendor must submit their wallet solution to a laboratory to
 be validated against any protection standards the system operator requires. The
 vendor may then take this certification to the system operator and register
-network access credential issuer keys and the specific model information of any
-of its certified solutions.
+its network access credential registrar, whose member group roots the operator
+will list, and the specific model information of any of its certified
+solutions.
 
 
 The wallet vendor will operate a network access credential registration server
@@ -381,14 +391,17 @@ credentials to the device. It is at this point, additional checks may be made
 against the requestor (such as additional user identity collection), but no
 additional checks are required by briolette's security design.
 
-The wallet's network access credential is an ECDAA member key. This means that
-the wallet may sign anonymously on behalf of any other member of its network
-access group.  The registrar may operate one or more NAC groups.  In most
-cases, the NAC signature will not be anonymous, but instead be pseudonymous.
-This is achieved through the use of ECDAA basenames.  Basenames are an
-additional value supplied to the signature which create selective linkage. If
-the same NAC secret key signs a message with a basename more than once, those
-signatures will be linked together.
+The wallet's network access credential is a member credential: a secret
+committed to in a leaf of a group, a Merkle tree whose root the registrar
+publishes.  The registrar may operate one or more NAC groups.  The wallet
+proves its membership in zero knowledge, so it may act anonymously on behalf of
+any other member of its group.  In most cases, the proof will not be anonymous,
+but instead be pseudonymous.  Each proof yields a pseudonym, an HMAC of the
+member secret over a basename.  Basenames create selective linkage: if the
+same member proves its credential with a basename more than once, those proofs
+will be linked together.  The leaf also commits to a key in the wallet's secure
+hardware, and every proof includes a signature by it, so a copied member secret
+is useless without the device.
 
 Selective linkage is a useful property because it allows enforcement of
 uniqueness over signing parties without directly identifying them. This will be
@@ -396,59 +409,55 @@ used in the network service access section later in this document.
 
 A NAC is required to interact with most briolette services.  Once a wallet has
 a NAC, it may then contact the system operator's registrar to receive a token
-transfer credential (TTC).  The TTC is an ECDAA membership much like the NAC
-except that there is normally a very small number of active TTC groups at a
-time as each wallet must have the TTC group public key in order to verify token
-history.  This is because the TTC is used for receiving and sending tokens.
-Again, selective linkage is used.  When a token is transferred from one party
-to the next, the sender signs the token with a basename of the token's last
-history entry's signature.  If the sender attempted to double spend a token
-with different receiving parties, then multiple signatures with the same
-basename would occur and the transactions would be linkable.  (Note, if the
-sender attempts to reuse the same token with the same recipient, it will not be
-noticed.  The recipient should track received tokens for the time period the
-transference is valid for, both to protect against token replay attacks as well
-as to enable resumption of interrupted transactions.)
-
-It is unsurprising that a token being double spent is being double spent by the
-same key.  Linkage does not provide additional information.  However, wallets
-may be required to perform a signature with the known-bad basename in order to
-prove they are not offenders.  This enables misbehaving devices to be excluded
-from the system. We have not yet gotten to where and when this might occur.
+transfer credential (TTC).  The TTC is a member credential much like the NAC,
+but it has a different purpose and lifecycle.  It makes the holders of tickets
+accountable for their transfers, and it lasts across epochs and across the
+wallet's NAC renewals.
 
 Once a wallet has a token transfer credential, they still cannot transact.  The
-wallet must pre-randomized their TTC a number of times.  These are the
-credentials which they may receive, and subsequently, spend tokens with.  The
-credentials are sent to the operator's ticketing clerk service.  The clerk
-service will require the ticket request to be signed with the wallet's NAC and
-one of a number of basenames.  Upon receipt of a signed request, the clerk will
-ensure the credentials are legitimate, assign randomized group numbers
-(currently between 0 and 32768), select wallet and system specific policy and
-encode this in a ticket (or tickets), which it signs and returns to the wallet.
-The clerk service will store a mapping between NAC key group and the randomized
-group integers in the ticket along with the expiration.
+wallet's secure hardware must generate sets of single-use signing keys, and the
+wallet asks the operator's value clerk for a ticket for each set.  A ticket
+names the root of a hash tree over the set's keys.  The request is
+authenticated with the wallet's access ticket for the value clerk (see network
+service access), and carries a proof under the wallet's TTC which binds each
+ticket to a pseudonym, computed with that ticket's own root as the basename.
+Upon receipt of a request, the operator's ticket treasury will check the TTC
+proof and the hardware's attestation that each key is single-use, assign
+randomized group numbers (currently between 0 and 32768), select wallet and
+system specific policy and encode this in a ticket (or tickets), which it
+issues to the wallet.  The value clerk will store a mapping between the access
+ticket that authenticated the request and the randomized group integers in the
+ticket along with the expiration.
 
-The basename used by the wallet will be the current system operators "epoch",
-or update time interval, with up to some number, n, of additions. For example,
-if the epoch is 1000 and three basenames are allowed, then the basename may be
-1000, 1001, or 1002.  This strategy allows the wallet make up to three separate
-requests for tickets which are not linked together.  If the wallet requires
-additional tickets in the same epoch, it will reuse a basename and link those
-tickets to the prior ticket request.  This has no direct negative ramifications
-but will reduce the overall privacy stance for the requesting wallet. It is
-worth noting that the ability to request some number of overlapping tickets
-linked to different pseudonyms avoids creating a system where all token
-provenance is trivially linked to the first ticket fetch of a given wallet.
+The ticket's pseudonym links to nothing: no other ticket uses that basename.
+When a token is transferred, its recipient names a ticket and an index in it,
+and only the key at that index may transfer it onward, once.  If a wallet with
+compromised hardware signs twice with one key, the two signatures are evidence
+of a double spend, and they name the ticket.  The operator may then require
+wallets to answer a challenge, computing their TTC pseudonym for that ticket's
+root, in order to prove they are not offenders.  Only the double spender ever
+computed one.  This enables misbehaving devices to be excluded from the system,
+as described in the enforcement section.  (Note, a recipient should track
+received tokens for the time period the transference is valid for, both to
+protect against token replay attacks as well as to enable resumption of
+interrupted transactions.)
 
-With signed tickets, a wallet can send and receive tokens securely within the system.
+The value clerk can link one wallet's ticket requests within an epoch, through
+its access ticket, but not across epochs.  This has no direct negative
+ramifications but will reduce the overall privacy stance for the requesting
+wallet.  As each ticket receives many payments, a wallet needs few requests.
+
+With tickets, a wallet can send and receive tokens securely within the system.
 
 ##### Atomicity
 
 Transactions are atomic, but only at a cryptographic level.  A transfer occurs
-when a new provenance entry is added to the token which transfers it to a new
-signed ticket.  The token must still be transmitted to the peer and must be
+when a new provenance entry is added to the token which transfers it to a
+new ticket.  The token must still be transmitted to the peer and must be
 shared (e.g., validated) with the operator for global consistency to be
-achieved.
+achieved.  A transfer of many tokens is one signature over a tree of transfers,
+but each token's history carries only its own leaf, so the tokens remain
+independent of each other.
 
 As explored earlier, assurance against double spending is a combination of the
 wallet's security assurances, current system-wide state, and the system policy
@@ -492,17 +501,23 @@ needed as confirmation.
 #### Network service access
 
 As described in the section on wallet security, network services are not open
-for general access.  All services may required a NAC signature with a rotating
-basename.  This is used to keep wallets from accessing network services too
-frequently for intentional or unintentional reasons. As there may be a very
-large number of wallets in use, it is important to provide denial of service
-management mechanisms in the core platform.
+for general access.  Services require an access ticket.  For each service and
+epoch, the wallet generates a key and proves its NAC to the operator's NAC
+clerk with the basename `service ‖ epoch`, and the clerk issues an access
+ticket for the key.  Calls to the service are signed with that key.  This is
+used to keep wallets from accessing network services too frequently for
+intentional or unintentional reasons. As there may be a very large number of
+wallets in use, it is important to provide denial of service management
+mechanisms in the core platform.
 
-It is expected that the basenames will be deterministically derived from the
-current system operator epoch such that wallets can compute them prior to
-accessing the service.  This provides a means of limiting the number of
-(unlinked) accesses per wallet while avoiding privacy violations on accident --
-through accidental or intentional basename reuse.
+The basenames are derived from the service and the current system operator
+epoch such that wallets can compute them prior to accessing the service.  This
+provides a means of limiting the number of (unlinked) accesses per wallet while
+avoiding privacy violations on accident -- through accidental or intentional
+basename reuse.  Access tickets for different services come from separate
+requests, so neither the services nor the NAC clerk can link a wallet's use of
+one service to another.  Services never see a credential, only access tickets
+and signatures.
 
 
 #### Token abuse detection
@@ -536,9 +551,11 @@ such as if a split has happened and has already been validated.  This allows
 the operator to check any supplied token, via validation or swap, if it matches
 the known provenance, is a subset of it, or is a superset.  If it is a superset
 and is cryptographically valid, then the tokenmap is updated.  If there is a
-fork in the history, then the operator may extract the key pseudonym having
-detected a double spend.  The only valid fork is if a split is allowed -- but
-splits do not require the single signature invariant to be violated.
+fork in the history made by two signatures from one key, then the operator has
+detected a double spend, and the two signatures are the evidence.  The only
+valid fork is a split, which is a single signature over several leaves whose
+values add up to the token's value before them -- splits do not require the
+single signature invariant to be violated.
 
 Double spending abuse is the primary concern of briolette.  However, there may
 be other forms of token abuse which should be considered and added. For system
@@ -562,10 +579,11 @@ wallet model compromise has happened due to a double spend -- such as a
 critical, exploitable vulnerability in the secure environment -- then the
 operator may make changes for every wallet device.  At the extreme, all devices
 could be excluded by revoking their network access credential group.
-Alternatively, wallets from that NAC group may be required to perform an
-additional "test" at their nt ticket request, where they perform a TTC
-signature using the double spend basename, to prove that they are or are not
-the misbehaving device. If the misbehaving device appears, then the operator
+Alternatively, wallets may be required to perform an additional "test" at
+their next ticket request, where they compute their TTC pseudonym for the
+double spending ticket's root, and prove it, to show that they are or are not
+the misbehaving device.  Wallets perform the test only when it comes with valid
+double spending evidence. If the misbehaving device appears, then the operator
 can message the wallet requesting in-person presentation of the device.  If
 not, additional tickets may be granted.  If all wallet devices require an
 upgrade, then their NAC group may be revoked and they must then revisit their
@@ -574,22 +592,25 @@ NAC.
 
 Beyond TTC and NAC revocation options, the system supports global state
 updates.  Wallets will be expected to synchronize regularly, with the service
-or with peers, to receive secure (P-256 ECDSA signed) updates from the
-operator.  The updates contain the trusted group and ECDSA public keys as well
-a bitfield of "revoked" groups.  If a ticket is presented to a wallet from a
+or with peers, to receive secure (ML-DSA signed) updates from the
+operator.  The updates contain the trusted member group roots and public keys
+as well a bitfield of "revoked" groups.  If a ticket is presented to a wallet from a
 revoked group, it will not accept the transaction.  When the operator detects a
-double spend, or other violation, it will look at the ticket clerk's mapping
-from signed ticket-to-group number for the specific offender, or for all groups
-for the given NAC group.  It will then update the global state, at the next
+double spend, or other violation, it will look at the value clerk's mapping
+from ticket-to-group number for the specific offender, and for the groups of
+the offender's other tickets requested in the same epoch.  It will then update the global state, at the next
 epoch or sooner, to include the revoked groups in the bitfield.
+
+A registrar may also exclude a single member: it reissues the member's batch
+without that member's leaf, and the operator retires the old group root.
 
 
 This approach provides a considerable amount of flexibility to the operator.
 For instance, if an operator can identify a transaction that is deemed
-unacceptable, then it may use the basename and the ticket clerk to force a test
-to catch the offender.  The effort will not be secret, as every wallet with the
-same NAC will be challenged, and it is possible for a wallet to track, up to a
-point, all basenames it has ever signed.  This means that an intentionally
+unacceptable, then it may use the ticket's root and the value clerk to force a
+test to catch the offender.  The effort will not be secret, as every wallet
+will be challenged, and it is possible for a wallet to track, up to a point,
+all tickets it has ever held.  This means that an intentionally
 misbehaving wallet may avoid future detection, but it will be excluded from the
 token system entirely.
 
@@ -621,7 +642,7 @@ Transaction velocity cannot be trivially enforced between peers in briolette.
 However, the operator will be able to detect velocity violations server-side
 and use the enforcement mechanisms to exclude the abusive device.  For
 instance, if each issued ticket has a maximum spend tag, it is trivial for the
-tokenmap to create an index on signed tickets and validate when transaction
+tokenmap to create an index on tickets and validate when transaction
 sums are exceeded.
 
 ### Adoption
@@ -667,7 +688,7 @@ service availability and the costs that come with it.
 
 From a retail user perspective, it is a goal of briolette to be always
 available, like physical currency.  A transaction requires two valid wallets
-with valid signed tickets. There is no dependency on an Internet or cellular
+with valid tickets. There is no dependency on an Internet or cellular
 connection.  Additionally, retail users may re-spend any received tokens. This
 allows users to realize the value of their prior transaction immediately.
 
@@ -680,17 +701,17 @@ negative surprise will impact trust and adoption.
 
 #### Viability
 
-The v0 protocol depends on cryptographic algorithms which have been implemented
-in secure hardware already.  In particular, elliptic curve direct anonymous
-attestation can be built against trusted platform modules (TPMs).  TPMs often
-share the same silicon underpinnings as other secure elements, and other
-research has shown support for pairing-based elliptic curves being used
-successfully in java card environments.  Unfortunately, many of these examples
-highlight software, not hardware, API limitations.  As such, it is likely that
-any token system operator that wishes to realize a system like briolette on
-smart cards, SIM cards, mobile platforms, or similar, will need to work with
-secure environment operating system providers to evolve the API on top of
-existing hardware.
+The protocol asks wallet hardware only for plain signatures: single-use
+signing keys whose usage limit the hardware attests, and a hardware key that
+binds member credentials to the device.  Android KeyMint and StrongBox provide
+single-use keys today.  ML-DSA is standardized and is arriving in secure
+hardware; until it is available for single-use keys, single-use ECDSA keys
+give the same enforcement.  The anonymous credential proofs run on the host,
+with a hash-based zero-knowledge proof system, so the hardware needs no
+pairing-friendly curves or anonymous signatures.  It is still likely that any
+token system operator that wishes to realize a system like briolette on smart
+cards, SIM cards, or similar, will need to work with secure environment
+operating system providers to evolve the API on top of existing hardware.
 
 It is possible for briolette to be built and deployed with no secure
 environment support, but doing so would leave the wallet software provider as
@@ -757,16 +778,16 @@ instead focusing on the substrate vendor as public knowledge to the token
 system operator as well as the ability to exclude abusive substrates, or
 wallets, from future transactions.
 
-This balance is attempted using the randomized credential and randomized ticket
-group approach.  Together both enable peer transactional privacy, and with the
+This balance is attempted using independent ticket keys and randomized ticket
+groups.  Together both enable peer transactional privacy, and with the
 addition of random self-transfers, resistance to analysis by common sources and
 sinks in a retail ecosystem, such as a bank or payment intermediary.  The
 result is that the average user will not be identifiable to peers and the
 system operator will have limited means for identifiability without losing the
 means to respond to abuse.  For instance, if a token transits long-lived
-identifiable signed tickets, such as a private bank and later a merchant, the
+identifiable tickets, such as a private bank and later a merchant, the
 operator will be able to draw conclusions about the wallet user between these
-transactions while also knowing which NAC group the wallet is a part of.
+transactions.
 However, without further information from the other entities, there will be no
 clear linkage (excluding any KYC-enabled tickets) to the wallet's or user's
 identity and any additional transfers between those two transactions will
