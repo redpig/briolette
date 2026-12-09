@@ -36,9 +36,11 @@ briolette is a weakly anonymous e-cash scheme, which
   - but with recovery and change-making
 - Provides abuse resistance, detection, and response for operators
 - Built around three core cryptographic interfaces:
-  - Randomizable credentials
-  - Selective linkability, of
-  - Signatures of knowledge
+  - Anonymous credentials, proven once with selectively linkable pseudonyms
+  - Tickets: certified sets of single-use keys
+  - Hardware-enforced single-use signatures
+- Designed to be post-quantum: ML-DSA, SHA-256 and hash-based zero-knowledge proofs
+  - except the hardware key and attestation chains, which stay classical
 - And it's open source!
 
 ---
@@ -47,7 +49,7 @@ briolette is a weakly anonymous e-cash scheme, which
 - Tokens are certificates of value, certified by a central authority
   - They carry with them a secure chain of provenance back to issuance
 - Tokens are directly transferred between participant wallets, offline or on
-- Wallets are authorized software and hardware with certified pseudonymous addresses and a secret key
+- Wallets are authorized software and hardware with certified pseudonymous addresses (tickets) and single-use keys
 - There is no required linkage between the pseudonymous addresses and a human
 - Token provenance is shared with the central authority at intervals
   - Enabling double spending detection and response
@@ -60,30 +62,33 @@ briolette is a weakly anonymous e-cash scheme, which
   - The sender will only need to know the pseudonymous address of the receiver
   - The receiver will only wish to receive legitimate tokens they can re-use
     - The sender must prove they are authorized to transact within the system
-    - The sender must prove that they hold the credentials for the pseudonymous address that the token was most recently transferred to
+    - The sender must prove that they hold the key the token was most recently transferred to
 
 ---
 ## Wallet Credentials
 
-Wallets carry two credentials:
+Wallets carry two member credentials, each bound to a hardware key:
 
 1. A network access credential (NAC)
-  - Enables access to operator services
-  - With selective linkability, enables request throttling
+  - Enables access to operator services, through access tickets
+  - With selective linkability per (service, epoch), enables request throttling
 2. A token transfer credential (TTC)
-  - Signs token transfers
-  - Randomized TTCs create the pseudonymous addresses
+  - Makes ticket holders accountable
+  - Gives each ticket a pseudonym that links to nothing
+    - until its holder fails a challenge for a proven double spend
 
 ---
 ## Tickets
 
-- Tickets are operator-signed randomized TTCs with policy attributes
+- Tickets are leaves in a ticket treasury's issuance root, with policy attributes
   - E.g., revocation group numbers, lifetime, transaction value limits, etc
-- Tokens can only be transferred to valid, signed tickets
-  - they are used to bind a received token to the wallet
-- The next transfer must use the secret key associated with the fixated credential
+- A value ticket names a hash tree over N single-use keys, and a TTC pseudonym
+- Tokens can only be transferred to a valid ticket
+  - the payer's signature fixes which of its keys may move the token next
+- The next transfer must be signed by one of those keys, once
 - Wallets must request tickets from the operator to transact
-- Operators can link some tickets together, based on issuance policy, but not all
+- Operators can link a wallet's ticket requests within an epoch
+  - and, through hardware attestation, while a device's attestation key lasts
 
 ---
 ## Token minting
@@ -91,7 +96,7 @@ Wallets carry two credentials:
 - May be handled by the operator
   - or delegated to regulated entities or even intermediaries
   - delegates may also operate swap and a validator services for tokens they sign
-- Tokens must have an initial signature by a known public "mint" key
+- Tokens start as leaves in a mint's issuance root, signed by a known public "mint" key
   - with the ability to assert a value that a wallet trusts
 - Wallets may also trust mints that are unknown to the operator
 - This enables public and private tokens to intermingle
@@ -108,7 +113,8 @@ A normal flow may look as follows
   - Request payment: may include itemized requests and lists of acceptable token types/mints
   - Propose payment: sends the token or tokens proposed to settle
   - Accept proposal: this is used if change making is needed or to reject invalid tokens
-  - Send payment: transfer tokens and transmit
+    - the payee names its ticket, and the first key to use for each payment
+  - Send payment: one signature over a tree of the transfers, and transmit
   - Confirm payment: acknowledges receipt
 
 Though single-shot payments are possible too.
@@ -130,7 +136,8 @@ up time or performance is not related to transaction settlement or throughput.
 - _Network Access Credential Registrar_
   - issues the NAC when a wallet registers to use the system
   - likely uses remote attestation to confirm eligibility
-  - recommended: support a PQ safe fallback registration system
+  - checks the attestation of the wallet's hardware key
+  - publishes each sealed batch of members as a group root
 
 ---
 ## Operator Services 
@@ -139,8 +146,11 @@ up time or performance is not related to transaction settlement or throughput.
   - enables wallets to generate addresses and transact
 - _State server_ 
   - provides updates to the system epoch, configuration, and revocations
-- _Clerk server_ 
+- _NAC clerk_ 
+  - issues access tickets, per service and epoch, after a NAC proof
+- _Value clerk_ 
   - certifies wallet addresses, as "tickets", enabling them to receive tokens
+  - its ticket treasury checks a TTC proof and the keys' single-use attestation
 - _Validator server_ 
   - allows wallets to check, and update, a token's global consistency info
 - _Swap server_ 
@@ -157,7 +167,7 @@ Token recovery:
   - through proactive trusted wallet linkage
     - Another device or even a bank or PIP
 - Protecting against expired tokens or tickets
-  - allowing the same wallet to prove self-linkage (via NAC)
+  - allowing the same wallet to prove it holds the ticket (via its TTC pseudonym)
 
 Ticket KYC service
 
@@ -173,7 +183,7 @@ Online transaction services
 Trust is largely configured by the operator:
 
 - determining which wallet vendors are acceptable
-  - By authorizing their network access credential group public keys with its services
+  - By listing their registrars' member group roots in the trust bundle
 - providing wallet vendors with an initial state signing key
 
 The operator's state updates provided to the wallets will
@@ -196,36 +206,39 @@ Wallets have some control over who they trust, however:
 ---
 ## Double spending prevention
 
-- When tokens are transferred, they require selective linkable signatures
-  - dependent on the preceding signature ("basename")
-- Secure hardware should ensure a TTC only signs with a given dependent signature once
-  - (to avoid infinite storage requirements, token expiration may be used for cleanup)
+- When a token is transferred, the payer's signature fixes the recipient keys that may transfer it next, in order
+  - a later key must prove the token is absent from the earlier keys' trees
+- Secure hardware ensures each of those keys signs only once
+  - and attests it, so the operator checks it before issuing a ticket
+- Each signature covers a tree in which a token appears once, with leaves adding up to its value
+  - every recipient checks this along its own path
+- So a token state can't be transferred twice on genuine hardware
 
 ---
 ## Secure hardware assurances
 
 Secure hardware should provide
 
-- protected storage of credential secret keys
+- non-exportable keys
 - support wallet vendor NAC registrar validation
-- limit token transfer credentials to signing with a given basename once
-  - this implies anti-rollback storage mechanism (monotonic counter, Merkle tree root storage, ...)
+- single-use signing keys, with the usage limit attested
+  - e.g., Android KeyMint keys with a usage limit of one, where the device supports it
+- a hardware key, behind the user's unlock, that binds the member credentials to the device
 - the interfaces and hardware should be built to a laboratory validated standard
 
 ---
 ## Cryptographic primitives
 
-The briolette proof of concept relies on
+Briolette v2 relies on
 
-- EC direct anonymous attestation, and its three building blocks:
-  - Randomizable weakly blind signatures -> randomized credentials
-  - Linkable indistinguishable tags
-  - Signature proofs of knowledge -> transfer signatures
-- DAA is used both for the network and token transfer credential
-- all other signatures are classic ecdsa (P-256)
-- SHA-256 hashes are also employed
+- ML-DSA for authorities' roots, epochs and transfers (ECDSA single-use keys until hardware supports ML-DSA)
+- SHA-256 hash trees for issuance roots, ticket keys, transactions and member groups
+- HMAC-SHA256 pseudonyms under the member secret
+- Hash-based zero-knowledge proofs (e.g., Longfellow) of membership
+  - proven once per ticket request, never to peers
+- Hardware single-use keys, and a P-256 hardware key that is never public
 
-Other cryptosystems (PQ) may be used as well as other curves.
+The v1 proof of concept uses EC direct anonymous attestation (ECDAA) instead.
 
 ---
 ## Double spending detection
@@ -235,8 +248,9 @@ When an operator service is sent a token, it
 - checks if the token is valid, then
 - checks if the token provenance is a valid known provenance or extension
 
-If a the provenance forks, a double spend has been detected.
-- except in one case
+If the provenance forks with two signatures by one key, a double spend has been detected.
+- The two signatures are the evidence: anyone can check them, offline
+- Forks are allowed in one case
 
 ---
 ## Exception case: Splits and change
@@ -244,9 +258,10 @@ If a the provenance forks, a double spend has been detected.
 - Tokens may have forked history
   - if they add a split tag
 - Splits allow change to be made from larger value tokens
-- Splits are tags on transfers
-  - where the value specified is subtracted from the original value
-  - and kept with the prior signing ticket
+- A split is one signature over several leaves of a transaction tree
+  - each leaf carrying its value in a split tag
+  - with the change sent to one of the holder's own tickets
+  - and the leaves adding up to the original value
 - The operator can choose to enable splits
   - and may do so for < 1.00 values or for any value
 - Splits enable efficient transactions 
@@ -255,14 +270,15 @@ If a the provenance forks, a double spend has been detected.
 ## Double spending response
 
 When a double spend is detected,
-- the TTC linkability signature pseudonym is extracted from token
-  - this confirms the same double spender created the fork
-- the same is extracted from the NAC of the double spender's ticket
+- the evidence names the double spender's ticket and its TTC pseudonym
 - the revocation group numbers are pulled from the ticket
-  - and all tickets known issued at the same time
+  - and from the tickets requested with the same access ticket that epoch
 - the revocation groups are pushed into a new state epoch for wallets
-- the pseudonyms are pushed to relevant servers to challenge new requests
-  - Registrars, ticket clerk, etc.
+- a challenge is pushed to relevant servers to test new requests
+  - Registrars, value clerk, etc.
+  - every wallet proves its TTC pseudonym for that ticket isn't the ticket's, without revealing it
+  - only the double spender can't
+- the double spender's NAC group is closed, and its honest members rejoin
 
 ---
 ## Wallet state and revocation

@@ -26,10 +26,11 @@ Wallet hardware must
 
 - provide accelerated, isolated cryptographic operations and secure storage
 - For the current cryptographic protocols and algorithms
-  - Elliptic Curve Direct Anonymous Attestation, with specific curve support
-- Key generation
+  - ML-DSA signatures (or ECDSA until ML-DSA is available)
+- Key generation, including sets of single-use keys
 - Operation access control
-    - Primarily to disallow double-signing of token transfers within a validity window
+    - Single-use keys, whose usage limit the hardware attests, so a token transfer can't be signed twice
+    - A key, behind the user's unlock, that binds the wallet's credentials to the device
 - Secure storage of private key matter
 - While dedicated hardware is not necessarily required
   - it provides a strong set of assurances to the system operator
@@ -56,8 +57,8 @@ Wallet software must
 - Wallets must be provided by a vendor which the operator trusts
 - Each wallet will go through a number of steps at setup
   - The wallet will prove it is a valid vendor wallet to the vendor
-  - The wallet will generate a private key and send the public key to the vendor
-  - If the wallet validates, the vendor will issue a network access credential (NAC) for the wallet's key
+  - The wallet will generate a member secret and a hardware key, and send the vendor a commitment to both
+  - If the wallet validates, the vendor will add the commitment to its next batch of members: the wallet's network access credential (NAC)
   - The vendor (and/or the user) will supply other configuration for the supported briolette systems
 
 ---
@@ -67,6 +68,7 @@ Wallet software must
 - For every briolette system the wallet will operate with,
   - the wallet will use its NAC to request a token transfer credential (TTC) from the operator
   - once issued, it will then use its NAC and TTC to request transaction tickets
+    - each naming a set of the hardware's single-use keys
 - With a TTC and tickets, the wallet is ready for transacting
 
 ---
@@ -79,8 +81,7 @@ Wallet software must
   - The vendor may embed a secret key in the wallet's hardware which is used to "attest" to its validity
   - The vendor may rely on a secret key installed after an in-person, or other, process which is then used to attest
   - ...
-- Similarly, preparation for the arrival of post-quantum cryptography needs may set additional requirements
-  - such as the addition of a shared symmetric secret or other PQ-resistant fallback
+- Whatever the approach, the vendor must also check the attestation of the wallet's hardware key
 
 ---
 
@@ -89,6 +90,6 @@ Wallet software must
 - At present, there is no guidance.
   - It is expected that protocol and API standardization will guide baseline conformance
   - Secondarily, laboratory-validated standards, like Common Criteria Protection Profiles, may provide assurance of hardware and software properties
-- Once a vendor has met the criteria, they will register multiple NAC group public keys
-  - Credentials issued to the wallets will be validated against these prior to allowing access by the operator
+- Once a vendor has met the criteria, they will register their NAC registrars
+  - The operator lists each registrar's member group roots, and the wallets prove membership under them
 

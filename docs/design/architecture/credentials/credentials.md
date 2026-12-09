@@ -3,6 +3,15 @@
 There are a number of credentials present throughout briolette, each with its
 own capabilities.
 
+Only the member credentials are anonymous.  Everything else is a plain
+signature key: ML-DSA for the authorities' root signing keys and the keys under
+tickets (ECDSA for ticket keys until the hardware supports ML-DSA), and a
+hardware P-256 key that binds member credentials to a device.  Authorities sign
+roots, never individual objects: every token, ticket and member is a leaf with
+a path to a root in the trust bundle.  The trust bundle names each trusted key
+by its key ID (a hash of the key) and its scheme, with the date until which it
+is trusted.
+
 
 ## Service certificates
 
@@ -20,9 +29,10 @@ After a system-defined period of time has elapsed, a 'epoch', briolette
 system-wide state is updated.  This update includes the current epoch number (a
 monotonically increasing 64-bit integer, usually based on wall-clock time), any
 ticket group numbers that have been temporarily blocked from the system
-(revoked), and the other public keys for the remainder of the system that a
-client, or wallet, device must know: token transfer public key, ticket server
-public key, issuing mint public keys, etc.
+(revoked), and a digest of the trust bundle: the keys and roots for the
+remainder of the system that a client, or wallet, device must know.  Epochs
+overlap: each lasts L, a new one starts every L/2, and the update comes with
+each start.
 
 The level of trust given to the state signing key enables a compromise between
 in-the-field key rotation with minimal gossip overhead. A secondary signature
@@ -45,63 +55,139 @@ data it signs is fixed and well-formed, so the process for using the signing
 key, or keys, may be accompanied by additional software validation both on and
 off the signing infrastructure.  The signer operates over the next epoch, a
 bitfield of revoked groups, and the extended epoch data cryptographic hash.
-The extended epoch data contains the all other signing keys, as well as the
-alternative state signing keys.
+The extended epoch data, the trust bundle, contains the current roots and
+their chains' peaks, the keys that sign them, and the hardware attestation
+roots, as well as the alternative state signing keys.
 
 Epoch updates are not expected in real-time and as such, the generation of
 the new epoch data and signing process may be subject to high levels of
 assurance.
 
-## Network Access Credential (NAC) Registrar Key
+## Member credentials
 
-Wallet vendors will have at least one NAC issuer key. This key is used to grant
-network access credentials to wallets. The associated group public key must be
-known and accepted by briolette system operators for the credential to be used.
+A member credential is a member secret `s`, committed to in a leaf:
 
-The issuer may require the wallet to have a proprietary key or perform some
+    leaf = H("member" ‖ s ‖ r ‖ pk_hw)
+
+A registrar collects leaves into batches.  When a batch seals, the registrar
+publishes the SHA-256 Merkle root over its leaves.  The root is the group: the
+trust bundle lists it, with the date until which it is trusted.  The registrar
+checks the attestation of `pk_hw`, the wallet's hardware key, before adding a
+leaf, and can revoke one member by reissuing its batch without that leaf; the
+other members fetch their new paths before the old root's trust date passes.
+
+A wallet keeps its member secrets for good.  When a credential is reissued, the
+new leaf commits to the same `s`, and the wallet proves it knows the `s` of an
+earlier leaf.  The secrets are backed up, so that a lost device can be
+recovered: with the user, with the member's recovery identity, escrowed with
+the registrar, or split between them.
+
+At enrollment, a member may name another wallet as its recovery identity,
+which authorizes re-binding the member's credentials to a new device.
+
+An autonomous agent can hold member credentials as a person does, if it proves
+hardware security (a phone, or a hardware security module whose attestation
+roots the trust bundle lists) and passes the registrar's agent KYC.
+
+A member credential is never shown.  The wallet proves, in zero knowledge, that
+its leaf is under a listed root, that its pseudonym is `HMAC(s, basename)`, and
+that `pk_hw` signed the request.  The basename sets what the pseudonym links.
+
+Each wallet holds two member credentials, with separate secrets and groups, for
+two uses: network access and token transfer.  Other uses, such as binding a
+user's identity, would take a member credential with their own policy.
+
+## Hardware key
+
+The wallet's hardware key, `pk_hw`, is a non-exportable P-256 key in the
+wallet's secure hardware, which can require the user's PIN or biometric.  It is
+never public: the registrars see it at enrollment, and otherwise it appears
+only inside member leaves and as a hidden part of each membership proof.
+Without it, a leaked member secret can't be used to impersonate the member or
+frame it.  It still exposes the member's privacy: a TTC secret can be tested
+against every ticket's `nym_T`, linking the member's tickets.
+
+## Network Access Credential (NAC) Registrar
+
+Wallet vendors operate at least one NAC registrar.  It grants network access
+credentials to wallets, by adding their leaves to its batches.  The briolette
+system operator must accept the registrar's group roots for the credentials to
+be used.
+
+The registrar may require the wallet to have a proprietary key or perform some
 other service to be accepted for credential issuance.
 
 ## Network Access Credential (NAC)
 
-The NAC is used by a wallet to connect to briolette operator services and is
-required for acquiring a token transfer credential.
+The NAC is a member credential used to connect to briolette operator services,
+and is required for acquiring a token transfer credential.
 
-Signatures over requests with epoch-bound basenames may be used to create
-linkable signatures over time periods.  This will allow operator services to
-limit requests from any given wallet during a time period without being able
-to uniquely identify that wallet in the future.
+Its pseudonyms use the basename `service ‖ epoch`.  This allows each service to
+limit requests from any given wallet during an epoch without being able to
+uniquely identify that wallet in the future, or link its use of one service to
+another.
 
-## Token Transfer Credential (TTC) Registrar Key
+The NAC is proven directly only to the NAC clerk and the token transfer
+registrar.  Other services are accessed with access tickets.  A proven double
+spend closes the double spender's NAC group, and its members are issued new
+NACs when they rejoin.
 
-This key is usually held by the system operator and is used to grant token
+## Token Transfer Credential (TTC) Registrar
+
+This registrar is usually operated by the system operator and grants token
 transfer credentials to wallets.  Wallets will need to request a TTC upon
 setup for a given operator and its request must be authenticated by the
-wallet's NAC with a known NAC group public key.
+wallet's NAC, under a fixed basename, so a wallet has one active TTC at a time.
+The same proof shows that the NAC and TTC leaves commit to the same hardware
+key.
 
 ## Token Transfer Credential (TTC)
 
-The TTC is used by the wallet to send and receive tokens.  The wallet holds the
-private key and the credential acts as a "public" key.  The credential itself
-is never used directly.  Instead it may be randomized prior to use.
+The TTC is a member credential that makes ticket holders accountable for their
+transfers.  It is proven once per value ticket request, never to peers.
 
-Prior to transacting, a wallet must pre-randomize its credential several times.
-It will take these randomized credentials and present them to the ticket clerk
-service (signed with the wallet's NAC).  The ticket clerk will return signed
-tickets which may be used as the destination to receive tokens at.
+For each value ticket, the TTC computes the ticket's pseudonym,
+`nym_T = HMAC(s, H(root_T))`.  No other ticket uses that basename, so the
+pseudonym links to nothing.  A challenge, which comes with valid double-spend
+evidence against a ticket, asks every wallet to prove that its pseudonym for
+that ticket's root is not the ticket's `nym_T`, without revealing it.  Only the
+ticket's holder can't.
 
-When transferring received tokens, the wallet must use the same randomized
-credential from the signed ticket the token was transferred to when signing the
-transaction.
+The TTC is kept through rejoins, so a challenge reaches a double spender in any
+later epoch.  It is reissued only when its group is retired.
 
-## Token Signing Key
+## Access ticket keys
 
-The token signing key is the minting key.  It fixates the token descriptor data
-with its signature and assigns the first recipient of a token.
+For each service and epoch, the wallet generates a non-exportable hardware key
+and gets an access ticket for it from the NAC clerk, which seals it into its
+root at that epoch's start.  Every call to that service during the epoch is
+signed with the key, so it is the wallet's pseudonym at that service for that
+epoch, and links nothing else.
 
-## Transfer Ticket Signing Key
+## Value ticket keys
 
-This key is held by the ticket clerk service and is used to sign transfer tickets
-which are built from randomized TTCs and specific policy attributes, such as
-expiration times.
+For each value ticket, the wallet's hardware generates N single-use ML-DSA keys
+(ECDSA until the hardware supports ML-DSA), whose usage limit the hardware
+attests.  The ticket names the root of a hash tree over them.  A token
+transferred to a ticket can be transferred onward only by its first unused
+candidate among those keys, with one signature.  A delegated ticket's key is
+an unattested software key instead; a forwarding ticket's keys each commit a
+destination.
 
+## Root signing keys
 
+Each authority signs the roots it seals, once per epoch start, and the trust
+bundle lists its key:
+
+  - **Registrars** sign their member group roots.
+  - **The mint** signs its issuance root.  Its tokens' leaves fix their
+    descriptor data and first recipient.
+  - **Ticket treasuries** sign their issuance roots, per ticket lifetime class,
+    after checking each ticket's member credential proof: a NAC proof at the
+    NAC clerk for access tickets, and a TTC proof and the keys' attestations
+    for value tickets.
+  - **The tokenmap** signs its checkpoint roots, over the latest states of the
+    tokens it has validated.
+
+Like the state signing key, these keys sign fixed, well-formed data at known
+times, so they may be kept offline.
