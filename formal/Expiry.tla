@@ -22,6 +22,11 @@
  * A key that signs twice is evidence. On a ticket under a schema with
  * genuine hardware (SchemaTicket, ~BrokenHW), no key signs twice.
  *
+ * A payee that won't sync may pay a token on, offline, to a later payee who
+ * will (Relay). Under the late-chain rule (LateChainRule), the later payee
+ * refuses a token with an unrecorded hop whose ticket's Expiry + DeltaLost
+ * falls before its own sync deadline.
+ *
  * Holders: "honest" keeps its record and never moves a token it paid out;
  * "lost" does so until it loses its device, after which only its recovery
  * tickets act; "dishonest" signs anything its hardware lets it.
@@ -41,6 +46,7 @@ CONSTANTS
     Sync,            \* Payee sync deadline, in epochs
     DeltaLost,       \* Recovery opens at Expiry + DeltaLost
     Close,           \* The ticket closes then
+    LateChainRule,   \* Whether later payees refuse chains that would outlast DeltaLost
     MaxTime          \* Bound on time
 
 ASSUME Stranded \subseteq Toks
@@ -51,9 +57,10 @@ VARIABLES
     spends,     \* Payments: set of [o, made, syncs]
     recorded,   \* Tokens whose payment is recorded
     moved,      \* Moves to the swapper: set of [o, how] with how in {"leftover", "backup", "recovery"}
+    relays,     \* Later payees of unrecorded payments: set of [o, at]
     lost        \* Whether the holder's device is lost
 
-vars == <<now, spends, recorded, moved, lost>>
+vars == <<now, spends, recorded, moved, relays, lost>>
 
 Paid == {s.o : s \in spends}
 MovedToks == {m.o : m \in moved}
@@ -68,15 +75,18 @@ Init ==
     /\ spends = {}
     /\ recorded = {}
     /\ moved = {}
+    /\ relays = {}
     /\ lost = FALSE
 
-Overdue == \E s \in spends : s.syncs /\ s.o \notin Gone /\ s.made + Sync <= now
+Overdue ==
+    \/ \E s \in spends : s.syncs /\ s.o \notin Gone /\ s.made + Sync <= now
+    \/ \E r \in relays : r.o \notin Gone /\ r.at + Sync <= now
 
 Tick ==
     /\ now < MaxTime
     /\ ~Overdue
     /\ now' = now + 1
-    /\ UNCHANGED <<spends, recorded, moved, lost>>
+    /\ UNCHANGED <<spends, recorded, moved, relays, lost>>
 
 \* A payment before expiry, under o's transfer key. (A stranded token may have
 \* been paid in the same transfer tree as the token that used its key.)
@@ -86,22 +96,32 @@ Spend(o) ==
     /\ o \notin Paid
     /\ \E syncs \in BOOLEAN :
          spends' = spends \cup {[o |-> o, made |-> now, syncs |-> syncs]}
-    /\ UNCHANGED <<now, recorded, moved, lost>>
+    /\ UNCHANGED <<now, recorded, moved, relays, lost>>
 
-\* The payee syncs, or the holder submits; the tokenmap records it if the
-\* token has no recorded entry from that point.
+\* A payee that won't sync pays o on, offline, to a later payee who will,
+\* under the late-chain rule if it applies.
+Relay(o) ==
+    /\ \E s \in spends : s.o = o /\ ~s.syncs
+    /\ ~\E r \in relays : r.o = o
+    /\ o \notin Gone
+    /\ LateChainRule => now + Sync < Expiry + DeltaLost
+    /\ relays' = relays \cup {[o |-> o, at |-> now]}
+    /\ UNCHANGED <<now, spends, recorded, moved, lost>>
+
+\* The payee or a later payee syncs, or the holder submits; the tokenmap
+\* records it if the token has no recorded entry from that point.
 Record(s) ==
     /\ s \in spends
-    /\ s.syncs \/ HasRecord
+    /\ s.syncs \/ HasRecord \/ \E r \in relays : r.o = s.o
     /\ s.o \notin Gone
     /\ recorded' = recorded \cup {s.o}
-    /\ UNCHANGED <<now, spends, moved, lost>>
+    /\ UNCHANGED <<now, spends, moved, relays, lost>>
 
 LoseDevice ==
     /\ HolderKind = "lost"
     /\ ~lost
     /\ lost' = TRUE
-    /\ UNCHANGED <<now, spends, recorded, moved>>
+    /\ UNCHANGED <<now, spends, recorded, moved, relays>>
 
 \* After expiry the holder moves a leftover to the swapper under the same
 \* transfer key as any payment of it.
@@ -112,7 +132,7 @@ Leftover(o) ==
     /\ o \notin Gone
     /\ o \in Paid => MaySignAgain(o)
     /\ moved' = moved \cup {[o |-> o, how |-> "leftover"]}
-    /\ UNCHANGED <<now, spends, recorded, lost>>
+    /\ UNCHANGED <<now, spends, recorded, relays, lost>>
 
 \* A stranded token moves with a backup key, co-signed by the redemption
 \* service after it checks the token was never paid out from that point.
@@ -123,7 +143,7 @@ Backup(o) ==
     /\ o \notin Gone
     /\ ~BackupUnchecked => o \notin Paid
     /\ moved' = moved \cup {[o |-> o, how |-> "backup"]}
-    /\ UNCHANGED <<now, spends, recorded, lost>>
+    /\ UNCHANGED <<now, spends, recorded, relays, lost>>
 
 \* A recovery ticket moves a lost device's ticket's tokens (or a dishonest
 \* holder claims to be one), from Expiry + DeltaLost, default schema only.
@@ -133,12 +153,12 @@ Recover(o) ==
     /\ lost \/ HolderKind = "dishonest"
     /\ o \notin Gone
     /\ moved' = moved \cup {[o |-> o, how |-> "recovery"]}
-    /\ UNCHANGED <<now, spends, recorded, lost>>
+    /\ UNCHANGED <<now, spends, recorded, relays, lost>>
 
 Next ==
     \/ Tick
     \/ LoseDevice
-    \/ \E o \in Toks : Spend(o) \/ Leftover(o) \/ Backup(o) \/ Recover(o)
+    \/ \E o \in Toks : Spend(o) \/ Relay(o) \/ Leftover(o) \/ Backup(o) \/ Recover(o)
     \/ \E s \in spends : Record(s)
 
 Spec == Init /\ [][Next]_vars
@@ -174,6 +194,13 @@ HonestNoFork ==
 SyncedPayeeSafe ==
     (HolderKind # "dishonest" \/ Enforced) =>
         \A s \in spends : s.syncs => s.o \notin MovedToks
+
+\* No recovery entry ever displaces a payee, or a later payee in an offline
+\* chain, that synced in time. Expected to FAIL without the late-chain rule.
+RecoveryNeverDisplacesSynced ==
+    \A m \in moved : m.how = "recovery" =>
+        /\ \A s \in spends : (s.o = m.o) => ~s.syncs
+        /\ \A r \in relays : r.o # m.o
 
 \* Every fork is a double spend by a dishonest holder, or a recovery entry
 \* (settled by restitution).
