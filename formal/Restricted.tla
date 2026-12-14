@@ -4,14 +4,14 @@
  *
  * A token's descriptor may carry a restriction naming a restricting issuer.
  * The model lets any holder propose any entry (any destinations, amounts,
- * restrictions and locks) and applies the verifier's rules (ValidEntry);
+ * and restrictions) and applies the verifier's rules (ValidEntry);
  * only valid entries are kept, as recipients refuse the rest. The
  * properties state the goals globally, in terms of value, so the check is
  * that the local rules reach them:
  *   - a restriction is added only by an entry from a ticket carrying that
  *     issuer's issuing mark;
- *   - restricted tokens may go to any ticket that meets the issuer's lock
- *     requirement, and stay restricted;
+ *   - restricted tokens may go to any ticket under a schema the issuer allows
+ *     (static or not), and stay restricted;
  *   - they become ordinary money only through a split by a ticket carrying
  *     the issuer's enrolled-payee mark, one child paying the rate, rounded
  *     up, to a ticket carrying the issuer's fee-ticket mark.
@@ -28,7 +28,7 @@ CONSTANTS
     IssuingA, IssuingB,     \* Tickets with each issuer's issuing mark
     EnrolledA, EnrolledB,   \* Tickets with each issuer's enrolled-payee mark
     FeeA, FeeB,             \* Tickets with each issuer's fee-ticket mark
-    Lockable,               \* Tickets with a lock root under the required schema
+    Allowed,                \* Tickets under a schema the issuers allow
     MintTicket, MintAmount, NMinted,
     RateNum, RateDen,       \* The rate to unencumber, RateNum / RateDen
     MaxEntries,
@@ -61,8 +61,8 @@ RECURSIVE SetSum(_)
 SetSum(S) == IF S = {} THEN 0
              ELSE LET x == CHOOSE y \in S : TRUE IN x.amt + SetSum(S \ {x})
 
-\* A restricted output is locked under the required schema, so the model
-\* records only whether its ticket has a lock root under that schema.
+\* A restricted output may go only to a ticket under a schema the issuer
+\* allows.
 Out == [dest : Tickets, amt : 0..MintAmount, r : Issuers \cup {None}]
 
 \* The verifier's rules for an entry by the holder of parent point q with
@@ -72,7 +72,7 @@ Kind(q, cs) ==
     LET kids == {cs[k] : k \in DOMAIN cs}
         sum  == IF Len(cs) = 1 THEN cs[1].amt ELSE cs[1].amt + cs[2].amt
         t    == q.dest
-        restrictedOK == \A k \in DOMAIN cs : cs[k].r # None => cs[k].dest \in Lockable
+        restrictedOK == \A k \in DOMAIN cs : cs[k].r # None => cs[k].dest \in Allowed
     IN
     IF sum # q.amt \/ ~restrictedOK THEN "invalid"
     ELSE IF q.r = None THEN
@@ -151,8 +151,8 @@ FeesPaid ==
         /\ e.signer \in Enrolled(i)
         /\ \E c \in Children(e.pt) : c.dest \in FeeT(i) /\ c.amt >= Fee(Info(e.pt).amt)
 
-\* Every restricted token is locked under the required schema.
-RestrictedLocked ==
-    \A q \in points : q.r # None => q.dest \in Lockable
+\* Every restricted token is held by a ticket under an allowed schema.
+RestrictedOnAllowed ==
+    \A q \in points : q.r # None => q.dest \in Allowed
 
 =============================================================================

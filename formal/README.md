@@ -19,8 +19,8 @@ Or use the VS Code TLA+ extension for an integrated experience.
 | Token Lifecycle | `TokenLifecycle.tla` | `src/mint/src/server.rs`, `src/wallet/src/lib.rs` | Value conservation, split correctness, unique ownership, history bounds |
 | Gossip Convergence | `GossipConvergence.tla` | `src/simulation/briolettesim/src/main.rs`, `src/receiver/src/server.rs` | Epoch monotonicity, bounded convergence (diameter), eventual convergence |
 | P2P Transaction | `P2PTransaction.tla` | `src/receiver/src/server.rs` | Valid state transitions, amount matching, peer binding, at-most-once completion, every transaction completes or times out |
-| Sweep (v2) | `Sweep.tla` | the v2 core design (not yet in code) | Ticket expiry, the post-spend sweep, recovery and lock deadlines: a payee who syncs in time is never displaced, nor is a later payee in a chain of offline hops; a sweep by a wallet with its record never forks; every fork with a sweep is a double spend or a recovery; a locked token never moves without its hardware, a holder never gets a locked token both spent and swept on genuine hardware, and a forfeit displaces only a payee that never recorded its entry |
-| Core transfers (v2) | `CoreSpend.tla` | the v2 core design (not yet in code) | Tokens with histories; each entry signed by the key its point selects, with one-level or multi-level key trees: every fork is a key, or an upper key, signing twice; no framing; nothing transferred under a key that signed once, outside an exposed subtree, becomes forgeable; supply conservation, also along the recorded history; locked tokens never forked on genuine hardware; a recorded entry never loses, and a run of locked hops from a minted token or checkpoint never loses; an honest holder can release every locked token it holds, with stateful keys that record points and have a capacity |
+| Sweep (v2) | `Sweep.tla` | the v2 core design (not yet in code) | Ticket expiry, the post-spend sweep and recovery: a payee who syncs in time is never displaced, nor is a later payee in a chain of offline hops; a sweep by a wallet with its record never forks; every fork with a sweep is a double spend or a recovery; a schema ticket with genuine hardware, sweeping with its transfer keys, never pays with a token and sweeps it too, so even a payee who never syncs keeps its token |
+| Core transfers (v2) | `CoreSpend.tla` | the v2 core design (not yet in code) | Tokens with histories; each entry signed by the key its point selects, with one-level or multi-level key trees, on tickets under the default schema or a schema whose hardware signs each key once: every fork is a key, or an upper key, signing twice; no framing; nothing transferred under a key that signed once, outside an exposed subtree, becomes forgeable; supply conservation, also along the recorded history; schema tickets never forked on genuine hardware; a recorded entry never loses, and a run of schema hops from a minted token or checkpoint never loses |
 | Restricted tokens (v2) | `Restricted.tla` | the v2 core design (not yet in code) | Any entry proposed, the verifier's rules applied: value conserved, restricted value only enters through the issuer's issuing tickets and leaves through its enrolled payees (RestrictedAccounted; the other invariants restate the rules) |
 | Log shard (v2) | `Log.tla` | the v2 core design (not yet in code) | One tokenmap shard that may lie, with signed heads and receipts and an honest epoch signer: the sealed log holds one entry per point, an honest shard is never proven against, and every payee a lying shard displaces, or whose receipted entry it leaves out, holds proof |
 
@@ -47,45 +47,44 @@ java -jar tla2tools.jar -config P2PTransaction.cfg P2PTransaction.tla
 # run them with -deadlock.
 
 # Some invariants restate a rule of the model rather than derive from it:
-# EntriesSignedBySelectedKey, SpendsInLog, and in Restricted.tla all but
-# RestrictedAccounted. EarlierTransfersSafe has content only with multi-level
-# trees (CoreSpendUpper) or in the HolderSelects variant.
+# EntriesSignedBySelectedKey, KeysOnce, SpendsInLog, RecordedSafe, and in
+# Restricted.tla all but RestrictedAccounted. EarlierTransfersSafe has
+# content only with multi-level trees (CoreSpendUpper) or in the
+# HolderSelects variant.
 
-# Check v2 ticket expiry, the post-spend sweep, recovery and lock deadlines,
-# with a holder that keeps its record, one that may lose its device, a
-# dishonest one, and broken lock hardware. Expected to fail:
+# Check v2 ticket expiry, the post-spend sweep and recovery, on default-schema
+# and schema tickets, with a holder that keeps its record, one that may lose
+# its device, and a dishonest one. Expected to fail:
 #   SweepShort: SyncedPayeeSafe (Delta equal to staleness plus sync)
 #   SweepLostFork: NoForkEver (recovery forks a token whose payee never synced)
 #   SweepNoSubmit: SpendsInLog (sweeping without first submitting its entries)
-#   SweepLapse: NoFreeMoney (a lock that lapses lets the holder pay twice)
 #   SweepRelayOpening: RelayPayeeSafe (refusing expired tickets' hops only
 #     from the sweep opening leaves a later payee a window)
-for c in "" Lost Dishonest Broken Short LostFork NoSubmit Lapse RelayOpening; do
+#   SweepSchemaSweepKey: NoFreeMoney (a schema ticket with a separate sweep
+#     key pays with a token and sweeps it, each key signing once)
+#   SweepSchemaBroken: NoFreeMoney (broken schema hardware)
+for c in "" Lost Dishonest Schema SchemaLost Short LostFork NoSubmit RelayOpening SchemaSweepKey SchemaBroken; do
   java -jar tla2tools.jar -deadlock -config Sweep$c.cfg Sweep.tla
 done
 
-# Check v2 core transfers: honest holders; stateful keys with room for one
-# point; multi-level key trees; a holder who signs anything (with and without
-# the log); broken lock hardware; splits
-for c in "" Cap Upper Dishonest DishonestLog Broken Splits; do
+# Check v2 core transfers: honest holders; a dishonest default-schema holder
+# (with and without the log); a dishonest holder of a schema ticket; broken
+# schema hardware; splits; multi-level key trees
+for c in "" Dishonest DishonestLog SchemaDishonest Broken Splits Upper; do
   java -jar tla2tools.jar -workers auto -deadlock -config CoreSpend$c.cfg CoreSpend.tla
 done
 # Expected to fail:
-#   CoreSpendSanity: NoFork (a dishonest holder can double spend)
-#   CoreSpendLaunder: RunFromAnyLock (a run must start at a minted token or checkpoint)
+#   CoreSpendSanity: NoFork (a dishonest default-schema holder can double spend)
+#   CoreSpendLaunder: RunFromAnyPoint (a run must start at a minted token or checkpoint)
 #   CoreSpendHolderSelects: EarlierTransfersSafe (if the holder chose the key,
 #     an exposed key would fork a token transferred under another key)
 #   CoreSpendClaim4: ForgeOnlyForkedPoint (an exposed key also signs for the
 #     holder's other points that select it)
-#   CoreSpendIdentity: LockedReleasable (a stateful key that records token
-#     identities can't release a token that comes back to its ticket)
-#   CoreSpendUnkeyed: LockedNoFork (a transfer tree not keyed by token
-#     identity holds two entries from one locked point under one endorsement)
-#   CoreSpendStaticLock: LockedReleasable (a payer locks a payment to a static
-#     ticket whose stateful key is full)
+#   CoreSpendUnkeyed: SchemaNoFork (a transfer tree not keyed by token
+#     identity holds two entries from one point under one signature)
 #   CoreSpendUpperLeaf: EarlierTransfersSafeLeafOnly (under an upper key that
 #     signed twice, a forger forks a point whose own key signed once)
-for c in Sanity Launder HolderSelects Claim4 Identity Unkeyed StaticLock UpperLeaf; do
+for c in Sanity Launder HolderSelects Claim4 Unkeyed UpperLeaf; do
   java -jar tla2tools.jar -workers auto -deadlock -config CoreSpend$c.cfg CoreSpend.tla
 done
 
