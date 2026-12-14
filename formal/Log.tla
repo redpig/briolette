@@ -6,7 +6,8 @@
  * Entries a and b are rivals from one point of a token's history; c is from
  * another point. A head is the sequence of entries the shard has recorded.
  * The shard signs every head it shows. An online payee accepts once it holds
- * a signed head that includes its entry first from its point. The epoch
+ * a signed head that includes its entry first from its point and extends
+ * the newest sealed head it holds. The epoch
  * signer seals a signed head only if it extends the last sealed head and
  * holds at most one entry from each point.
  *
@@ -76,9 +77,10 @@ Sign(h) ==
     /\ UNCHANGED <<sealed, submitted, acc>>
 
 \* An online payee accepts on a signed head that includes its entry first
-\* from its point.
+\* from its point and extends the newest sealed head it holds.
 Accept(x, h) ==
     /\ h \in signed
+    /\ Prefix(sealed, h)
     /\ ~\E a \in acc : a.x = x
     /\ \E s \in submitted :
          /\ s[1] = x /\ FirstIn(s[2], h)
@@ -113,7 +115,14 @@ HonestNoProof == Honest => ~Proof
 
 \* An online payee displaced in the sealed log holds proof against the shard
 \* by itself: its own signed head is inconsistent with the sealed head, or
-\* holds two entries from one point.
+\* holds two entries from one point. (This follows from heads being
+\* sequences; what the model checks is that it holds for every behaviour of
+\* a lying shard.)
+
+\* A payee never accepts an entry whose rival is already first in the
+\* sealed log.
+NeverAcceptAgainstSealed ==
+    \A a \in acc : ~RivalFirst(a.e, a.h)
 PayeeHoldsProof ==
     \A a \in acc : RivalFirst(a.e, sealed) => (~Consistent(a.h, sealed) \/ ~OnePerPoint(a.h))
 

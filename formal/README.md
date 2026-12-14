@@ -47,8 +47,12 @@ java -jar tla2tools.jar -config P2PTransaction.cfg P2PTransaction.tla
 # run them with -deadlock.
 
 # Some invariants restate a rule of the model rather than derive from it:
-# EntriesSignedBySelectedKey, KeysOnce, BackupNeverForks, RecordedSafe, and in
-# Restricted.tla all but RestrictedAccounted. EarlierTransfersSafe has
+# EntriesSignedBySelectedKey, KeysOnce, RecordedSafe; in Expiry.tla,
+# LeftoverForkIsDoubleSpend, BackupNeverForks, NoFreeMoney and HonestNoFork,
+# which follow from the move guards and the clock (SyncedPayeeSafe and
+# RecoveryNeverDisplacesSynced are derived); in Log.tla, SealedSound,
+# HonestNoProof and PayeeHoldsProof; and in Restricted.tla all but
+# RestrictedAccounted. EarlierTransfersSafe has
 # content only with multi-level trees (CoreSpendUpper) or in the
 # HolderSelects variant.
 
