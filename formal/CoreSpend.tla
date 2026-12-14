@@ -27,17 +27,31 @@
  *
  * Locks. An entry may lock the token for its recipient, under one of the
  * recipient ticket's lock keys: a stateful key (one per ticket, which keeps
- * the set of tokens it has released) or a stateless single-use key. Extending
- * a locked point needs that key's endorsement. Genuine hardware endorses
- * under its schema's rule; broken hardware endorses anything.
+ * the set of points it has released, up to LockCap) or a stateless
+ * single-use key. Only a recipient that takes part names a lock, so payments
+ * to a static ticket are unlocked; an honest recipient names its stateful
+ * key only while the key has room for every token locked to it. Extending a
+ * locked point needs that key's endorsement. Genuine hardware endorses under
+ * its schema's rule; broken hardware endorses anything.
  *
- * The log. The tokenmap records an entry only if no entry from the same
- * point is recorded (first from each point), and checkpoints only points
- * whose every entry back to the mint is recorded. A run of locked hops starts
+ * Multi-level key trees (UpperLevels = TRUE). Key indices are grouped under
+ * upper keys, LowerSize indices each. A dishonest holder can make an upper
+ * key sign a second lower root (ExposeUpper); anyone can then certify a
+ * second key at any index below it and forge with that. An upper key that
+ * signed twice is evidence against its ticket, as the ticket map shows.
+ *
+ * The log. The tokenmap records an entry only together with its history:
+ * the entry that made its point must be recorded already (or the point is a
+ * minted token), and no entry from the same point may be recorded (first
+ * from each point). It checkpoints only points whose every entry back to the
+ * mint is recorded. A run of locked hops starts
  * at a minted token or a checkpoint.
  *
  * Evidence is computed from what anyone can see: two entries from one point
  * (a fork), or one key that signed two different roots (the ticket map).
+ *
+ * StaticLocks = TRUE is a sanity variant in which a payer names the lock
+ * for a static ticket, which it can't know is full.
  *
  * HolderSelects = TRUE is a sanity variant in which the holder picks which
  * of its keys signs, as in the selections the design dropped on 2026-12-13.
@@ -69,7 +83,11 @@ CONSTANTS
     UseLog,         \* Whether the tokenmap records entries and checkpoints
     HolderSelects,  \* Sanity variant: the holder chooses the signing key
     ReleaseByPoint, \* Stateful lock keys record points instead of identities
-    KeyedTree       \* Transfer trees hold at most one entry per token
+    KeyedTree,      \* Transfer trees hold at most one entry per token
+    LockCap,        \* Points a stateful lock key can record
+    UpperLevels,    \* Whether key indices sit under upper keys that can sign twice
+    LowerSize,      \* Key indices under each upper key
+    StaticLocks     \* Sanity variant: a payer may lock a payment to a static ticket
 
 ASSUME Dishonest \subseteq Tickets /\ Broken \subseteq Tickets /\ Static \subseteq Tickets
 ASSUME MintTicket \in Tickets /\ LockedMint \subseteq 1..NMinted
@@ -91,9 +109,10 @@ VARIABLES
     usedSL,     \* Stateless lock keys that have endorsed
     recorded,   \* Entry ids the tokenmap has recorded
     cps,        \* Checkpointed points
-    nextId      \* Next entry id; a tree's root id is its first entry's id
+    nextId,     \* Next entry id; a tree's root id is its first entry's id
+    upper       \* Upper keys <<t, u>> that have signed two lower roots
 
-vars == <<points, entries, sigs, released, usedSL, recorded, cps, nextId>>
+vars == <<points, entries, sigs, released, usedSL, recorded, cps, nextId, upper>>
 
 AllPts == {q.p : q \in points}
 Info(p) == CHOOSE q \in points : q.p = p
@@ -107,6 +126,10 @@ KeyRoots(k) == {s.root : s \in {x \in sigs : x.key = k}}
 OwnerRoots(k) == {s.root : s \in {x \in sigs : x.key = k /\ ~x.forged}}
 OwnerUsedIdx(t) == {s.key[2] : s \in {x \in sigs : x.key[1] = t /\ ~x.forged}}
 Exposed(k) == Cardinality(KeyRoots(k)) >= 2
+\* The upper key above index i.
+Up(i) == (i - 1) \div LowerSize
+\* A key is forgeable if it signed two roots, or its upper key signed two.
+Exposure(k) == Exposed(k) \/ <<k[1], Up(k[2])>> \in upper
 Held(t) == {q.p : q \in {x \in points : x.dest = t}}
 
 RECURSIVE SetSum(_)
@@ -134,12 +157,20 @@ IdxFor(d) ==
     THEN (1..NKeys) \ OwnerUsedIdx(d)
     ELSE 1..NKeys
 
-\* Lock keys a new point bound to d may name: an honest recipient names a
-\* stateless key only if no token has been locked to it before.
+\* Points locked to stateful key l that it hasn't released yet.
+Outstanding(l) == {q \in points : q.lock = l /\ Rivals(q.p) = {}}
+
+\* Lock keys a new point bound to d may name. Only a recipient that takes
+\* part names a lock, so a static ticket gets none. An honest recipient names
+\* a stateless key only if no token has been locked to it before, and its
+\* stateful key only while it has room for every token locked to it.
 LocksFor(d) ==
-    IF d \in Dishonest THEN {None} \cup LockKeys(d)
+    IF d \in Static THEN (IF StaticLocks THEN {None} \cup LockKeys(d) ELSE {None})
+    ELSE IF d \in Dishonest THEN {None} \cup LockKeys(d)
     ELSE {None} \cup {l \in LockKeys(d) :
-                        Stateful(l) \/ ~\E q \in points : q.lock = l}
+                        IF Stateful(l)
+                        THEN Cardinality(released[d]) + Cardinality(Outstanding(l)) < LockCap
+                        ELSE ~\E q \in points : q.lock = l}
 
 OutRec(x) == UNION {{[dest |-> d, idx |-> i, lock |-> l, amt |-> x] :
                        i \in IdxFor(d), l \in LocksFor(d)} : d \in Tickets}
@@ -168,10 +199,15 @@ Init ==
     /\ recorded = {}
     /\ cps = {}
     /\ nextId = 1
+    /\ upper = {}
+
+\* The key at index i of ticket t, or (alt) a second key a forger certified
+\* there under an exposed upper key.
+KeyT(t, i, alt) == IF alt THEN <<t, i, "alt">> ELSE <<t, i>>
 
 \* Build a transfer tree extending the points in P: keyOf gives each point's
 \* signing index, spec its continuation. Every key involved signs the root.
-MakeTree(t, P, keyOf, spec, forged) ==
+MakeTree(t, P, keyOf, spec, forged, alt) ==
     LET n    == Cardinality(P)
         ord  == CHOOSE f \in [1..n -> P] : \A i, j \in 1..n : i # j => f[i] # f[j]
         root == nextId
@@ -184,7 +220,7 @@ MakeTree(t, P, keyOf, spec, forged) ==
               dest |-> spec[ord[k]][j].dest, idx |-> spec[ord[k]][j].idx,
               lock |-> spec[ord[k]][j].lock, amt |-> spec[ord[k]][j].amt,
               parent |-> ord[k]] : j \in 1..Len(spec[ord[k]])} : k \in 1..n}
-        newEntries == {[eid |-> eid(k), pt |-> ord[k], key |-> <<t, keyOf[ord[k]]>>,
+        newEntries == {[eid |-> eid(k), pt |-> ord[k], key |-> KeyT(t, keyOf[ord[k]], alt),
                         root |-> root, forged |-> forged] : k \in 1..n}
         locked == {p \in P : Info(p).lock # None}
         sfRel  == [u \in Tickets |->
@@ -196,11 +232,11 @@ MakeTree(t, P, keyOf, spec, forged) ==
             => a.dest \in Dishonest
     /\ points' = points \cup newPts
     /\ entries' = entries \cup newEntries
-    /\ sigs' = sigs \cup {[key |-> <<t, keyOf[p]>>, root |-> root, forged |-> forged] : p \in P}
+    /\ sigs' = sigs \cup {[key |-> KeyT(t, keyOf[p], alt), root |-> root, forged |-> forged] : p \in P}
     /\ released' = [u \in Tickets |-> released[u] \cup sfRel[u]]
     /\ usedSL' = usedSL \cup {Info(p).lock : p \in {x \in locked : ~Stateful(Info(x).lock)}}
     /\ nextId' = nextId + n
-    /\ UNCHANGED <<recorded, cps>>
+    /\ UNCHANGED <<recorded, cps, upper>>
 
 \* Points a transfer tree may extend together: at most one per token.
 Batches(S) == {P \in SUBSET S :
@@ -221,20 +257,31 @@ Transfer(t) ==
             /\ \A p \in P : ~OwnerExtended(p)
             /\ ~HolderSelects =>
                  \A q \in Held(t) \ P : ~(~OwnerExtended(q) /\ Info(q).idx \in keys)
-       /\ \E spec \in SpecFuns(P) : MakeTree(t, P, keyOf, spec, FALSE)
+       /\ \E spec \in SpecFuns(P) : MakeTree(t, P, keyOf, spec, FALSE, FALSE)
 
 \* Anyone holding two signatures by key <<t, i>> forges a tree with it. It can
 \* extend only points that key may sign for, and locked points only with an
-\* endorsement the lock hardware gives.
+\* endorsement the lock hardware gives. Under an upper key that signed two
+\* lower roots, anyone can also certify a second key at index i and sign
+\* with that.
 Forge(t) ==
     /\ nextId <= MaxEntries
-    /\ \E i \in 1..NKeys :
-       /\ Exposed(<<t, i>>)
+    /\ \E i \in 1..NKeys, alt \in BOOLEAN :
+       /\ IF alt THEN UpperLevels /\ <<t, Up(i)>> \in upper ELSE Exposed(<<t, i>>)
        /\ \E P \in Batches(IF HolderSelects THEN Held(t)
                            ELSE {p \in Held(t) : Info(p).idx = i}) :
           /\ nextId + Cardinality(P) - 1 <= MaxEntries
           /\ \A p \in P : CanRelease(p)
-          /\ \E spec \in SpecFuns(P) : MakeTree(t, P, [p \in P |-> i], spec, TRUE)
+          /\ \E spec \in SpecFuns(P) : MakeTree(t, P, [p \in P |-> i], spec, TRUE, alt)
+
+\* A dishonest holder makes upper key u of its ticket sign a second lower root.
+ExposeUpper(t) ==
+    /\ UpperLevels
+    /\ t \in Dishonest
+    /\ \E u \in 0..Up(NKeys) :
+       /\ <<t, u>> \notin upper
+       /\ upper' = upper \cup {<<t, u>>}
+    /\ UNCHANGED <<points, entries, sigs, released, usedSL, recorded, cps, nextId>>
 
 \* Sanity variant (KeyedTree = FALSE): a dishonest holder puts two entries
 \* from one point in one unkeyed tree. One signature covers the root, and one
@@ -261,15 +308,18 @@ DupTransfer(t) ==
                          THEN [released EXCEPT ![l[1]] = @ \cup {RelTag(p)}] ELSE released
           /\ usedSL' = IF l # None /\ ~Stateful(l) THEN usedSL \cup {l} ELSE usedSL
           /\ nextId' = nextId + 2
-          /\ UNCHANGED <<recorded, cps>>
+          /\ UNCHANGED <<recorded, cps, upper>>
 
-\* The tokenmap records an entry if no entry from its point is recorded.
+\* The tokenmap records an entry together with its history: the entry that
+\* made its point is recorded (or the point is a minted token), and no entry
+\* from its point is recorded.
 Record(e) ==
     /\ UseLog
     /\ e.eid \notin recorded
+    /\ Info(e.pt).parent = None \/ e.pt[2] \in recorded
     /\ \A r \in Rivals(e.pt) : r.eid \notin recorded
     /\ recorded' = recorded \cup {e.eid}
-    /\ UNCHANGED <<points, entries, sigs, released, usedSL, cps, nextId>>
+    /\ UNCHANGED <<points, entries, sigs, released, usedSL, cps, nextId, upper>>
 
 \* The point p is reached by recorded entries only (x[2] is the entry that made x).
 RecChain(p) == \A x \in AncOrSelf(p) : Info(x).parent # None => x[2] \in recorded
@@ -282,10 +332,10 @@ Checkpoint(p) ==
     /\ Info(p).parent # None
     /\ RecChain(p)
     /\ cps' = cps \cup {p}
-    /\ UNCHANGED <<points, entries, sigs, released, usedSL, recorded, nextId>>
+    /\ UNCHANGED <<points, entries, sigs, released, usedSL, recorded, nextId, upper>>
 
 Next ==
-    \/ \E t \in Tickets : Transfer(t) \/ Forge(t) \/ DupTransfer(t)
+    \/ \E t \in Tickets : Transfer(t) \/ Forge(t) \/ DupTransfer(t) \/ ExposeUpper(t)
     \/ \E e \in entries : Record(e)
     \/ \E p \in AllPts : Checkpoint(p)
 
@@ -298,6 +348,7 @@ Spec == Init /\ [][Next]_vars
 Evidence(t) ==
     \/ \E p \in AllPts : Fork(p) /\ Holder(p) = t
     \/ \E i \in 1..NKeys : Exposed(<<t, i>>)
+    \/ \E u \in 0..Up(NKeys) : <<t, u>> \in upper
 
 \* Every entry is signed by a key of the ticket its point is bound to, and,
 \* unless the holder selects, by the key that point selects.
@@ -306,8 +357,14 @@ EntriesSignedBySelectedKey ==
         /\ e.key[1] = Holder(e.pt)
         /\ ~HolderSelects => e.key[2] = Info(e.pt).idx
 
-\* Claim 3: every fork is one key that signed two different roots.
+\* Claim 3: every fork is one key that signed two different roots, or a
+\* fork under an upper key that signed two lower roots.
 EvidenceComplete ==
+    \A p \in AllPts : Fork(p) => Exposure(SelKey(p))
+
+\* Claim 3 counting only leaf keys. Expected to FAIL with UpperLevels: a
+\* fork under an exposed upper key is two leaf keys each signing once.
+EvidenceLeafOnly ==
     \A p \in AllPts : Fork(p) => Exposed(SelKey(p))
 
 \* Claim 5: no evidence against an honest ticket, and no forgery by its keys.
@@ -316,11 +373,26 @@ NoFraming ==
     /\ \A s \in sigs : s.forged => s.key[1] \in Dishonest
 
 \* Claim 4: a forger can fork a point only if the key that signed the
-\* holder's own entry from that point is itself exposed. Nothing a ticket
-\* transferred under a key that signed once becomes forgeable.
+\* holder's own entry from that point is itself exposed, or sits under an
+\* upper key that is. (With one level, the forge guard implies this; it has
+\* content with UpperLevels and in the HolderSelects variant.)
 EarlierTransfersSafe ==
     \A f \in entries : f.forged =>
+        \A e \in Rivals(f.pt) : ~e.forged => Exposure(e.key)
+
+\* Claim 4 counting only leaf keys. Expected to FAIL with UpperLevels: a
+\* forger forks a point whose own key signed once.
+EarlierTransfersSafeLeafOnly ==
+    \A f \in entries : f.forged =>
         \A e \in Rivals(f.pt) : ~e.forged => Exposed(e.key)
+
+\* Every forgery is evidence against a dishonest ticket.
+ForgeryIsEvidence ==
+    \A f \in entries : f.forged => (Exposure(f.key) /\ f.key[1] \in Dishonest)
+
+\* No honest key signs two roots.
+HonestKeysOnce ==
+    \A s1, s2 \in sigs : (s1.key = s2.key /\ s1.key[1] \notin Dishonest) => s1.root = s2.root
 
 \* Claim 4 as the page words it: forgeries are only more forks of the point
 \* that was double spent. Expected to FAIL when a dishonest holder signs one
@@ -375,6 +447,23 @@ LockedReleasable ==
          /\ Info(p).lock[1] \notin Broken
          /\ Rivals(p) = {})
             => CanRelease(p)
+
+\* Claim 8: a payee whose own entry is recorded never loses, because the
+\* tokenmap records an entry only with its history.
+RecordedSafe ==
+    \A q \in AllPts : (Info(q).parent # None /\ q[2] \in recorded) => ~Loses(q)
+
+\* At most one recorded entry from each point.
+OneRecordedPerPoint ==
+    \A p \in AllPts : Cardinality({e \in Rivals(p) : e.eid \in recorded}) <= 1
+
+\* No checkpoint is on a losing branch.
+CheckpointSound == \A c \in cps : ~Loses(c)
+
+\* The value at the tips of the recorded history equals what was minted,
+\* forks or not.
+RecordedTips == {q \in points : RecChain(q.p) /\ ~\E e \in Rivals(q.p) : e.eid \in recorded}
+RecordedConserved == SetSum(RecordedTips) = NMinted * MintAmount
 
 \* Sanity, expected to FAIL with a dishonest holder.
 NoFork == \A p \in AllPts : ~Fork(p)
