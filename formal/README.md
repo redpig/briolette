@@ -55,8 +55,8 @@ java -jar tla2tools.jar -config P2PTransaction.cfg P2PTransaction.tla
 # Check v2 ticket expiry, leftovers and recovery, on default-schema and schema
 # tickets, with a holder that keeps its record, one that may lose its device,
 # and a dishonest one. Expected to fail:
-#   ExpiryBackupUnchecked: NoFreeMoney (backup keys without the redemption
-#     service's check move a token that was paid out)
+#   ExpiryBackupUnchecked: NoFreeMoney (a schema ticket's backup keys moving
+#     without its redemption service's check move a token that was paid out)
 #   ExpirySchemaBroken: NoFreeMoney (broken schema hardware)
 #   ExpiryShortLost: SyncedPayeeSafe (DeltaLost no longer than the sync deadline)
 #   ExpiryLostFork: NoForkEver (recovery forks a token whose payee never synced)

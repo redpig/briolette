@@ -13,9 +13,12 @@
  *   Spend     a payment before expiry, under the token's transfer key.
  *   Leftover  a move to the swapper after expiry, under the same key.
  *   Backup    a token stranded on a key that already signed for another
- *             token (Stranded) moves with a backup key, co-signed by its
- *             schema's redemption service only if the token was never paid
- *             out from that point (BackupUnchecked skips the check).
+ *             token (Stranded) moves with a backup key, under its schema's
+ *             redemption rule: a schema whose hardware signs each key once
+ *             names a service that approves only if the token was never paid
+ *             out from that point (BackupUnchecked skips the check); the
+ *             default value schema names none, so a dishonest holder can
+ *             fork through a backup key, as evidence.
  *   Recover   a recovery ticket moves tokens of a lost device's ticket, from
  *             Expiry + DeltaLost, default schema only; a fork with it is
  *             settled by restitution.
@@ -134,14 +137,17 @@ Leftover(o) ==
     /\ moved' = moved \cup {[o |-> o, how |-> "leftover"]}
     /\ UNCHANGED <<now, spends, recorded, relays, lost>>
 
-\* A stranded token moves with a backup key, co-signed by the redemption
-\* service after it checks the token was never paid out from that point.
+\* A stranded token moves with a backup key; under a schema whose hardware
+\* signs each key once, only with its service's approval, given if the token
+\* was never paid out from that point. An honest holder moves only tokens it
+\* never paid out.
 Backup(o) ==
     /\ now > Expiry /\ now <= Close
     /\ ~lost
     /\ o \in Stranded
     /\ o \notin Gone
-    /\ ~BackupUnchecked => o \notin Paid
+    /\ (Enforced /\ ~BackupUnchecked) => o \notin Paid
+    /\ HasRecord => o \notin Paid
     /\ moved' = moved \cup {[o |-> o, how |-> "backup"]}
     /\ UNCHANGED <<now, spends, recorded, relays, lost>>
 
@@ -174,9 +180,11 @@ LeftoverForkIsDoubleSpend ==
     \A m \in moved : (m.how = "leftover" /\ m.o \in Paid)
         => (HolderKind = "dishonest" /\ ~Enforced)
 
-\* A backup key never moves a token that was paid out.
+\* A backup key never moves a token that was paid out, unless a dishonest
+\* holder of a default-schema ticket does it, as evidence.
 BackupNeverForks ==
-    \A m \in moved : m.how = "backup" => m.o \notin Paid
+    (HolderKind # "dishonest" \/ Enforced) =>
+        \A m \in moved : m.how = "backup" => m.o \notin Paid
 
 \* No free money from schema tickets: on genuine hardware no token is both
 \* paid out and moved by its holder, so even a payee who never syncs keeps
