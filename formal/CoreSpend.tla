@@ -51,7 +51,7 @@
  * lets a dishonest holder put two entries from one point in one tree, under
  * one signature (DupTransfer).
  *
- * Not modelled: expiry, the sweep and recovery (Sweep.tla), restrictions
+ * Not modelled: expiry, leftovers and recovery (Expiry.tla), restrictions
  * (Restricted.tla), the sharded log (Log.tla), revocation groups, member
  * credentials, seen roots.
  *)

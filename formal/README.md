@@ -19,7 +19,7 @@ Or use the VS Code TLA+ extension for an integrated experience.
 | Token Lifecycle | `TokenLifecycle.tla` | `src/mint/src/server.rs`, `src/wallet/src/lib.rs` | Value conservation, split correctness, unique ownership, history bounds |
 | Gossip Convergence | `GossipConvergence.tla` | `src/simulation/briolettesim/src/main.rs`, `src/receiver/src/server.rs` | Epoch monotonicity, bounded convergence (diameter), eventual convergence |
 | P2P Transaction | `P2PTransaction.tla` | `src/receiver/src/server.rs` | Valid state transitions, amount matching, peer binding, at-most-once completion, every transaction completes or times out |
-| Sweep (v2) | `Sweep.tla` | the v2 core design (not yet in code) | Ticket expiry, the post-spend sweep and recovery: a payee who syncs in time is never displaced, nor is a later payee in a chain of offline hops; a sweep by a wallet with its record never forks; every fork with a sweep is a double spend or a recovery; a schema ticket with genuine hardware, sweeping with backup keys under its redemption service's check, never pays with a token and sweeps it too, so even a payee who never syncs keeps its token |
+| Expiry (v2) | `Expiry.tla` | the v2 core design (not yet in code) | Ticket expiry, leftovers and recovery: leftovers move under the same key as any payment, so a fork is a double spend by a dishonest holder; backup keys never move a token that was paid out; an honest holder never forks; a schema ticket with genuine hardware never has a token both paid out and moved by its holder; a payee who synced in time is never displaced by recovery |
 | Core transfers (v2) | `CoreSpend.tla` | the v2 core design (not yet in code) | Tokens with histories; each entry signed by the key its point selects, with one-level or multi-level key trees, on tickets under the default schema or a schema whose hardware signs each key once: every fork is a key, or an upper key, signing twice; no framing; nothing transferred under a key that signed once, outside an exposed subtree, becomes forgeable; supply conservation, also along the recorded history; schema tickets never forked on genuine hardware; a recorded entry never loses, and a run of schema hops from a minted token or checkpoint never loses |
 | Restricted tokens (v2) | `Restricted.tla` | the v2 core design (not yet in code) | Any entry proposed, the verifier's rules applied: value conserved, restricted value only enters through the issuer's issuing tickets and leaves through its enrolled payees (RestrictedAccounted; the other invariants restate the rules) |
 | Log shard (v2) | `Log.tla` | the v2 core design (not yet in code) | One tokenmap shard that may lie, with signed heads and receipts and an honest epoch signer: the sealed log holds one entry per point, an honest shard is never proven against, and every payee a lying shard displaces, or whose receipted entry it leaves out, holds proof |
@@ -47,24 +47,21 @@ java -jar tla2tools.jar -config P2PTransaction.cfg P2PTransaction.tla
 # run them with -deadlock.
 
 # Some invariants restate a rule of the model rather than derive from it:
-# EntriesSignedBySelectedKey, KeysOnce, SpendsInLog, RecordedSafe, and in
+# EntriesSignedBySelectedKey, KeysOnce, BackupNeverForks, RecordedSafe, and in
 # Restricted.tla all but RestrictedAccounted. EarlierTransfersSafe has
 # content only with multi-level trees (CoreSpendUpper) or in the
 # HolderSelects variant.
 
-# Check v2 ticket expiry, the post-spend sweep and recovery, on default-schema
-# and schema tickets, with a holder that keeps its record, one that may lose
-# its device, and a dishonest one. Expected to fail:
-#   SweepShort: SyncedPayeeSafe (Delta equal to staleness plus sync)
-#   SweepLostFork: NoForkEver (recovery forks a token whose payee never synced)
-#   SweepNoSubmit: SpendsInLog (sweeping without first submitting its entries)
-#   SweepRelayOpening: RelayPayeeSafe (refusing expired tickets' hops only
-#     from the sweep opening leaves a later payee a window)
-#   SweepSchemaSweepKey: NoFreeMoney (a schema ticket's backup key sweeping
-#     without the redemption service's check pays and sweeps one token)
-#   SweepSchemaBroken: NoFreeMoney (broken schema hardware)
-for c in "" Lost Dishonest Schema SchemaLost Short LostFork NoSubmit RelayOpening SchemaSweepKey SchemaBroken; do
-  java -jar tla2tools.jar -deadlock -config Sweep$c.cfg Sweep.tla
+# Check v2 ticket expiry, leftovers and recovery, on default-schema and schema
+# tickets, with a holder that keeps its record, one that may lose its device,
+# and a dishonest one. Expected to fail:
+#   ExpiryBackupUnchecked: NoFreeMoney (backup keys without the redemption
+#     service's check move a token that was paid out)
+#   ExpirySchemaBroken: NoFreeMoney (broken schema hardware)
+#   ExpiryShortLost: SyncedPayeeSafe (DeltaLost no longer than the sync deadline)
+#   ExpiryLostFork: NoForkEver (recovery forks a token whose payee never synced)
+for c in "" Lost Dishonest Schema SchemaLost BackupUnchecked SchemaBroken ShortLost LostFork; do
+  java -jar tla2tools.jar -deadlock -config Expiry$c.cfg Expiry.tla
 done
 
 # Check v2 core transfers: honest holders; a dishonest default-schema holder

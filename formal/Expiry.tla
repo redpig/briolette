@@ -1,0 +1,188 @@
+------------------------------ MODULE Expiry ------------------------------
+(*
+ * Ticket expiry, leftovers and recovery in the Briolette v2 core design.
+ *
+ * Tokens are bound to one ticket. Its expiry ends receiving; before it, the
+ * holder pays tokens on, each under the key its point selects. After it, the
+ * ticket's transfer keys still sign, but only to the swapper, until the
+ * ticket closes at Close. A payee that syncs does so within Sync epochs of
+ * being paid; the tokenmap records an entry unless the token already has a
+ * recorded entry from that point.
+ *
+ * Ways a token leaves the ticket:
+ *   Spend     a payment before expiry, under the token's transfer key.
+ *   Leftover  a move to the swapper after expiry, under the same key.
+ *   Backup    a token stranded on a key that already signed for another
+ *             token (Stranded) moves with a backup key, co-signed by its
+ *             schema's redemption service only if the token was never paid
+ *             out from that point (BackupUnchecked skips the check).
+ *   Recover   a recovery ticket moves tokens of a lost device's ticket, from
+ *             Expiry + DeltaLost, default schema only; a fork with it is
+ *             settled by restitution.
+ * A key that signs twice is evidence. On a ticket under a schema with
+ * genuine hardware (SchemaTicket, ~BrokenHW), no key signs twice.
+ *
+ * Holders: "honest" keeps its record and never moves a token it paid out;
+ * "lost" does so until it loses its device, after which only its recovery
+ * tickets act; "dishonest" signs anything its hardware lets it.
+ *
+ * One global clock; partitions and the swapper's payout aren't modelled.
+ *)
+EXTENDS Naturals, FiniteSets
+
+CONSTANTS
+    Toks,            \* Tokens bound to the ticket
+    Stranded,        \* Tokens whose key already signed for another token
+    SchemaTicket,    \* Whether the ticket is under a schema other than the default
+    BrokenHW,        \* Whether that schema's hardware signs anything
+    BackupUnchecked, \* Sanity variant: backup keys move tokens without the service's check
+    HolderKind,      \* "honest", "lost" or "dishonest"
+    Expiry,          \* Last epoch in which the ticket may receive or pay anyone but the swapper
+    Sync,            \* Payee sync deadline, in epochs
+    DeltaLost,       \* Recovery opens at Expiry + DeltaLost
+    Close,           \* The ticket closes then
+    MaxTime          \* Bound on time
+
+ASSUME Stranded \subseteq Toks
+ASSUME HolderKind \in {"honest", "lost", "dishonest"}
+
+VARIABLES
+    now,        \* Current epoch
+    spends,     \* Payments: set of [o, made, syncs]
+    recorded,   \* Tokens whose payment is recorded
+    moved,      \* Moves to the swapper: set of [o, how] with how in {"leftover", "backup", "recovery"}
+    lost        \* Whether the holder's device is lost
+
+vars == <<now, spends, recorded, moved, lost>>
+
+Paid == {s.o : s \in spends}
+MovedToks == {m.o : m \in moved}
+Gone == recorded \cup MovedToks
+HasRecord == HolderKind # "dishonest" /\ ~lost
+Enforced == SchemaTicket /\ ~BrokenHW
+\* The holder may make o's transfer key sign again: only if nobody stops it.
+MaySignAgain(o) == ~HasRecord /\ ~Enforced
+
+Init ==
+    /\ now = 0
+    /\ spends = {}
+    /\ recorded = {}
+    /\ moved = {}
+    /\ lost = FALSE
+
+Overdue == \E s \in spends : s.syncs /\ s.o \notin Gone /\ s.made + Sync <= now
+
+Tick ==
+    /\ now < MaxTime
+    /\ ~Overdue
+    /\ now' = now + 1
+    /\ UNCHANGED <<spends, recorded, moved, lost>>
+
+\* A payment before expiry, under o's transfer key. (A stranded token may have
+\* been paid in the same transfer tree as the token that used its key.)
+Spend(o) ==
+    /\ ~lost
+    /\ now <= Expiry
+    /\ o \notin Paid
+    /\ \E syncs \in BOOLEAN :
+         spends' = spends \cup {[o |-> o, made |-> now, syncs |-> syncs]}
+    /\ UNCHANGED <<now, recorded, moved, lost>>
+
+\* The payee syncs, or the holder submits; the tokenmap records it if the
+\* token has no recorded entry from that point.
+Record(s) ==
+    /\ s \in spends
+    /\ s.syncs \/ HasRecord
+    /\ s.o \notin Gone
+    /\ recorded' = recorded \cup {s.o}
+    /\ UNCHANGED <<now, spends, moved, lost>>
+
+LoseDevice ==
+    /\ HolderKind = "lost"
+    /\ ~lost
+    /\ lost' = TRUE
+    /\ UNCHANGED <<now, spends, recorded, moved>>
+
+\* After expiry the holder moves a leftover to the swapper under the same
+\* transfer key as any payment of it.
+Leftover(o) ==
+    /\ now > Expiry /\ now <= Close
+    /\ ~lost
+    /\ o \notin Stranded
+    /\ o \notin Gone
+    /\ o \in Paid => MaySignAgain(o)
+    /\ moved' = moved \cup {[o |-> o, how |-> "leftover"]}
+    /\ UNCHANGED <<now, spends, recorded, lost>>
+
+\* A stranded token moves with a backup key, co-signed by the redemption
+\* service after it checks the token was never paid out from that point.
+Backup(o) ==
+    /\ now > Expiry /\ now <= Close
+    /\ ~lost
+    /\ o \in Stranded
+    /\ o \notin Gone
+    /\ ~BackupUnchecked => o \notin Paid
+    /\ moved' = moved \cup {[o |-> o, how |-> "backup"]}
+    /\ UNCHANGED <<now, spends, recorded, lost>>
+
+\* A recovery ticket moves a lost device's ticket's tokens (or a dishonest
+\* holder claims to be one), from Expiry + DeltaLost, default schema only.
+Recover(o) ==
+    /\ ~SchemaTicket
+    /\ now >= Expiry + DeltaLost /\ now <= Close
+    /\ lost \/ HolderKind = "dishonest"
+    /\ o \notin Gone
+    /\ moved' = moved \cup {[o |-> o, how |-> "recovery"]}
+    /\ UNCHANGED <<now, spends, recorded, lost>>
+
+Next ==
+    \/ Tick
+    \/ LoseDevice
+    \/ \E o \in Toks : Spend(o) \/ Leftover(o) \/ Backup(o) \/ Recover(o)
+    \/ \E s \in spends : Record(s)
+
+Spec == Init /\ [][Next]_vars
+
+\* -----------------------------------------------------------------------
+\* Properties
+\* -----------------------------------------------------------------------
+
+\* Moving leftovers never pays twice without evidence: a token both paid out
+\* and moved as a leftover is its key signing twice, by a dishonest holder of
+\* a ticket whose hardware doesn't stop it.
+LeftoverForkIsDoubleSpend ==
+    \A m \in moved : (m.how = "leftover" /\ m.o \in Paid)
+        => (HolderKind = "dishonest" /\ ~Enforced)
+
+\* A backup key never moves a token that was paid out.
+BackupNeverForks ==
+    \A m \in moved : m.how = "backup" => m.o \notin Paid
+
+\* No free money from schema tickets: on genuine hardware no token is both
+\* paid out and moved by its holder, so even a payee who never syncs keeps
+\* its token. Expected to FAIL with BackupUnchecked or BrokenHW.
+NoFreeMoney ==
+    SchemaTicket =>
+        \A m \in moved : m.how # "recovery" => m.o \notin Paid
+
+\* An honest holder never forks a token, whether or not its payees sync.
+HonestNoFork ==
+    HolderKind = "honest" => Paid \cap MovedToks = {}
+
+\* A payee who synced in time is never displaced, unless by a dishonest
+\* holder of a default-schema ticket, as by any double spend.
+SyncedPayeeSafe ==
+    (HolderKind # "dishonest" \/ Enforced) =>
+        \A s \in spends : s.syncs => s.o \notin MovedToks
+
+\* Every fork is a double spend by a dishonest holder, or a recovery entry
+\* (settled by restitution).
+ForkIsDoubleSpendOrRecovery ==
+    \A m \in moved : m.o \in Paid => (HolderKind = "dishonest" \/ m.how = "recovery")
+
+\* Sanity, expected to FAIL with HolderKind = "lost": a recovery forks a
+\* token whose payee never synced.
+NoForkEver ==
+    Paid \cap MovedToks = {}
+
+=============================================================================
