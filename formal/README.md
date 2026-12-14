@@ -23,6 +23,7 @@ Or use the VS Code TLA+ extension for an integrated experience.
 | Core transfers (v2) | `CoreSpend.tla` | the v2 core design (not yet in code) | Tokens with histories; each entry signed by the key its point selects, with one-level or multi-level key trees, on tickets under the default schema or a schema whose hardware signs each key once: every fork is a key, or an upper key, signing twice; no framing; nothing transferred under a key that signed once, outside an exposed subtree, becomes forgeable; supply conservation, also along the recorded history; schema tickets never forked on genuine hardware; a recorded entry never loses, and a run of schema hops from a minted token or checkpoint never loses |
 | Restricted tokens (v2) | `Restricted.tla` | the v2 core design (not yet in code) | Any entry proposed, the verifier's rules applied: value conserved, restricted value only enters through the issuer's issuing tickets and leaves through its enrolled payees (RestrictedAccounted; the other invariants restate the rules) |
 | Log shard (v2) | `Log.tla` | the v2 core design (not yet in code) | One tokenmap shard that may lie, with signed heads and an honest epoch signer: the sealed log holds one entry per point, an honest shard is never proven against, and every online payee a lying shard displaces holds proof from its own signed head |
+| Joint transfer (v2) | `JointTransfer.tla` | the v2 core design (not yet in code) | An atomic exchange between two parties: both halves recorded or neither, no party gives without receiving, nobody's tokens burned when a deadline passes, and a party that also spends elsewhere is the one whose key signed twice |
 
 ## Running TLC
 
@@ -96,6 +97,12 @@ done
 # that seals without checking)
 for c in "" Lying BlindSeal; do
   java -jar tla2tools.jar -workers auto -deadlock -config Log$c.cfg Log.tla
+done
+
+# Check a v2 joint transfer. JointTransferHalves is expected to violate
+# NoTheft (a tokenmap that records each half on its own)
+for c in "" Dishonest Halves; do
+  java -jar tla2tools.jar -deadlock -config JointTransfer$c.cfg JointTransfer.tla
 done
 
 # Check v2 restricted tokens; RestrictedNoFee is expected to violate FeesPaid
