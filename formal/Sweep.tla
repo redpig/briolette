@@ -24,15 +24,16 @@
  *   submits every entry it signed with the ticket to the tokenmap, then
  *   sweeps tokens whose latest recorded entry binds them to the ticket. A
  *   default-schema ticket sweeps with its sweep keys; a schema ticket sweeps
- *   with its transfer keys, so a token's sweep needs the same key as its
- *   payment from that point.
+ *   with its backup keys, which need its schema's redemption service to
+ *   co-sign, and the service checks that the point's own key never signed
+ *   that point.
  *   Recovery, from Expiry + DeltaLost, by a wallet without its record (a
  *   lost device), of a default-schema ticket only. A fork with a recovery
  *   entry is settled by restitution.
  * Sweep and recovery close at Expiry + DeltaLost + Window.
  *
- * SchemaSweepKey = TRUE is a sanity variant in which a schema ticket sweeps
- * with a separate sweep key, which its hardware also signs once.
+ * SchemaSweepKey = TRUE is a sanity variant in which a schema ticket's backup
+ * key sweeps without the redemption service's check.
  *
  * Holders:
  *   "honest"     keeps its record.
@@ -47,8 +48,8 @@
  * skips submitting its entries and relies on its record alone to avoid
  * sweeping tokens it signed for.
  *
- * One global clock; partitions, the swapper's payout and tokens stranded on
- * a used key aren't modelled.
+ * One global clock; partitions, the swapper's payout, tokens stranded on a
+ * used key and recovery through a redemption service aren't modelled.
  *)
 EXTENDS Naturals, FiniteSets
 
@@ -56,7 +57,7 @@ CONSTANTS
     Toks,           \* Tokens bound to the ticket
     SchemaTicket,   \* Whether the ticket is under a schema other than the default
     BrokenHW,       \* Whether that schema's hardware signs anything
-    SchemaSweepKey, \* Sanity variant: a schema ticket sweeps with a separate sweep key
+    SchemaSweepKey, \* Sanity variant: a schema ticket's backup key sweeps without the service's check
     HolderKind,     \* "honest", "lost" or "dishonest"
     Expiry,         \* Last epoch in which the ticket may receive or sign to anyone but the swapper
     Stale,          \* Seen-root staleness limit, in epochs
@@ -150,8 +151,9 @@ LoseDevice ==
 
 \* The sweep: a wallet with its record, once every entry it signed is in the
 \* log (unless SubmitFirst is off); a dishonest holder sweeps regardless. A
-\* schema ticket sweeps with its transfer keys, so genuine hardware refuses a
-\* token it already paid with (unless SchemaSweepKey gives it a second key).
+\* schema ticket sweeps with a backup key, which its redemption service
+\* co-signs only for a token whose key never signed from that point (unless
+\* SchemaSweepKey skips the check).
 SweepTok(o) ==
     /\ now >= Expiry + Delta /\ now <= Closes
     /\ HasRecord \/ HolderKind = "dishonest"
