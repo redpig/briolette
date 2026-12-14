@@ -80,8 +80,8 @@ done
 #     an exposed key would fork a token transferred under another key)
 #   CoreSpendClaim4: ForgeOnlyForkedPoint (an exposed key also signs for the
 #     holder's other points that select it)
-#   CoreSpendUnkeyed: SchemaNoFork (a transfer tree not keyed by token
-#     identity holds two entries from one point under one signature)
+#   CoreSpendUnkeyed: SchemaNoFork (a transfer tree not keyed by point
+#     holds two entries from one point under one signature)
 #   CoreSpendUpperLeaf: EarlierTransfersSafeLeafOnly (under an upper key that
 #     signed twice, a forger forks a point whose own key signed once)
 for c in Sanity Launder HolderSelects Claim4 Unkeyed UpperLeaf; do

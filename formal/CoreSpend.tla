@@ -6,17 +6,18 @@
  * first holder's ticket. A transfer appends an entry to a token's history,
  * binding it to the next holder's ticket. A point of a token's history is
  * the token with its latest entry; an entry extends one point and creates
- * the next. A split entry creates children instead, each a new token whose
- * identity comes from the splitting entry and its position.
+ * the next. A split entry creates children instead: each keeps the token's
+ * identity, as in v1, and has its own point, from the splitting entry and
+ * its position. A point is <<token, entry, position>>.
  *
  * Key selection. A point selects one key index of its holder's ticket,
- * H(token identity, latest entry) mod N. The model draws that index
+ * H(token identity, point) mod N. The model draws that index
  * nondeterministically when the entry is made (so every collision is
  * explored), except that an honest interactive recipient uses its nonce to
  * steer it away from indices it has already used. The entry that extends a
  * point is signed by the key that point selects. Entries made together form
  * one transfer tree, and each key involved signs the tree's root once. The
- * tree is keyed by token identity, so it holds at most one entry per token.
+ * tree is keyed by point, so it holds at most one entry from each point.
  *
  * Keys. LM-OTS is unforgeable under one signature per key: once a key has
  * signed two different roots, anyone may forge further signatures by it
@@ -71,7 +72,7 @@ CONSTANTS
     MaxBatch,       \* Bound on tokens per transfer tree
     UseLog,         \* Whether the tokenmap records entries and checkpoints
     HolderSelects,  \* Sanity variant: the holder chooses the signing key
-    KeyedTree,      \* Transfer trees hold at most one entry per token
+    KeyedTree,      \* Transfer trees hold at most one entry from each point
     UpperLevels,    \* Whether key indices sit under upper keys that can sign twice
     LowerSize       \* Key indices under each upper key
 
@@ -84,7 +85,7 @@ None == <<>>   \* no parent (a minted token)
 Enforced(t) == t \in Schema \ Broken
 
 MintPoints ==
-    {[p |-> <<<<"m", n>>, 0>>, tok |-> <<"m", n>>, dest |-> MintTicket,
+    {[p |-> <<<<"m", n>>, 0, 0>>, tok |-> <<"m", n>>, dest |-> MintTicket,
       idx |-> ((n - 1) % NKeys) + 1, amt |-> MintAmount, parent |-> None] : n \in 1..NMinted}
 
 VARIABLES
@@ -167,10 +168,8 @@ MakeTree(t, P, keyOf, spec, forged, alt) ==
         root == nextId
         eid(k) == nextId + k - 1
         newPts == UNION {
-            {[p |-> <<IF Len(spec[ord[k]]) = 1 THEN Info(ord[k]).tok
-                                              ELSE <<"c", eid(k), j>>, eid(k)>>,
-              tok |-> IF Len(spec[ord[k]]) = 1 THEN Info(ord[k]).tok
-                                              ELSE <<"c", eid(k), j>>,
+            {[p |-> <<Info(ord[k]).tok, eid(k), IF Len(spec[ord[k]]) = 1 THEN 0 ELSE j>>,
+              tok |-> Info(ord[k]).tok,
               dest |-> spec[ord[k]][j].dest, idx |-> spec[ord[k]][j].idx,
               amt |-> spec[ord[k]][j].amt,
               parent |-> ord[k]] : j \in 1..Len(spec[ord[k]])} : k \in 1..n}
@@ -183,10 +182,8 @@ MakeTree(t, P, keyOf, spec, forged, alt) ==
     /\ nextId' = nextId + n
     /\ UNCHANGED <<recorded, cps, upper>>
 
-\* Points a transfer tree may extend together: at most one per token.
-Batches(S) == {P \in SUBSET S :
-                 /\ P # {} /\ Cardinality(P) <= MaxBatch
-                 /\ \A p, q \in P : p # q => Info(p).tok # Info(q).tok}
+\* Points a transfer tree may extend together: one entry from each point.
+Batches(S) == {P \in SUBSET S : P # {} /\ Cardinality(P) <= MaxBatch}
 
 \* The holder of ticket t transfers the tokens at points P. Schema hardware
 \* refuses a key that has signed; an honest holder also keeps its record.
@@ -228,7 +225,7 @@ ExposeUpper(t) ==
     /\ UNCHANGED <<points, entries, sigs, recorded, cps, nextId>>
 
 \* Sanity variant (KeyedTree = FALSE): a dishonest holder puts two entries
-\* from one point in one unkeyed tree. One signature covers the root, so
+\* from one point in one tree not keyed by point. One signature covers the root, so
 \* schema hardware signs the key only once.
 DupTransfer(t) ==
     /\ ~KeyedTree
@@ -239,9 +236,9 @@ DupTransfer(t) ==
        /\ \E o1, o2 \in OutRec(Info(p).amt) :
           LET key == <<t, Info(p).idx>> IN
           /\ points' = points \cup
-               {[p |-> <<Info(p).tok, nextId>>, tok |-> Info(p).tok, dest |-> o1.dest,
+               {[p |-> <<Info(p).tok, nextId, 0>>, tok |-> Info(p).tok, dest |-> o1.dest,
                  idx |-> o1.idx, amt |-> o1.amt, parent |-> p],
-                [p |-> <<Info(p).tok, nextId + 1>>, tok |-> Info(p).tok, dest |-> o2.dest,
+                [p |-> <<Info(p).tok, nextId + 1, 0>>, tok |-> Info(p).tok, dest |-> o2.dest,
                  idx |-> o2.idx, amt |-> o2.amt, parent |-> p]}
           /\ entries' = entries \cup
                {[eid |-> nextId, pt |-> p, key |-> key, root |-> nextId, forged |-> FALSE],
