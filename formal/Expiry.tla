@@ -20,15 +20,16 @@
  *             default value schema names none, so a dishonest holder can
  *             fork through a backup key, as evidence.
  *   Recover   a recovery ticket moves tokens of a lost device's ticket, from
- *             Expiry + DeltaLost, default schema only; a fork with it is
+ *             each token's soft-expiry deadline, default schema only; a fork with it is
  *             settled by restitution.
  * A key that signs twice is evidence. On a ticket under a schema with
  * genuine hardware (SchemaTicket, ~BrokenHW), no key signs twice.
  *
  * A payee that won't sync may pay a token on, offline, to a later payee who
- * will (Relay). Under the late-chain rule (LateChainRule), the later payee
- * refuses a token with an unrecorded hop whose ticket's Expiry + DeltaLost
- * falls before its own sync deadline.
+ * will (Relay). Under v1's soft-expiry rule (SoftExpiryRule), the later
+ * payee refuses a token whose soft-expiry deadline, Expiry + SoftExpiry (this
+ * ticket being the earliest in its history), falls before its own sync
+ * deadline.
  *
  * Holders: "honest" keeps its record and never moves a token it paid out;
  * "lost" does so until it loses its device, after which only its recovery
@@ -47,9 +48,9 @@ CONSTANTS
     HolderKind,      \* "honest", "lost" or "dishonest"
     Expiry,          \* Last epoch in which the ticket may receive or pay anyone but the swapper
     Sync,            \* Payee sync deadline, in epochs
-    DeltaLost,       \* Recovery opens at Expiry + DeltaLost
+    SoftExpiry,      \* Soft-expiry epochs; recovery opens at Expiry + SoftExpiry
     Close,           \* The ticket closes then
-    LateChainRule,   \* Whether later payees refuse chains that would outlast DeltaLost
+    SoftExpiryRule,  \* Whether later payees refuse tokens past their soft-expiry deadline
     MaxTime          \* Bound on time
 
 ASSUME Stranded \subseteq Toks
@@ -102,12 +103,12 @@ Spend(o) ==
     /\ UNCHANGED <<now, recorded, moved, relays, lost>>
 
 \* A payee that won't sync pays o on, offline, to a later payee who will,
-\* under the late-chain rule if it applies.
+\* under the soft-expiry rule if it applies.
 Relay(o) ==
     /\ \E s \in spends : s.o = o /\ ~s.syncs
     /\ ~\E r \in relays : r.o = o
     /\ o \notin Gone
-    /\ LateChainRule => now + Sync < Expiry + DeltaLost
+    /\ SoftExpiryRule => now + Sync < Expiry + SoftExpiry
     /\ relays' = relays \cup {[o |-> o, at |-> now]}
     /\ UNCHANGED <<now, spends, recorded, moved, lost>>
 
@@ -152,10 +153,10 @@ Backup(o) ==
     /\ UNCHANGED <<now, spends, recorded, relays, lost>>
 
 \* A recovery ticket moves a lost device's ticket's tokens (or a dishonest
-\* holder claims to be one), from Expiry + DeltaLost, default schema only.
+\* holder claims to be one), from Expiry + SoftExpiry, default schema only.
 Recover(o) ==
     /\ ~SchemaTicket
-    /\ now >= Expiry + DeltaLost /\ now <= Close
+    /\ now >= Expiry + SoftExpiry /\ now <= Close
     /\ lost \/ HolderKind = "dishonest"
     /\ o \notin Gone
     /\ moved' = moved \cup {[o |-> o, how |-> "recovery"]}
@@ -204,7 +205,7 @@ SyncedPayeeSafe ==
         \A s \in spends : s.syncs => s.o \notin MovedToks
 
 \* No recovery entry ever displaces a payee, or a later payee in an offline
-\* chain, that synced in time. Expected to FAIL without the late-chain rule.
+\* chain, that synced in time. Expected to FAIL without the soft-expiry rule.
 RecoveryNeverDisplacesSynced ==
     \A m \in moved : m.how = "recovery" =>
         /\ \A s \in spends : (s.o = m.o) => ~s.syncs
