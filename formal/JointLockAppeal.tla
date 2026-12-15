@@ -12,13 +12,19 @@
  * child's ticket closes or is revoked (ChildGone), or once the child hasn't
  * settled within the appeal window after the expiry.
  *
- * An arbiter decides once (Decide) and then records its settlement on each
- * token separately (Record), since each token lives in its own shard; it may
- * stop between the two, as a child that goes away does. The rules:
+ * An arbiter settles by signing one settlement tree, holding an entry for
+ * both tokens, with the key the agreement selects on its ticket (Decide).
+ * Each token's shard records that token's entry separately (Record), so an
+ * arbiter may stop between the two, as a child that goes away does. An
+ * arbiter in DishonestArbs may sign two different trees, which is its key
+ * signing twice: evidence against it, and refused by schema hardware
+ * (ArbHW). The rules:
  *   ShardsRefuseChild  after the takeover, shards refuse the child's
  *                      settlements;
  *   ParentFollows      the parent follows any settlement already recorded on
- *                      either token.
+ *                      either token;
+ *   OneTree            a settlement is one tree for both tokens, under one
+ *                      signature, so settling them differently is evidence.
  * Each has a sanity variant that switches it off.
  *)
 EXTENDS Naturals
@@ -28,7 +34,10 @@ CONSTANTS
     Window,             \* The appeal window after the expiry
     MaxTime,            \* Bound on time
     ShardsRefuseChild,  \* Shards refuse the child's settlements after the takeover
-    ParentFollows       \* The parent follows any recorded settlement
+    ParentFollows,      \* The parent follows any recorded settlement
+    DishonestArbs,      \* Arbiters that sign anything their hardware lets them
+    ArbHW,              \* Arbiters on schema hardware: the selected key signs once
+    OneTree             \* A settlement is one tree for both tokens, one signature
 
 Toks == {"a", "b"}
 Arbs == {"child", "parent"}
@@ -37,14 +46,14 @@ VARIABLES
     now,       \* Current epoch
     gone,      \* Whether the child's ticket closed or was revoked
     takeover,  \* Whether the parent has taken over
-    dec,       \* dec[x]: arbiter x's decision: "none", "complete" or "unwind"
+    dec,       \* dec[x]: the settlement trees arbiter x signed, each "complete" or "unwind"
     log        \* log[t]: "none", "other" (completed) or "back" (unwound)
 
 vars == <<now, gone, takeover, dec, log>>
 
 Init ==
     /\ now = 0 /\ gone = FALSE /\ takeover = FALSE
-    /\ dec = [x \in Arbs |-> "none"]
+    /\ dec = [x \in Arbs |-> {}]
     /\ log = [t \in Toks |-> "none"]
 
 Tick ==
@@ -71,25 +80,30 @@ Outcome(d) == IF d = "complete" THEN "other" ELSE "back"
 Recorded == {d \in {"complete", "unwind"} : \E t \in Toks : log[t] = Outcome(d)}
 
 Decide(x, d) ==
-    /\ dec[x] = "none"
+    /\ d \notin dec[x]
+    /\ (x \notin DishonestArbs \/ x \in ArbHW) => dec[x] = {}
     /\ x = "child" => ~gone
     /\ x = "parent" => takeover
     /\ d = "unwind" => now > Expiry
     /\ (x = "parent" /\ ParentFollows /\ Recorded # {}) => d \in Recorded
-    /\ dec' = [dec EXCEPT ![x] = d]
+    /\ dec' = [dec EXCEPT ![x] = @ \cup {d}]
     /\ UNCHANGED <<now, gone, takeover, log>>
 
-Record(x, t) ==
-    /\ dec[x] # "none" /\ log[t] = "none"
+\* Without OneTree, an arbiter signs each token's settlement separately, so
+\* it may record one token each way with no key signing twice.
+Record(x, t, d) ==
+    /\ log[t] = "none"
+    /\ IF OneTree THEN d \in dec[x]
+       ELSE (d \in {"complete", "unwind"} /\ (x \notin DishonestArbs => d \in dec[x]))
     /\ x = "child" => (~gone /\ (ShardsRefuseChild => ~takeover))
     /\ x = "parent" => takeover
-    /\ log' = [log EXCEPT ![t] = Outcome(dec[x])]
+    /\ log' = [log EXCEPT ![t] = Outcome(d)]
     /\ UNCHANGED <<now, gone, takeover, dec>>
 
 Next ==
     \/ Tick \/ ChildGone \/ Takeover
     \/ \E x \in Arbs, d \in {"complete", "unwind"} : Decide(x, d)
-    \/ \E x \in Arbs, t \in Toks : Record(x, t)
+    \/ \E x \in Arbs, t \in Toks, d \in {"complete", "unwind"} : Record(x, t, d)
 
 Spec == Init /\ [][Next]_vars
 
@@ -97,13 +111,22 @@ Spec == Init /\ [][Next]_vars
 \* Properties
 \* -----------------------------------------------------------------------
 
-\* An agreement never ends half completed and half unwound.
-OneDecision == ~(\E t, u \in Toks : log[t] = "other" /\ log[u] = "back")
+\* Evidence against arbiter x: its selected key signed two settlement trees.
+ArbEvidence(x) == OneTree /\ dec[x] = {"complete", "unwind"}
+
+\* An agreement never ends half completed and half unwound, unless some
+\* arbiter's key signed two settlements.
+OneDecision ==
+    (\E t, u \in Toks : log[t] = "other" /\ log[u] = "back") => \E x \in Arbs : ArbEvidence(x)
+
+\* On schema hardware, no agreement ends half and half.
+HWOneDecision ==
+    ArbHW = Arbs => ~(\E t, u \in Toks : log[t] = "other" /\ log[u] = "back")
 
 \* Once the parent has taken over, it can always finish the settlement.
 ParentCanFinish ==
     (takeover /\ ~Settled) =>
         \/ \E d \in {"complete", "unwind"} : ENABLED Decide("parent", d)
-        \/ \E t \in Toks : ENABLED Record("parent", t)
+        \/ \E t \in Toks, d \in {"complete", "unwind"} : ENABLED Record("parent", t, d)
 
 =============================================================================
