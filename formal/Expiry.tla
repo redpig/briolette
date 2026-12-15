@@ -25,8 +25,8 @@
  *   Recover   a recovery ticket moves tokens of a lost device's ticket, from
  *             each token's soft-expiry deadline; a schema ticket's tokens
  *             only if its schema allows recovery without its hardware
- *             (SchemaRecovery). A fork with it is settled by
- *             restitution.
+ *             (SchemaRecovery). It displaces only a payment whose payee
+ *             didn't sync, which is no one's double spend.
  * A key that signs twice is evidence. On a ticket under a schema with
  * genuine hardware (SchemaTicket, ~BrokenHW), no key signs twice.
  *
@@ -242,7 +242,7 @@ RecoveryNeverDisplacesSynced ==
         /\ \A r \in relays : r.o # m.o
 
 \* Every fork is a double spend by a dishonest holder, or a recovery entry
-\* (settled by restitution).
+\* (displacing only a payee that didn't sync).
 ForkIsDoubleSpendOrRecovery ==
     \A m \in moved : m.o \in Paid => (HolderKind = "dishonest" \/ m.how = "recovery")
 

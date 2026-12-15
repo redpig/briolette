@@ -23,8 +23,7 @@ Or use the VS Code TLA+ extension for an integrated experience.
 | Core transfers (v2) | `CoreSpend.tla` | the v2 core design (not yet in code) | Tokens with histories; each entry signed by the key its point selects, with one-level or multi-level key trees, on tickets under the default schema or a schema whose hardware signs each key once, and backup keys that move stranded points to the swapper: every fork is a key, or an upper key, signing twice, or a fork with a backup entry; no framing; nothing transferred under a transfer key that signed once, outside an exposed subtree, becomes forgeable, also by a backup key that signed twice, since a backup entry counts only with its stranded proof; supply conservation, also along the recorded history; schema tickets never forked on genuine hardware; a recorded entry never loses, and a run of schema hops from a minted token or checkpoint never loses |
 | Restricted tokens (v2) | `Restricted.tla` | the v2 core design (not yet in code) | Any entry proposed, the verifier's rules applied: value conserved, restricted value only enters through the issuer's issuing tickets and leaves through its enrolled payees (RestrictedAccounted), and splitting before unencumbering never lowers the fee (FeeFloor); the other invariants restate the rules |
 | Log shard (v2) | `Log.tla` | the v2 core design (not yet in code) | One tokenmap shard that may lie, with signed heads and an honest epoch signer: the sealed log holds one entry per point, an honest shard is never proven against and never displaces a payee that accepted, a payee that checks the sealed head never accepts an entry already lost in it, and every online payee a lying shard displaces holds proof from its own signed head |
-| Joint transfer (v2) | `JointTransfer.tla` | the v2 core design (not yet in code) | An atomic exchange between two parties, each with tokens in one joint transfer tree, in one shard, with dishonest parties and schema tickets: the tree recorded whole or not at all, no honest party gives without receiving, nobody's tokens burned when the deadline passes, a backup entry recorded only with its stranded proof (the void joint root) and an honest party's never beaten, no evidence against an honest party (a void joint entry counts as no entry), no fork on schema hardware, and an onward payee of a joint entry that loses holds evidence |
-| Joint shards (v2) | `JointShards.tla` | the v2 core design (not yet in code) | A joint transfer tree across two shards: a ready shard locks its points until the coordinating shard's sealed head settles the tree, voidness is judged from that head, and the epoch signer refuses a tree recorded late, so the tree is never half moved and an honest party never signs a backup entry beside a recorded joint entry |
+| Joint transfer (v2) | `JointLock.tla` | the v2 core design (not yet in code) | An offline exchange between two parties by locks: each locks its token by a self-transfer under the agreement's tag, releases by signing the claim, and a claim counts only with both releases; voids are mutual; a swapper arbitrates once on appeal, completing for a party holding both locks and its release, or unwinding after the expiry for a party presenting its void. With dishonest parties and schema hardware: no evidence against an honest party, an honest party never loses its token while the other's returns without evidence, never stuck after the expiry, an onward payee keeps its token or holds evidence, and on schema hardware nobody loses |
 
 ## Running TLC
 
@@ -54,10 +53,8 @@ java -jar tla2tools.jar -config P2PTransaction.cfg P2PTransaction.tla
 # and HonestNoFork, which follow from the move guards and the clock
 # (SyncedPayeeSafe and RecoveryNeverDisplacesSynced are derived); in Log.tla,
 # SealedSound, HonestNoProof and PayeeHoldsProof, and NotLostAtAccept, which
-# follows from the payee's check of the sealed head; in JointTransfer.tla,
-# Atomic and SchemaNoFork, which follow from the tokenmap recording the tree
-# as a unit and from the schema hardware's guards, and NoBurn, which holds
-# while the ticket is open; and in Restricted.tla all but RestrictedAccounted
+# follows from the payee's check of the sealed head; in JointLock.tla,
+# HWOnce, which restates the hardware rule; and in Restricted.tla all but RestrictedAccounted
 # and FeeFloor. EarlierTransfersSafe has content only with multi-level trees
 # (CoreSpendUpper), with backup keys (CoreSpendBackup) or in the
 # HolderSelects variant.
@@ -130,34 +127,21 @@ for c in "" Lying BlindSeal NoSealedCheck; do
   java -jar tla2tools.jar -workers auto -deadlock -config Log$c.cfg Log.tla
 done
 
-# Check a v2 joint transfer in one shard: honest parties; a dishonest party;
-# a dishonest party on a schema ticket; both parties dishonest
-for c in "" Dishonest SchemaDishonest BothDishonest; do
-  java -jar tla2tools.jar -deadlock -config JointTransfer$c.cfg JointTransfer.tla
+# Check a v2 joint transfer by locks: honest parties; a dishonest party; both
+# dishonest; both dishonest on schema hardware
+for c in "" Dishonest BothDishonest Schema; do
+  java -jar tla2tools.jar -deadlock -config JointLock$c.cfg JointLock.tla
 done
 # Expected to fail:
-#   JointTransferNaiveEvidence: NoFraming (counting a void joint entry as an
-#     entry makes an honest abort look like a double spend)
-#   JointTransferUnmarked: NoTheft (a joint entry signed over the plain
-#     message is recorded alone, as an ordinary transfer)
-#   JointTransferNoPayeeCheck: OnwardSafe (a payee that accepts a joint entry
-#     without proof it was recorded loses with no evidence)
-#   JointTransferCloseEarly: NoBurn (a ticket that closes at the joint
-#     deadline can't move its token with a backup key)
-for c in NaiveEvidence Unmarked NoPayeeCheck CloseEarly; do
-  java -jar tla2tools.jar -deadlock -config JointTransfer$c.cfg JointTransfer.tla
-done
-
-# Check a v2 joint transfer tree across two shards: honest parties, and a
-# dishonest party. Expected to fail:
-#   JointShardsNoLock: Atomic (a shard that said ready records a rival entry
-#     while the coordinating shard records the tree)
-#   JointShardsLagging: NoFraming (a party judging voidness from its own
-#     token's shard, which lags, signs a backup entry beside the recorded tree)
-#   JointShardsLate: NoFraming (the epoch signer seals a tree recorded after
-#     its deadline, after an honest party moved its token on)
-for c in "" Dishonest NoLock Lagging Late; do
-  java -jar tla2tools.jar -deadlock -config JointShards$c.cfg JointShards.tla
+#   JointLockNoCrossBind: OnwardSafe (a claim that needs only the owner's
+#     release lets a party pay the other's token on without releasing its
+#     own, then unwind with no second signature)
+#   JointLockUnsignedUnwind: OnwardSafe (an unwind with no void signature lets
+#     a party release, then unwind, with no second signature)
+#   JointLockUnilateralVoid: Fair (one void signature returns a token, so a
+#     party voids alone, then completes and takes both)
+for c in NoCrossBind UnsignedUnwind UnilateralVoid; do
+  java -jar tla2tools.jar -deadlock -config JointLock$c.cfg JointLock.tla
 done
 
 # Check v2 restricted tokens; RestrictedNoFee is expected to violate FeesPaid

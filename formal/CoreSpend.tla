@@ -64,7 +64,7 @@
  * entry count without its stranded proof.
  *
  * Not modelled: expiry, leftovers and recovery (Expiry.tla), joint
- * transfers (JointTransfer.tla), restrictions
+ * transfers (JointLock.tla), restrictions
  * (Restricted.tla), the sharded log (Log.tla), revocation groups, member
  * credentials, seen roots.
  *)
