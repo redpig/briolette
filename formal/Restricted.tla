@@ -2,12 +2,13 @@
 (*
  * Restricted tokens (conditional money) in the Briolette v2 core design.
  *
- * A token's descriptor may carry a restriction naming a restricting issuer.
- * The model lets any holder propose any entry (any destinations, amounts,
- * and restrictions) and applies the verifier's rules (ValidEntry);
- * only valid entries are kept, as recipients refuse the rest. The
- * properties state the goals globally, in terms of value, so the check is
- * that the local rules reach them:
+ * A restriction is a tag on entries naming a restricting issuer: each entry
+ * of a restricted branch carries it forward to the point it creates (a
+ * point's r), and the verifier checks it at every hop. The model lets any
+ * holder propose any entry (any destinations, amounts, and restrictions)
+ * and applies the verifier's rules (Kind); only valid entries are kept, as
+ * recipients refuse the rest. The properties state the goals globally, in
+ * terms of value, so the check is that the local rules reach them:
  *   - a restriction is added only by an entry from a ticket carrying that
  *     issuer's issuing mark;
  *   - restricted tokens may go to any ticket under a schema the issuer allows
@@ -150,6 +151,16 @@ FeesPaid ==
         LET i == Info(e.pt).r IN
         /\ e.signer \in Enrolled(i)
         /\ \E c \in Children(e.pt) : c.dest \in FeeT(i) /\ c.amt >= Fee(Info(e.pt).amt)
+
+\* The fee children of issuer i's unencumbering entries.
+FeeChildren(i) ==
+    UNION {{c \in Children(e.pt) : c.dest \in FeeT(i)} :
+           e \in {x \in EntriesOf("unencumber") : Info(x.pt).r = i}}
+
+\* Splitting restricted value before unencumbering it never lowers the fee:
+\* the fees issuer i collects are at least the rate, rounded up, on all the
+\* value its enrolled payees unencumbered.
+FeeFloor == \A i \in Issuers : SetSum(FeeChildren(i)) >= Fee(Unencumbered(i))
 
 \* Every restricted token is held by a ticket under an allowed schema.
 RestrictedOnAllowed ==

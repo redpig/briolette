@@ -3,33 +3,42 @@
  * Ticket expiry, leftovers and recovery in the Briolette v2 core design.
  *
  * Tokens are bound to one ticket. Its expiry ends receiving; before it, the
- * holder pays tokens on, each under the key its point selects. After it, the
+ * holder pays tokens on, each under the key its point selects. An entry is
+ * dated by its seen root, which may lag by up to Stale epochs, so a payment
+ * dated by Expiry may be made until Expiry + Stale. After expiry, the
  * ticket's transfer keys still sign, but only to the swapper, until the
  * ticket closes at Close. A payee that syncs does so within Sync epochs of
- * being paid; the tokenmap records an entry unless the token already has a
- * recorded entry from that point.
+ * being paid; until the ticket closes, the tokenmap records an entry unless
+ * the token already has a recorded entry from that point.
  *
  * Ways a token leaves the ticket:
- *   Spend     a payment before expiry, under the token's transfer key.
+ *   Spend     a payment dated by expiry, under the token's transfer key.
  *   Leftover  a move to the swapper after expiry, under the same key.
  *   Backup    a token stranded on a key that already signed for another
- *             token (Stranded) moves with a backup key, under its schema's
- *             redemption rule: a schema whose hardware signs each key once
- *             names a service that approves only if the token was never paid
- *             out from that point (BackupUnchecked skips the check); the
- *             default value schema names none, so a dishonest holder can
- *             fork through a backup key, as evidence.
+ *             token (Stranded) moves with a backup key, at any time until
+ *             the ticket closes, with its stranded proof: the token's
+ *             selected key signed a root with no entry from its point. On
+ *             a schema whose hardware signs each key once, that proof shows
+ *             the token was never paid out from that point (BackupUnchecked
+ *             skips it); on a default-schema ticket a dishonest holder can
+ *             still make the key sign again and fork, as evidence.
  *   Recover   a recovery ticket moves tokens of a lost device's ticket, from
- *             each token's soft-expiry deadline, default schema only; a fork with it is
- *             settled by restitution.
+ *             each token's soft-expiry deadline; a schema ticket's tokens
+ *             only if its schema allows recovery without its hardware
+ *             (SchemaRecovery). A fork with it is settled by
+ *             restitution.
  * A key that signs twice is evidence. On a ticket under a schema with
  * genuine hardware (SchemaTicket, ~BrokenHW), no key signs twice.
  *
- * A payee that won't sync may pay a token on, offline, to a later payee who
- * will (Relay). Under v1's soft-expiry rule (SoftExpiryRule), the later
- * payee refuses a token whose soft-expiry deadline, Expiry + SoftExpiry (this
- * ticket being the earliest in its history), falls before its own sync
- * deadline.
+ * A token's soft-expiry deadline is the earliest expiry of any ticket in
+ * its history, EarlierExpiry (this ticket's, or an earlier-expiring one's),
+ * plus SoftExpiry. Recovery opens at it. Under v1's soft-expiry rule a payee
+ * refuses a token whose soft-expiry deadline falls at or before its own sync
+ * deadline: a later payee in an offline chain (SoftExpiryRule), and the
+ * first payee (FirstPayeeRule). A payee that won't sync may pay a token on,
+ * offline, to a later payee who will (Relay). RefuseAtDeadline = FALSE is a
+ * sanity variant in which payees refuse only a deadline strictly before
+ * their sync deadline.
  *
  * Holders: "honest" keeps its record and never moves a token it paid out;
  * "lost" does so until it loses its device, after which only its recovery
@@ -44,17 +53,23 @@ CONSTANTS
     Stranded,        \* Tokens whose key already signed for another token
     SchemaTicket,    \* Whether the ticket is under a schema other than the default
     BrokenHW,        \* Whether that schema's hardware signs anything
-    BackupUnchecked, \* Sanity variant: backup keys move tokens without the service's check
+    BackupUnchecked, \* Sanity variant: backup keys move tokens without a stranded proof
     HolderKind,      \* "honest", "lost" or "dishonest"
     Expiry,          \* Last epoch in which the ticket may receive or pay anyone but the swapper
     Sync,            \* Payee sync deadline, in epochs
-    SoftExpiry,      \* Soft-expiry epochs; recovery opens at Expiry + SoftExpiry
+    SoftExpiry,      \* Soft-expiry epochs, counted from EarlierExpiry
     Close,           \* The ticket closes then
-    SoftExpiryRule,  \* Whether later payees refuse tokens past their soft-expiry deadline
+    SoftExpiryRule,  \* Whether later payees apply the soft-expiry rule
+    FirstPayeeRule,  \* Whether the first payee applies the soft-expiry rule
+    RefuseAtDeadline, \* Whether payees also refuse a soft-expiry deadline equal to their sync deadline
+    EarlierExpiry,   \* Earliest expiry of any ticket in the tokens' history
+    Stale,           \* Epochs a seen root may lag: a payment dated by Expiry is made by Expiry + Stale
+    SchemaRecovery,  \* Whether the schema allows recovery without its hardware
     MaxTime          \* Bound on time
 
 ASSUME Stranded \subseteq Toks
 ASSUME HolderKind \in {"honest", "lost", "dishonest"}
+ASSUME EarlierExpiry <= Expiry
 
 VARIABLES
     now,        \* Current epoch
@@ -74,6 +89,13 @@ Enforced == SchemaTicket /\ ~BrokenHW
 \* The holder may make o's transfer key sign again: only if nobody stops it.
 MaySignAgain(o) == ~HasRecord /\ ~Enforced
 
+\* The tokens' soft-expiry deadline; recovery opens at it.
+SoftDeadline == EarlierExpiry + SoftExpiry
+
+\* A payee paid now accepts under the soft-expiry rule.
+RuleAccepts ==
+    IF RefuseAtDeadline THEN now + Sync < SoftDeadline ELSE now + Sync <= SoftDeadline
+
 Init ==
     /\ now = 0
     /\ spends = {}
@@ -92,12 +114,18 @@ Tick ==
     /\ now' = now + 1
     /\ UNCHANGED <<spends, recorded, moved, relays, lost>>
 
-\* A payment before expiry, under o's transfer key. (A stranded token may have
-\* been paid in the same transfer tree as the token that used its key.)
+\* A payment dated by expiry, under o's transfer key, to a first payee who
+\* applies the soft-expiry rule if FirstPayeeRule. (A stranded token may have
+\* been paid in the same transfer tree as the token that used its key.) An
+\* honest holder never pays a token it moved; schema hardware refuses a key
+\* that signed.
 Spend(o) ==
     /\ ~lost
-    /\ now <= Expiry
+    /\ now <= Expiry + Stale
+    /\ FirstPayeeRule => RuleAccepts
     /\ o \notin Paid
+    /\ o \in MovedToks => MaySignAgain(o)
+    /\ o \notin Gone \/ ~HasRecord
     /\ \E syncs \in BOOLEAN :
          spends' = spends \cup {[o |-> o, made |-> now, syncs |-> syncs]}
     /\ UNCHANGED <<now, recorded, moved, relays, lost>>
@@ -108,14 +136,16 @@ Relay(o) ==
     /\ \E s \in spends : s.o = o /\ ~s.syncs
     /\ ~\E r \in relays : r.o = o
     /\ o \notin Gone
-    /\ SoftExpiryRule => now + Sync < Expiry + SoftExpiry
+    /\ SoftExpiryRule => RuleAccepts
     /\ relays' = relays \cup {[o |-> o, at |-> now]}
     /\ UNCHANGED <<now, spends, recorded, moved, lost>>
 
-\* The payee or a later payee syncs, or the holder submits; the tokenmap
-\* records it if the token has no recorded entry from that point.
+\* The payee or a later payee syncs, or the holder submits; until the
+\* ticket closes, the tokenmap records it if the token has no recorded entry
+\* from that point.
 Record(s) ==
     /\ s \in spends
+    /\ now <= Close
     /\ s.syncs \/ HasRecord \/ \E r \in relays : r.o = s.o
     /\ s.o \notin Gone
     /\ recorded' = recorded \cup {s.o}
@@ -138,12 +168,11 @@ Leftover(o) ==
     /\ moved' = moved \cup {[o |-> o, how |-> "leftover"]}
     /\ UNCHANGED <<now, spends, recorded, relays, lost>>
 
-\* A stranded token moves with a backup key; under a schema whose hardware
-\* signs each key once, only with its service's approval, given if the token
-\* was never paid out from that point. An honest holder moves only tokens it
-\* never paid out.
+\* A stranded token moves with a backup key, at any time until the ticket
+\* closes, with its stranded proof, which on hardware that signs each key
+\* once shows the token was never paid out from that point. An honest holder moves only tokens it never paid out.
 Backup(o) ==
-    /\ now > Expiry /\ now <= Close
+    /\ now <= Close
     /\ ~lost
     /\ o \in Stranded
     /\ o \notin Gone
@@ -153,10 +182,11 @@ Backup(o) ==
     /\ UNCHANGED <<now, spends, recorded, relays, lost>>
 
 \* A recovery ticket moves a lost device's ticket's tokens (or a dishonest
-\* holder claims to be one), from Expiry + SoftExpiry, default schema only.
+\* holder claims to be one), from the soft-expiry deadline; a schema
+\* ticket's only if its schema allows recovery.
 Recover(o) ==
-    /\ ~SchemaTicket
-    /\ now >= Expiry + SoftExpiry /\ now <= Close
+    /\ SchemaTicket => SchemaRecovery
+    /\ now >= SoftDeadline /\ now <= Close
     /\ lost \/ HolderKind = "dishonest"
     /\ o \notin Gone
     /\ moved' = moved \cup {[o |-> o, how |-> "recovery"]}
@@ -215,6 +245,12 @@ RecoveryNeverDisplacesSynced ==
 \* (settled by restitution).
 ForkIsDoubleSpendOrRecovery ==
     \A m \in moved : m.o \in Paid => (HolderKind = "dishonest" \/ m.how = "recovery")
+
+\* On a schema ticket with genuine hardware no payee, synced or not, is
+\* displaced. Expected to FAIL with SchemaRecovery: a schema that allows
+\* recovery gives detection, not prevention.
+SchemaPayeeKeeps ==
+    Enforced => Paid \cap MovedToks = {}
 
 \* Sanity, expected to FAIL with HolderKind = "lost": a recovery forks a
 \* token whose payee never synced.

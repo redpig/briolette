@@ -19,11 +19,12 @@
  * doesn't accept.
  *
  * SealerVerifies = FALSE is a sanity variant in which the epoch signer seals
- * blind.
+ * blind; CheckSealed = FALSE one in which a payee accepts without checking
+ * that the shard's head extends the newest sealed head it holds.
  *
  * Shards: a token's whole history lives in one shard, so one shard is enough
- * for which entry is first from a point. Sealing across shards, the ticket
- * map and the destination index aren't modelled.
+ * for which entry is first from a point. Sealing across shards and the
+ * destination index aren't modelled.
  *)
 EXTENDS Naturals, Sequences, FiniteSets
 
@@ -31,6 +32,7 @@ CONSTANTS
     Payees,          \* Payees, each submitting one entry
     Honest,          \* Whether the shard follows the rules
     SealerVerifies,  \* Whether the epoch signer checks before sealing
+    CheckSealed,     \* Whether a payee checks that its head extends the newest sealed head
     MaxSigned        \* Bound on signed heads
 
 Ents == {"a", "b", "c"}
@@ -49,7 +51,7 @@ VARIABLES
     signed,     \* Heads the shard has signed
     sealed,     \* The last head the epoch signer sealed
     submitted,  \* Submissions <<payee, entry>>
-    acc         \* Online acceptances [x, e, h]
+    acc         \* Online acceptances [x, e, h, s]: payee, entry, signed head, newest sealed head then
 
 vars == <<signed, sealed, submitted, acc>>
 
@@ -80,11 +82,11 @@ Sign(h) ==
 \* from its point and extends the newest sealed head it holds.
 Accept(x, h) ==
     /\ h \in signed
-    /\ Prefix(sealed, h)
+    /\ CheckSealed => Prefix(sealed, h)
     /\ ~\E a \in acc : a.x = x
     /\ \E s \in submitted :
          /\ s[1] = x /\ FirstIn(s[2], h)
-         /\ acc' = acc \cup {[x |-> x, e |-> s[2], h |-> h]}
+         /\ acc' = acc \cup {[x |-> x, e |-> s[2], h |-> h, s |-> sealed]}
     /\ UNCHANGED <<signed, sealed, submitted>>
 
 Seal(h) ==
@@ -118,12 +120,16 @@ HonestNoProof == Honest => ~Proof
 \* holds two entries from one point. (This follows from heads being
 \* sequences; what the model checks is that it holds for every behaviour of
 \* a lying shard.)
-
-\* A payee never accepts an entry whose rival is already first in the
-\* sealed log.
-NeverAcceptAgainstSealed ==
-    \A a \in acc : ~RivalFirst(a.e, a.h)
 PayeeHoldsProof ==
     \A a \in acc : RivalFirst(a.e, sealed) => (~Consistent(a.h, sealed) \/ ~OnePerPoint(a.h))
+
+\* A payee never accepts an entry whose rival the newest sealed head it holds
+\* already has first from its point. Expected to FAIL without CheckSealed.
+NotLostAtAccept == \A a \in acc : ~RivalFirst(a.e, a.s)
+
+\* An honest shard never displaces a payee that accepted: its entry stays
+\* first from its point in the shard's latest head and in the sealed log.
+HonestNeverDisplaces ==
+    Honest => \A a \in acc : ~RivalFirst(a.e, sealed) /\ FirstIn(a.e, Latest)
 
 =============================================================================

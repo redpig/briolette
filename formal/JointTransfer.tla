@@ -1,98 +1,158 @@
 --------------------------- MODULE JointTransfer ---------------------------
 (*
- * A joint transfer in the Briolette v2 core design: an atomic exchange.
+ * A joint transfer in the Briolette v2 core design: an atomic exchange, in
+ * one tokenmap shard (JointShards.tla models a joint tree across shards).
  *
- * Two parties each hold one token, a and b, on their own ticket. A joint
- * transfer is one transfer tree holding both entries, a to party B and b to
- * party A; each party's selected key signs the same root. It counts only if
- * both signatures are present and the tokenmap records the whole tree by its
- * Deadline. Once the deadline has passed unrecorded, the joint transfer is
- * void, and each party moves its token on with a backup key (to the
- * swapper, or anywhere its schema allows), so its transfer key, having
- * signed only the void root, never signs again.
+ * Party A puts the tokens ToksA into one joint transfer tree and party B the
+ * tokens ToksB. Each token's selected transfer key signs the joint root
+ * (SignJoint). The tree counts only if every key signed and the tokenmap
+ * records the whole tree by Deadline (RecordJoint): all of its entries, or
+ * none. The log records the first entry from each token's point: the joint
+ * entry, an entry spending the token elsewhere, or a backup entry.
  *
- * A dishonest party (Dishonest) may also sign its token's key over a second
- * root, spending the token elsewhere: an ordinary double spend.
+ * Once the deadline passes unrecorded, the joint transfer is void, and each
+ * party moves its tokens on with backup keys (SignBackup), until its ticket
+ * closes (CloseA, CloseB). An honest party, and genuine schema hardware
+ * (SchemaP), move a token with a backup key only once the deadline has
+ * passed with the tree unrecorded and the token's transfer key signed
+ * nothing else. The tokenmap records a backup entry only with its stranded
+ * proof, the void joint root: after the deadline, with the tree unrecorded.
  *
- * Unit = FALSE is a sanity variant in which the tokenmap records each half
- * on its own, as soon as its signature is present.
+ * A dishonest party (Dishonest) signs anything its hardware lets it: its
+ * transfer key over another root (SignOther), a backup entry at any time,
+ * and, as the recipient of the other party's joint entries, pays them on
+ * offline (Onward). Schema hardware never lets a transfer key sign two roots.
+ *
+ * The design's rules, each with a constant that switches it off for a
+ * sanity variant:
+ *   JointMarked          a joint entry's keys sign a marked, dated message,
+ *                        so a joint entry never passes as an ordinary one.
+ *                        Without it, a dishonest recipient submits one entry
+ *                        of the joint tree alone, as an ordinary transfer
+ *                        (RecordAlone).
+ *   PayeeChecksRecorded  a payee accepts a joint entry only with proof it was
+ *                        recorded by its deadline.
+ *   VoidIsNoEntry        a void joint entry counts as no entry, for evidence:
+ *                        a void joint entry and a backup entry signed after
+ *                        the deadline are not a fork.
+ * A joint deadline falls before every signing ticket closes; CloseA or
+ * CloseB at or before Deadline is a sanity variant.
  *)
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS
-    Dishonest,  \* Parties ("A", "B") that may sign their key twice
-    Deadline,   \* Last epoch in which the joint tree may be recorded
-    Unit,       \* Whether the tokenmap records the tree only as a unit
-    MaxTime
+    ToksA, ToksB,        \* Tokens each party puts into the joint tree
+    Dishonest,           \* Parties that sign anything their hardware lets them
+    SchemaP,             \* Parties whose ticket is under a schema with genuine hardware
+    Deadline,            \* Last epoch in which the joint tree may be recorded
+    MaxTime,             \* Bound on time
+    CloseA, CloseB,      \* Each party's ticket closes then: no backup move after it
+    JointMarked,         \* Joint entries sign a marked, dated message
+    PayeeChecksRecorded, \* A payee accepts a joint entry only with proof it was recorded by its deadline
+    VoidIsNoEntry        \* A void joint entry counts as no entry, for evidence
 
 Parties == {"A", "B"}
-Tok(p) == IF p = "A" THEN "a" ELSE "b"
+Toks == ToksA \cup ToksB
+Owner(t) == IF t \in ToksA THEN "A" ELSE "B"
 Other(p) == IF p = "A" THEN "B" ELSE "A"
+Close(p) == IF p = "A" THEN CloseA ELSE CloseB
+Enforced(p) == p \in SchemaP
 
 VARIABLES
-    now,
-    signed,     \* Parties whose key signed the joint root
-    recorded,   \* Parties whose half of the joint tree is recorded
-    elsewhere,  \* Parties whose token's key also signed another root
-    backup      \* Parties that moved their token on with a backup key
+    now,     \* Current epoch
+    jsig,    \* Tokens whose selected transfer key signed the joint root
+    osig,    \* Tokens whose selected transfer key signed another root (spent elsewhere)
+    bsig,    \* Tokens with a signed backup entry
+    bearly,  \* Tokens whose backup entry was signed by the deadline
+    log,     \* The first recorded entry from each token's point: "none", "joint", "other" or "backup"
+    onward   \* Tokens the joint recipient paid on, offline, to a payee who accepted
 
-vars == <<now, signed, recorded, elsewhere, backup>>
+vars == <<now, jsig, osig, bsig, bearly, log, onward>>
 
 Init ==
-    /\ now = 0 /\ signed = {} /\ recorded = {} /\ elsewhere = {} /\ backup = {}
+    /\ now = 0
+    /\ jsig = {} /\ osig = {} /\ bsig = {} /\ bearly = {} /\ onward = {}
+    /\ log = [t \in Toks |-> "none"]
 
 Tick ==
     /\ now < MaxTime
     /\ now' = now + 1
-    /\ UNCHANGED <<signed, recorded, elsewhere, backup>>
+    /\ UNCHANGED <<jsig, osig, bsig, bearly, log, onward>>
 
-\* A party signs the joint root, while the exchange is still open.
-Sign(p) ==
-    /\ p \notin signed /\ p \notin backup
-    /\ now <= Deadline
-    /\ p \notin elsewhere \/ p \in Dishonest
-    /\ signed' = signed \cup {p}
-    /\ UNCHANGED <<now, recorded, elsewhere, backup>>
+JointRecorded == \A t \in Toks : log[t] = "joint"
 
-\* The tokenmap records the joint tree: both halves at once, by the
-\* deadline, and only with both signatures (or, without Unit, each half as
-\* soon as it is signed).
-RecordUnit ==
-    /\ Unit
-    /\ recorded = {}
-    /\ now <= Deadline
-    /\ signed = Parties
-    /\ recorded' = Parties
-    /\ UNCHANGED <<now, signed, elsewhere, backup>>
+\* t's selected transfer key signs the joint root, by the deadline. An honest
+\* party, and schema hardware, refuse a key that signed another root; an
+\* honest party also refuses a token it moved with a backup key.
+SignJoint(t) ==
+    /\ t \notin jsig /\ now <= Deadline
+    /\ (Owner(t) \notin Dishonest \/ Enforced(Owner(t))) => t \notin osig
+    /\ Owner(t) \notin Dishonest => t \notin bsig
+    /\ jsig' = jsig \cup {t}
+    /\ UNCHANGED <<now, osig, bsig, bearly, log, onward>>
 
-RecordHalf(p) ==
-    /\ ~Unit
-    /\ p \in signed /\ p \notin recorded
-    /\ now <= Deadline
-    /\ recorded' = recorded \cup {p}
-    /\ UNCHANGED <<now, signed, elsewhere, backup>>
+\* A dishonest party spends t elsewhere: its transfer key signs another root.
+SignOther(t) ==
+    /\ Owner(t) \in Dishonest /\ t \notin osig
+    /\ Enforced(Owner(t)) => t \notin jsig
+    /\ osig' = osig \cup {t}
+    /\ UNCHANGED <<now, jsig, bsig, bearly, log, onward>>
 
-\* A dishonest party signs its token's key over another root: a second
-\* signature by that key.
-SpendElsewhere(p) ==
-    /\ p \in Dishonest
-    /\ p \notin elsewhere
-    /\ elsewhere' = elsewhere \cup {p}
-    /\ UNCHANGED <<now, signed, recorded, backup>>
+\* A backup entry for t, until its ticket closes. An honest party, and
+\* schema hardware, wait for the deadline to pass with the tree
+\* unrecorded; a dishonest default-schema party signs when it likes.
+SignBackup(t) ==
+    /\ t \notin bsig /\ now <= Close(Owner(t))
+    /\ (Owner(t) \notin Dishonest \/ Enforced(Owner(t))) =>
+          (now > Deadline /\ t \in jsig /\ log[t] # "joint" /\ t \notin osig)
+    /\ bsig' = bsig \cup {t}
+    /\ bearly' = IF now <= Deadline THEN bearly \cup {t} ELSE bearly
+    /\ UNCHANGED <<now, jsig, osig, log, onward>>
 
-\* Once the deadline has passed with the joint tree unrecorded, a party
-\* moves its token on with a backup key.
-Backup(p) ==
+\* The tokenmap records the joint tree as a unit: every key signed, by the
+\* deadline, and no entry from any of its points recorded.
+RecordJoint ==
+    /\ now <= Deadline /\ jsig = Toks
+    /\ \A t \in Toks : log[t] = "none"
+    /\ log' = [t \in Toks |-> "joint"]
+    /\ UNCHANGED <<now, jsig, osig, bsig, bearly, onward>>
+
+\* Without the mark, a dishonest recipient submits one signed entry of the
+\* joint tree, with its path, as an ordinary transfer.
+RecordAlone(t) ==
+    /\ ~JointMarked
+    /\ Other(Owner(t)) \in Dishonest
+    /\ t \in jsig /\ log[t] = "none"
+    /\ log' = [log EXCEPT ![t] = "joint"]
+    /\ UNCHANGED <<now, jsig, osig, bsig, bearly, onward>>
+
+RecordOther(t) ==
+    /\ t \in osig /\ log[t] = "none"
+    /\ log' = [log EXCEPT ![t] = "other"]
+    /\ UNCHANGED <<now, jsig, osig, bsig, bearly, onward>>
+
+\* Only with its stranded proof: the deadline passed with the tree unrecorded.
+RecordBackup(t) ==
+    /\ t \in bsig /\ log[t] = "none"
     /\ now > Deadline
-    /\ p \notin recorded
-    /\ p \notin backup
-    /\ backup' = backup \cup {p}
-    /\ UNCHANGED <<now, signed, recorded, elsewhere>>
+    /\ log' = [log EXCEPT ![t] = "backup"]
+    /\ UNCHANGED <<now, jsig, osig, bsig, bearly, onward>>
+
+\* The dishonest recipient of t's joint entry pays t on, offline. The payee
+\* accepts the joint entry only with proof it was recorded.
+Onward(t) ==
+    /\ Other(Owner(t)) \in Dishonest
+    /\ t \in jsig /\ t \notin onward
+    /\ (JointMarked /\ PayeeChecksRecorded) => log[t] = "joint"
+    /\ onward' = onward \cup {t}
+    /\ UNCHANGED <<now, jsig, osig, bsig, bearly, log>>
 
 Next ==
     \/ Tick
-    \/ RecordUnit
-    \/ \E p \in Parties : Sign(p) \/ RecordHalf(p) \/ SpendElsewhere(p) \/ Backup(p)
+    \/ RecordJoint
+    \/ \E t \in Toks :
+         \/ SignJoint(t) \/ SignOther(t) \/ SignBackup(t)
+         \/ RecordAlone(t) \/ RecordOther(t) \/ RecordBackup(t) \/ Onward(t)
 
 Spec == Init /\ [][Next]_vars
 
@@ -100,25 +160,52 @@ Spec == Init /\ [][Next]_vars
 \* Properties
 \* -----------------------------------------------------------------------
 
-\* All or nothing: either both halves are recorded or neither is.
-Atomic == recorded = {} \/ recorded = Parties
+JointOf(p) == {t \in Toks : Owner(t) = p}
 
-\* No party gives its token without receiving the other's.
-NoTheft == \A p \in Parties : p \in recorded => Other(p) \in recorded
+\* All or nothing: if any joint entry is recorded, the whole tree is.
+Atomic == (\E t \in Toks : log[t] = "joint") => JointRecorded
 
-\* No burn: once the deadline has passed with its half unrecorded, a party
-\* can always move its token on with a backup key, and an honest party's
-\* transfer key never signs twice.
+\* An honest party whose tokens moved in the joint transfer received the
+\* other party's.
+NoTheft ==
+    \A p \in Parties \ Dishonest :
+        (\E t \in JointOf(p) : log[t] = "joint") =>
+            \A u \in JointOf(Other(p)) : log[u] = "joint"
+
+\* No burn: an honest party whose joint transfer is void can still move
+\* each of its tokens with a backup key.
 NoBurn ==
-    /\ \A p \in Parties :
-         (now > Deadline /\ p \notin recorded) => (p \in backup \/ ENABLED Backup(p))
-    /\ \A p \in Parties \ Dishonest : p \notin elsewhere
+    \A t \in Toks :
+        (/\ Owner(t) \notin Dishonest /\ now > Deadline
+         /\ t \in jsig /\ log[t] = "none" /\ t \notin bsig)
+            => ENABLED SignBackup(t)
 
-\* Every second signature by a party's key is that party's own double spend.
-CheatIsEvidence == \A p \in elsewhere : p \in Dishonest
+\* An honest party's backup entry is never beaten by another entry.
+BackupWins ==
+    \A t \in Toks : (Owner(t) \notin Dishonest /\ t \in bsig) => log[t] \in {"none", "backup"}
 
-\* A token is never both recorded in the joint transfer and moved on with a
-\* backup key.
-NoDoubleMove == recorded \cap backup = {}
+\* The joint transfer is void for t: the deadline passed with t's joint
+\* entry unrecorded.
+VoidJoint(t) == now > Deadline /\ log[t] # "joint"
+
+\* Evidence against t's owner: two signed entries from t's point. A void
+\* joint entry counts as no entry, unless the backup entry was signed while
+\* the joint tree could still be recorded.
+Evidence(t) ==
+    \/ t \in jsig /\ t \in osig
+    \/ t \in osig /\ t \in bsig
+    \/ t \in jsig /\ t \in bsig /\ (VoidIsNoEntry => (~VoidJoint(t) \/ t \in bearly))
+
+\* No evidence against an honest party.
+NoFraming == \A t \in Toks : Evidence(t) => Owner(t) \in Dishonest
+
+\* On schema hardware no token has two entries.
+SchemaNoFork ==
+    \A t \in Toks : Enforced(Owner(t)) =>
+        /\ ~(t \in jsig /\ t \in osig)
+        /\ ~(t \in bsig /\ log[t] = "joint")
+
+\* An onward payee whose joint entry lost holds evidence against somebody.
+OnwardSafe == \A t \in onward : log[t] \in {"backup", "other"} => Evidence(t)
 
 =============================================================================

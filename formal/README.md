@@ -19,11 +19,12 @@ Or use the VS Code TLA+ extension for an integrated experience.
 | Token Lifecycle | `TokenLifecycle.tla` | `src/mint/src/server.rs`, `src/wallet/src/lib.rs` | Value conservation, split correctness, unique ownership, history bounds |
 | Gossip Convergence | `GossipConvergence.tla` | `src/simulation/briolettesim/src/main.rs`, `src/receiver/src/server.rs` | Epoch monotonicity, bounded convergence (diameter), eventual convergence |
 | P2P Transaction | `P2PTransaction.tla` | `src/receiver/src/server.rs` | Valid state transitions, amount matching, peer binding, at-most-once completion, every transaction completes or times out |
-| Expiry (v2) | `Expiry.tla` | the v2 core design (not yet in code) | Ticket expiry, leftovers and recovery: leftovers move under the same key as any payment, so a fork is a double spend by a dishonest holder; backup keys never move a token that was paid out; an honest holder never forks; a schema ticket with genuine hardware never has a token both paid out and moved by its holder; a payee who synced in time, or a later payee in an offline chain under the soft-expiry rule, is never displaced by recovery |
-| Core transfers (v2) | `CoreSpend.tla` | the v2 core design (not yet in code) | Tokens with histories; each entry signed by the key its point selects, with one-level or multi-level key trees, on tickets under the default schema or a schema whose hardware signs each key once: every fork is a key, or an upper key, signing twice; no framing; nothing transferred under a key that signed once, outside an exposed subtree, becomes forgeable; supply conservation, also along the recorded history; schema tickets never forked on genuine hardware; a recorded entry never loses, and a run of schema hops from a minted token or checkpoint never loses |
-| Restricted tokens (v2) | `Restricted.tla` | the v2 core design (not yet in code) | Any entry proposed, the verifier's rules applied: value conserved, restricted value only enters through the issuer's issuing tickets and leaves through its enrolled payees (RestrictedAccounted; the other invariants restate the rules) |
-| Log shard (v2) | `Log.tla` | the v2 core design (not yet in code) | One tokenmap shard that may lie, with signed heads and an honest epoch signer: the sealed log holds one entry per point, an honest shard is never proven against, and every online payee a lying shard displaces holds proof from its own signed head |
-| Joint transfer (v2) | `JointTransfer.tla` | the v2 core design (not yet in code) | An atomic exchange between two parties: both halves recorded or neither, no party gives without receiving, nobody's tokens burned when a deadline passes, and a party that also spends elsewhere is the one whose key signed twice |
+| Expiry (v2) | `Expiry.tla` | the v2 core design (not yet in code) | Ticket expiry, leftovers and recovery: leftovers move under the same key as any payment, so a fork is a double spend by a dishonest holder; backup keys, at any time until the ticket closes, never move a token that was paid out; an honest holder never forks; a schema ticket with genuine hardware never has a token both paid out and moved by its holder, nor any payee displaced unless its schema allows recovery; with an earlier-expiring ticket in the history and seen roots that lag, a payee who synced in time, or a later payee in an offline chain, is never displaced by recovery, under the soft-expiry rule applied by every payee and refusing a deadline at or before the sync deadline |
+| Core transfers (v2) | `CoreSpend.tla` | the v2 core design (not yet in code) | Tokens with histories; each entry signed by the key its point selects, with one-level or multi-level key trees, on tickets under the default schema or a schema whose hardware signs each key once, and backup keys that move stranded points to the swapper: every fork is a key, or an upper key, signing twice, or a fork with a backup entry; no framing; nothing transferred under a transfer key that signed once, outside an exposed subtree, becomes forgeable, also by a backup key that signed twice, since a backup entry counts only with its stranded proof; supply conservation, also along the recorded history; schema tickets never forked on genuine hardware; a recorded entry never loses, and a run of schema hops from a minted token or checkpoint never loses |
+| Restricted tokens (v2) | `Restricted.tla` | the v2 core design (not yet in code) | Any entry proposed, the verifier's rules applied: value conserved, restricted value only enters through the issuer's issuing tickets and leaves through its enrolled payees (RestrictedAccounted), and splitting before unencumbering never lowers the fee (FeeFloor); the other invariants restate the rules |
+| Log shard (v2) | `Log.tla` | the v2 core design (not yet in code) | One tokenmap shard that may lie, with signed heads and an honest epoch signer: the sealed log holds one entry per point, an honest shard is never proven against and never displaces a payee that accepted, a payee that checks the sealed head never accepts an entry already lost in it, and every online payee a lying shard displaces holds proof from its own signed head |
+| Joint transfer (v2) | `JointTransfer.tla` | the v2 core design (not yet in code) | An atomic exchange between two parties, each with tokens in one joint transfer tree, in one shard, with dishonest parties and schema tickets: the tree recorded whole or not at all, no honest party gives without receiving, nobody's tokens burned when the deadline passes, a backup entry recorded only with its stranded proof (the void joint root) and an honest party's never beaten, no evidence against an honest party (a void joint entry counts as no entry), no fork on schema hardware, and an onward payee of a joint entry that loses holds evidence |
+| Joint shards (v2) | `JointShards.tla` | the v2 core design (not yet in code) | A joint transfer tree across two shards: a ready shard locks its points until the coordinating shard's sealed head settles the tree, voidness is judged from that head, and the epoch signer refuses a tree recorded late, so the tree is never half moved and an honest party never signs a backup entry beside a recorded joint entry |
 
 ## Running TLC
 
@@ -49,32 +50,57 @@ java -jar tla2tools.jar -config P2PTransaction.cfg P2PTransaction.tla
 
 # Some invariants restate a rule of the model rather than derive from it:
 # EntriesSignedBySelectedKey, KeysOnce, RecordedSafe; in Expiry.tla,
-# LeftoverForkIsDoubleSpend, BackupNeverForks, NoFreeMoney and HonestNoFork,
-# which follow from the move guards and the clock (SyncedPayeeSafe and
-# RecoveryNeverDisplacesSynced are derived); in Log.tla, SealedSound,
-# HonestNoProof and PayeeHoldsProof; and in Restricted.tla all but
-# RestrictedAccounted. EarlierTransfersSafe has
-# content only with multi-level trees (CoreSpendUpper) or in the
+# LeftoverForkIsDoubleSpend, BackupNeverForks, NoFreeMoney, SchemaPayeeKeeps
+# and HonestNoFork, which follow from the move guards and the clock
+# (SyncedPayeeSafe and RecoveryNeverDisplacesSynced are derived); in Log.tla,
+# SealedSound, HonestNoProof and PayeeHoldsProof, and NotLostAtAccept, which
+# follows from the payee's check of the sealed head; in JointTransfer.tla,
+# Atomic and SchemaNoFork, which follow from the tokenmap recording the tree
+# as a unit and from the schema hardware's guards, and NoBurn, which holds
+# while the ticket is open; and in Restricted.tla all but RestrictedAccounted
+# and FeeFloor. EarlierTransfersSafe has content only with multi-level trees
+# (CoreSpendUpper), with backup keys (CoreSpendBackup) or in the
 # HolderSelects variant.
 
 # Check v2 ticket expiry, leftovers and recovery, on default-schema and schema
 # tickets, with a holder that keeps its record, one that may lose its device,
-# and a dishonest one. Expected to fail:
+# and a dishonest one; with an earlier-expiring ticket in the tokens'
+# history; with seen roots that lag an epoch, with the soft-expiry rule on
+# every payee, or without it on the first payee but a longer SoftExpiry
+for c in "" Lost Dishonest Schema SchemaLost Earlier Stale StaleLonger; do
+  java -jar tla2tools.jar -deadlock -config Expiry$c.cfg Expiry.tla
+done
+# Expected to fail:
 #   ExpiryBackupUnchecked: NoFreeMoney (a schema ticket's backup keys moving
-#     without its redemption service's check move a token that was paid out)
+#     without a stranded proof move a token that was paid out)
 #   ExpirySchemaBroken: NoFreeMoney (broken schema hardware)
-#   ExpiryShortLost: SyncedPayeeSafe (SoftExpiry no longer than the sync deadline)
+#   ExpiryShortLost: SyncedPayeeSafe (without the soft-expiry rule on the
+#     first payee, a SoftExpiry no longer than the sync deadline lets
+#     recovery displace a payee who synced in time)
 #   ExpiryLostFork: NoForkEver (recovery forks a token whose payee never synced)
-#   ExpiryLateChain: RecoveryNeverDisplacesSynced (without the soft-expiry rule,
-#     recovery beats a later payee in an offline chain that synced in time)
-for c in "" Lost Dishonest Schema SchemaLost BackupUnchecked SchemaBroken ShortLost LostFork LateChain; do
+#   ExpiryLateChain: RecoveryNeverDisplacesSynced (without the soft-expiry rule
+#     on later payees, recovery beats a later payee in an offline chain that
+#     synced in time)
+#   ExpiryEarlierNoFirstRule: SyncedPayeeSafe (an earlier-expiring ticket in
+#     the history brings the soft-expiry deadline forward, and a first payee
+#     that doesn't apply the rule is displaced although it synced in time)
+#   ExpiryStaleNoFirstRule: SyncedPayeeSafe (a payment made after expiry on
+#     a stale seen root, to a first payee that doesn't apply the rule, is
+#     displaced although it synced in time)
+#   ExpiryBoundary: RecoveryNeverDisplacesSynced (payees accepting a
+#     soft-expiry deadline equal to their sync deadline lose to recovery,
+#     which opens at the deadline)
+#   ExpirySchemaRecovery: SchemaPayeeKeeps (a schema that allows recovery
+#     gives detection, not prevention)
+for c in BackupUnchecked SchemaBroken ShortLost LostFork LateChain EarlierNoFirstRule StaleNoFirstRule Boundary SchemaRecovery; do
   java -jar tla2tools.jar -deadlock -config Expiry$c.cfg Expiry.tla
 done
 
 # Check v2 core transfers: honest holders; a dishonest default-schema holder
 # (with and without the log); a dishonest holder of a schema ticket; broken
-# schema hardware; splits; multi-level key trees
-for c in "" Dishonest DishonestLog SchemaDishonest Broken Splits Upper; do
+# schema hardware; splits; multi-level key trees; backup keys with the
+# stranded-proof rule
+for c in "" Dishonest DishonestLog SchemaDishonest Broken Splits Upper Backup; do
   java -jar tla2tools.jar -workers auto -deadlock -config CoreSpend$c.cfg CoreSpend.tla
 done
 # Expected to fail:
@@ -88,21 +114,50 @@ done
 #     holds two entries from one point under one signature)
 #   CoreSpendUpperLeaf: EarlierTransfersSafeLeafOnly (under an upper key that
 #     signed twice, a forger forks a point whose own key signed once)
-for c in Sanity Launder HolderSelects Claim4 Unkeyed UpperLeaf; do
+#   CoreSpendBackupUnproven: EarlierTransfersSafe (without the stranded-proof
+#     rule, a backup key that signed twice forks a point the holder paid out
+#     under a transfer key that signed once)
+for c in Sanity Launder HolderSelects Claim4 Unkeyed UpperLeaf BackupUnproven; do
   java -jar tla2tools.jar -workers auto -deadlock -config CoreSpend$c.cfg CoreSpend.tla
 done
 
 # Check a v2 tokenmap shard: honest, and lying (LogLying takes a few
-# minutes). LogBlindSeal is expected to violate SealedSound (an epoch signer
-# that seals without checking)
-for c in "" Lying BlindSeal; do
+# minutes). Expected to fail:
+#   LogBlindSeal: SealedSound (an epoch signer that seals without checking)
+#   LogNoSealedCheck: NotLostAtAccept (a payee that doesn't check the sealed
+#     head accepts an entry whose rival the sealed log already holds first)
+for c in "" Lying BlindSeal NoSealedCheck; do
   java -jar tla2tools.jar -workers auto -deadlock -config Log$c.cfg Log.tla
 done
 
-# Check a v2 joint transfer. JointTransferHalves is expected to violate
-# NoTheft (a tokenmap that records each half on its own)
-for c in "" Dishonest Halves; do
+# Check a v2 joint transfer in one shard: honest parties; a dishonest party;
+# a dishonest party on a schema ticket; both parties dishonest
+for c in "" Dishonest SchemaDishonest BothDishonest; do
   java -jar tla2tools.jar -deadlock -config JointTransfer$c.cfg JointTransfer.tla
+done
+# Expected to fail:
+#   JointTransferNaiveEvidence: NoFraming (counting a void joint entry as an
+#     entry makes an honest abort look like a double spend)
+#   JointTransferUnmarked: NoTheft (a joint entry signed over the plain
+#     message is recorded alone, as an ordinary transfer)
+#   JointTransferNoPayeeCheck: OnwardSafe (a payee that accepts a joint entry
+#     without proof it was recorded loses with no evidence)
+#   JointTransferCloseEarly: NoBurn (a ticket that closes at the joint
+#     deadline can't move its token with a backup key)
+for c in NaiveEvidence Unmarked NoPayeeCheck CloseEarly; do
+  java -jar tla2tools.jar -deadlock -config JointTransfer$c.cfg JointTransfer.tla
+done
+
+# Check a v2 joint transfer tree across two shards: honest parties, and a
+# dishonest party. Expected to fail:
+#   JointShardsNoLock: Atomic (a shard that said ready records a rival entry
+#     while the coordinating shard records the tree)
+#   JointShardsLagging: NoFraming (a party judging voidness from its own
+#     token's shard, which lags, signs a backup entry beside the recorded tree)
+#   JointShardsLate: NoFraming (the epoch signer seals a tree recorded after
+#     its deadline, after an honest party moved its token on)
+for c in "" Dishonest NoLock Lagging Late; do
+  java -jar tla2tools.jar -deadlock -config JointShards$c.cfg JointShards.tla
 done
 
 # Check v2 restricted tokens; RestrictedNoFee is expected to violate FeesPaid
