@@ -10,12 +10,13 @@
  * identity, as in v1, and has its own point, from the splitting entry and
  * its position. A point is <<token, entry, position>>.
  *
- * Key selection. A point selects one key index of its holder's ticket,
- * H(token identity, point) mod N. The model draws that index
- * nondeterministically when the entry is made (so every collision is
- * explored), except that an honest interactive recipient uses its nonce to
- * steer it away from indices it has already used. The entry that extends a
- * point is signed by the key that point selects. Entries made together form
+ * Key assignment. The entry that creates a point names the key index of its
+ * holder's ticket that will sign the token's next entry. An honest
+ * interactive recipient assigns an index it has neither used nor assigned to
+ * another token it holds; a payment with no reply (to a static ticket, or to
+ * a dishonest recipient) falls back to H(point) mod N, which the model draws
+ * nondeterministically so every collision is explored. The entry that
+ * extends a point is signed by the key assigned to it. Entries made together form
  * one transfer tree, and each key involved signs the tree's root once. The
  * tree is keyed by point, so it holds at most one entry from each point.
  *
@@ -124,11 +125,11 @@ SetSum(S) == IF S = {} THEN 0
 RECURSIVE AncOrSelf(_)
 AncOrSelf(p) == IF Info(p).parent = None THEN {p} ELSE {p} \cup AncOrSelf(Info(p).parent)
 
-\* Key indices a new point bound to d may select: an honest interactive
-\* recipient steers away from indices it has used.
+\* Key indices a new point bound to d may be assigned: an honest interactive
+\* recipient assigns one it has neither used nor assigned to a token it holds.
 IdxFor(d) ==
     IF d \notin Dishonest /\ d \notin Static /\ ~HolderSelects
-    THEN (1..NKeys) \ OwnerUsedIdx(d)
+    THEN (1..NKeys) \ (OwnerUsedIdx(d) \cup {Info(q).idx : q \in Held(d)})
     ELSE 1..NKeys
 
 OutRec(x) == UNION {{[dest |-> d, idx |-> i, amt |-> x] : i \in IdxFor(d)} : d \in Tickets}
