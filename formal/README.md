@@ -19,12 +19,12 @@ Or use the VS Code TLA+ extension for an integrated experience.
 | Token Lifecycle | `TokenLifecycle.tla` | `src/mint/src/server.rs`, `src/wallet/src/lib.rs` | Value conservation, split correctness, unique ownership, history bounds |
 | Gossip Convergence | `GossipConvergence.tla` | `src/simulation/briolettesim/src/main.rs`, `src/receiver/src/server.rs` | Epoch monotonicity, bounded convergence (diameter), eventual convergence |
 | P2P Transaction | `P2PTransaction.tla` | `src/receiver/src/server.rs` | Valid state transitions, amount matching, peer binding, at-most-once completion, every transaction completes or times out |
-| Expiry (v2) | `Expiry.tla` | the v2 core design (not yet in code) | Ticket expiry, leftovers and recovery, with one deadline, the end of the tokens' redemption period: leftovers move under the same key as any payment, so a fork is a double spend by a dishonest holder; a stranded token always has an exit, by the holder's own recovery wallet from its soft-expiry deadline whatever the ticket's schema, so an honest holder never forks; a schema ticket with genuine hardware never has a token both paid out and moved by its holder under its transfer key; a schema's recovery rule governs only the tokens it tags and binds only the holder's other recovery wallets, so untagged tokens on a schema ticket, cash, recover like any token, and a token whose tag names a schema that forbids recovery leaves by recovery only from the holder's own recovery nym, whose wallet may move it whether or not it is stranded, for any holder, an honest member restored after a lost device included, so for such a token, as for cash, only payees that sync are protected; with an earlier-expiring ticket in the history, a token expiry that caps the soft-expiry deadline, and seen roots that lag, a payee who synced in time, or a later payee in an offline chain, is never displaced by recovery, under the soft-expiry rule applied by every payee to the capped deadline and refusing a deadline at or before its sync deadline, the expiry of the ticket it receives on; until the end of their redemption period, tokens left on an expired ticket stay movable to the swap service, by the holder, a recovery wallet (after a lost device, the holder's own recovery wallet moves every token, whatever its tags) or a late payee, so no token the holder or its recovery wallets can reach is lost before it, and every displaced payee is displaced by a dishonest holder's double spend or by a recovery of an entry whose payee didn't sync; epochs advance one at a time, at regular updates or rolled early, at most a roll budget between two regular updates, and no rule depends on which: a payee sees only its newest learned epoch, which may lag the network's, accepts an entry dated by a seen root up to an age limit older than that epoch, and receives only in entries dated at least G epochs before its sync deadline, so with G at least twice the roll budget plus one, plus the age limit and the payee's lag, a payee that syncs by the second regular update after it is paid, which leaves it at least one whole regular interval, is never displaced by recovery, however the early rolls fall, and with a margin one smaller, or a payee whose lag is one more than the margin leaves room for, it can be |
+| Expiry (v2) | `Expiry.tla` | the v2 core design (not yet in code) | Ticket expiry, leftovers and recovery, with one deadline, the end of the tokens' redemption period: leftovers move under the same key as any payment, so a fork is a double spend by a dishonest holder; a stranded token always has an exit, by the holder's own recovery wallet from its soft-expiry deadline whatever the ticket's schema, so an honest holder never forks; a schema ticket with genuine hardware never has a token both paid out and moved by its holder under its transfer key; a schema's recovery rule governs only the tokens it tags and binds only the holder's other recovery wallets, so untagged tokens on a schema ticket, cash, recover like any token, and a token whose tag names a schema that forbids recovery leaves by recovery only from the holder's own recovery nym, whose wallet may move it whether or not it is stranded, for any holder, an honest member restored after a lost device included, so for such a token, as for cash, only payees that sync are protected; with an earlier-expiring ticket in the history, a token expiry that caps the soft-expiry deadline, and seen roots that lag, a payee who synced in time, or a later payee in an offline chain, is never displaced by recovery, under the soft-expiry rule applied by every payee to the capped deadline and refusing a deadline at or before its sync deadline, the expiry of the ticket it receives on; until the end of their redemption period, tokens left on an expired ticket stay movable to the swap service, by the holder, a recovery wallet (after a lost device, the holder's own recovery wallet moves every token, whatever its tags) or a late payee, so no token the holder or its recovery wallets can reach is lost before it, and every displaced payee is displaced by a dishonest holder's double spend or by a recovery of an entry whose payee didn't sync; epochs advance one at a time, at regular updates or rolled early, at most a roll budget between two regular updates, and no rule depends on which: a payee sees only its newest learned epoch, which may lag the network's, accepts an entry dated by a seen root up to an age limit older than that epoch, and receives only in entries dated at least G epochs before its sync deadline: a payee that syncs by its sync deadline is never displaced by recovery, by the soft-expiry rule alone, whatever G (given that G covers the age limit and the lag, so no payee is paid past its deadline), and with G at least 2 * (RollBudget + 1) plus the age limit and the payee's lag, every payment leaves its payee at least one whole regular interval, two regular updates, before that deadline, however the early rolls fall (HasInterval), which a margin one smaller, or a payee whose lag is one more than the margin leaves room for, loses |
 | Core transfers (v2) | `CoreSpend.tla` | the v2 core design (not yet in code) | Tokens with histories; each entry signed by the key its point selects, with one-level or multi-level key trees, on tickets under the default schema or a schema whose hardware signs each key once: every fork is a key, or an upper key, signing twice; no framing; nothing transferred under a key that signed once, outside an exposed subtree, becomes forgeable; supply conservation, also along the recorded history; schema tickets never forked on genuine hardware; a recorded entry never loses, and a run of schema hops from a minted token or checkpoint never loses; an honest interactive recipient, which re-salts until its key is free, never holds a token stranded on a key it used, also when paid by a dishonest default-schema holder, assuming a payer can't pay an interactive ticket without the salt the recipient gives it (an unsolicited payment, which nothing in an entry rules out, may land on a used key) |
-| Restricted tokens (v2) | `Restricted.tla` | the v2 core design (not yet in code) | Any entry proposed, the verifier's rules applied: value conserved, restricted value only enters through the issuer's issuing tickets and leaves through its enrolled payees (RestrictedAccounted), by an unencumbering split of fixed shape: a fee child paying the rate, rounded up, on the unencumbered child to the issuer's fee ticket, the unencumbered child, and at most one child left restricted, which pays nothing yet; unencumbering in stages, or splitting before unencumbering, never lowers the fee (FeeFloor); the other invariants restate the rules |
+| Restricted tokens (v2) | `Restricted.tla` | the v2 core design (not yet in code) | Any entry proposed, the verifier's rules applied: value conserved, restricted value only enters through the issuer's issuing tickets and leaves through its enrolled payees (RestrictedAccounted), by an unencumbering split of fixed shape: a fee child paying the rate, rounded up, on the unencumbered child to the issuer's fee ticket, the unencumbered child, and at most one child left restricted, which pays nothing yet; unencumbering in stages, or splitting before unencumbering, never lowers the fee (FeeFloor, checked across two unencumberings that each free value in RestrictedStages); the other invariants restate the rules |
 | Log shard (v2) | `Log.tla` | the v2 core design (not yet in code) | One tokenmap shard that may lie, with signed heads and an honest epoch signer: the sealed log holds one entry per point, an honest shard is never proven against and never displaces a payee that accepted, a payee that checks the sealed head never accepts an entry already lost in it, and every online payee a lying shard displaces holds proof from its own signed head |
-| Joint transfer (v2) | `JointLock.tla` | the v2 core design (not yet in code) | An offline exchange between two parties by locks, with no arbiter, each token in its own shard sealing its heads separately: each party locks its token under the agreement's tag, and its lock key signs only a release, the claim of its token; a dishonest party may lock a token it already spent; a shard takes claims until its first head sealed after the expiry; a token completes once the other token's claim is sealed; both unwind once both shards have closed with no claim sealed; an honest party releases only against a recorded lock; each lock is dated at least G epochs before the agreement's expiry; an onward payee accepts a claimed token whose claim it can't see recorded only in an entry dated at least G epochs before its sync deadline, the expiry of the ticket it receives on, and only if the agreement's expiry falls after that deadline, and records the claim by the second regular update after it is paid; epochs advance one at a time, at regular updates or rolled early, at most a roll budget between two regular updates, and no rule depends on which; payees see only their newest learned epoch, which may lag, and accept seen roots up to an age limit older than it. With dishonest parties: an honest party never loses its token without the other's, no agreement ends half and half, an onward payee that syncs is never displaced by an unwind while G is at least twice the roll budget plus one, plus the age limit and the payee's lag, less one (the timing rule's strict comparison leaves an epoch spare; a late payee may lose its token) and keeps its token when the lock it was claimed from is sound, as it is whenever a dishonest party's lock is claimed only by an honest party that saw it recorded, while a payee of a claim from a lock over a spent token holds a token that lost to the earlier entry, a double spend with evidence against the locker, as with any offline payment, an honest party whose claim is sealed can always complete, and only a party that never received the other's sound lock waits for the expiry: a token whose owner never released moves only by a completion, an honest party holding the other's lock can release and record its claim by the expiry, and once both shards have closed an honest party's token settles |
-| Hold (v2) | `Hold.tla` | the v2 core design (not yet in code) | A hold as a joint transfer whose merchant side is a zero-value lock, as at a fuel pump, with no arbiter, each token in its own shard sealing its heads separately: the payer locks the maximum under the merchant's terms; the merchant locks a zero-value split, delivers, and its lock key signs the bill, its release, and at most one on schema hardware (two are evidence against the merchant on a default ticket); the payer's lock has one successor, the claim entry fixed by the lock and the merchant's bill, appended the same whether recorded with the payer's release, which needs a bill the merchant's lock key signed, or, if the payer drove off, by a completion once the merchant's bill is sealed in its own shard, which records a bill only opened and checks it against the terms the payer's lock commits to, so a sealed bill is always one the terms allow; once both shards have closed with no bill sealed on the merchant's lock, the payer unwinds; the agreement's expiry falls at least G epochs after each lock's date, which may be up to an age limit older than a party's newest learned epoch, itself lagging the network's, and is the parties' own deadline for recording, so a merchant delivers, bills and records its bill by the second regular update after its lock; epochs advance at regular updates or rolled early, at most a roll budget between two regular updates. With a dishonest payer or merchant: no evidence against an honest merchant, the merchant never receives more than the maximum, a capture charges the bill's quantity at the terms' price, no hold ends unwound while a bill that grounds a capture is sealed, an honest payer pays the bill it released unless it holds evidence against the merchant, a recorded claim is the entry the payer's lock key released unless the merchant's lock key signed two bills, so whatever was paid on from the release stays valid, an honest merchant is paid for what it delivered unless it let its shard close without its bill (recording it by the second regular update after its lock, with G at least twice the roll budget plus one, plus the age limit and its lag, it is paid; with a margin one smaller, or a merchant whose lag is one more than the margin leaves room for, it can lose), and nothing is stuck; an honest payer pays only for what was delivered only while the merchant is honest, since the quantity delivered stays the merchant's claim |
+| Joint transfer (v2) | `JointLock.tla` | the v2 core design (not yet in code) | An offline exchange between two parties by locks, with no arbiter, each token in its own shard sealing its heads separately: each party locks its token under the agreement's tag, and its lock key signs only a release, the claim of its token; a dishonest party may lock a token it already spent; a shard takes claims until its first head sealed after the expiry; a token completes once the other token's claim is sealed; both unwind once both shards have closed with no claim sealed; an honest party releases only against a recorded lock; each lock is dated at least G epochs before the agreement's expiry, an honest party's by its own newest learned epoch, a dishonest party's up to an age limit older; an onward payee accepts a claimed token whose claim it can't see recorded only in an entry dated at least G epochs before its sync deadline, the expiry of the ticket it receives on, and only if the agreement's expiry falls after that deadline, and records the claim by that deadline; epochs advance one at a time, at regular updates or rolled early, at most a roll budget between two regular updates, and no rule depends on which; payees see only their newest learned epoch, which may lag, and accept seen roots up to an age limit older than it. With dishonest parties: an honest party never loses its token without the other's, no agreement ends half and half, an onward payee that syncs by its sync deadline is never displaced by an unwind, by the timing rule alone, whatever G (given that G covers the age limit and the lag; a late payee may lose its token), with G at least 2 * (RollBudget + 1) plus the age limit and the payee's lag every onward payment and every honest party's lock leaves at least one whole regular interval before its deadline (HasInterval), and the payee keeps its token when the lock it was claimed from is sound, as it is whenever a dishonest party's lock is claimed only by an honest party that saw it recorded, while a payee of a claim from a lock over a spent token holds a token that lost to the earlier entry, a double spend with evidence against the locker, as with any offline payment, an honest party whose claim is sealed can always complete, and only a party that never received the other's sound lock waits for the expiry: a token whose owner never released moves only by a completion, an honest party holding the other's lock can release and record its claim by the expiry, and once both shards have closed an honest party's token settles |
+| Hold (v2) | `Hold.tla` | the v2 core design (not yet in code) | A hold as a joint transfer whose merchant side is a zero-value lock, as at a fuel pump, with no arbiter, each token in its own shard sealing its heads separately: the payer locks the maximum under the merchant's terms; the merchant locks a zero-value split, delivers, and its lock key signs the bill, its release, and at most one on schema hardware (two are evidence against the merchant on a default ticket); the payer's lock has one successor, the claim entry fixed by the lock and the merchant's bill, appended the same whether recorded with the payer's release, which needs a bill the merchant's lock key signed, or, if the payer drove off, by a completion once the merchant's bill is sealed in its own shard, which records a bill only opened and checks it against the terms the payer's lock commits to, so a sealed bill is always one the terms allow; once both shards have closed with no bill sealed on the merchant's lock, the payer unwinds; the agreement's expiry falls at least G epochs after each lock's date, an honest party's own newest learned epoch, itself lagging the network's, or a dishonest party's, up to an age limit older, and is the parties' own deadline for recording, by which a merchant delivers, bills and records its bill; epochs advance at regular updates or rolled early, at most a roll budget between two regular updates. With a dishonest payer or merchant: no evidence against an honest merchant, the merchant never receives more than the maximum, a capture charges the bill's quantity at the terms' price, no hold ends unwound while a bill that grounds a capture is sealed, an honest payer pays the bill it released unless it holds evidence against the merchant, a recorded claim is the entry the payer's lock key released unless the merchant's lock key signed two bills, so whatever was paid on from the release stays valid, an honest merchant is paid for what it delivered unless it let its shard close without its bill (recording it by the expiry, it is paid, whatever G), the payer's lock being over a token not already spent (a lock over a spent token is JointLock.tla's case and isn't modelled here, nor is an onward payee of the release), with G at least 2 * (RollBudget + 1) plus a party's lag every honest lock leaves at least one whole regular interval before the expiry (HasInterval), so the page's single G, which also adds the age limit for payees of others' entries, is conservative for holds, and with a margin one smaller, or a merchant whose lag is one more than it leaves room for, that interval is lost, and nothing is stuck; an honest payer pays only for what was delivered only while the merchant is honest, since the quantity delivered stays the merchant's claim |
 
 ## Running TLC
 
@@ -56,19 +56,15 @@ java -jar tla2tools.jar -config P2PTransaction.cfg P2PTransaction.tla
 # HonestNoFork, NoLossBeforeRedeemEnd, StrandedHasExit and
 # SchemaRuleBindsOthers, which follow from the move guards and the epoch,
 # and SyncedPayeeSafe, RecoveryNeverDisplacesSynced, PayeeDisplacedOnlyByFault
-# and SchemaPayeeKeeps, which follow from the soft-expiry rule, recovery
-# opening at the soft-expiry deadline, and the receiving margin, given that a
-# payee that syncs records by the second regular update after it is paid
-# (Overdue), which holds back no early roll before that update: the margin
-# places that update before the epoch passes the payee's sync deadline
-# (ExpirySmallMargin and ExpiryLaggingPayee show it has content);
+# and SchemaPayeeKeeps, which follow from the soft-expiry rule and recovery
+# opening at the soft-expiry deadline, given that a payee that syncs records
+# by its sync deadline (Overdue), and don't depend on the receiving margin;
 # in Log.tla, SealedSound, HonestNoProof and PayeeHoldsProof, and
 # NotLostAtAccept, which follows from the payee's check of the sealed head;
 # in JointLock.tla, LockHolderCanSettle, which follows from the guards on
 # releasing and recording, and OnwardSafe and OnwardKeeps, which follow from
-# the payee's timing rule and receiving margin, the release's lock check and
-# the payee recording by the second regular update after it is paid (Overdue;
-# JointLockSmallMargin and JointLockLaggingPayee show the margin has content)
+# the payee's timing rule and the release's lock check, given that the payee
+# records by its sync deadline (Overdue), and don't depend on the margin
 # (NoClaimWithoutRelease and HonestNotStuck are derived); in Hold.tla,
 # MerchantBounded, which follows from paying bills
 # from the locked tokens, PriceHonored, which restates the shards' checks of
@@ -77,11 +73,16 @@ java -jar tla2tools.jar -config P2PTransaction.cfg P2PTransaction.tla
 # (HoldMerchUnchecked shows it has content), and ClaimIsCompletion, which
 # follows from the claim entry being fixed by the lock and the bill
 # (HoldSeparate shows it has content), and MerchantPaid, whose MerchSyncs
-# case follows from the agreement's margin after the locks, given that the
-# merchant records by the second regular update after its lock (Overdue;
-# HoldSmallMargin and HoldLaggingMerchant show the margin has content); and in
-# Restricted.tla all but
-# RestrictedAccounted and FeeFloor.
+# case follows from the shards' closing only after the expiry, given that
+# the merchant records by the expiry (Overdue); and in Restricted.tla all
+# but RestrictedAccounted and FeeFloor.
+# The receiving margin's job is HasInterval, in Expiry.tla, JointLock.tla
+# and Hold.tla, which derives from the margin, the age limit, the lag and
+# the roll budget alone: every accepted payment, and every honest lock,
+# leaves at least one whole regular interval (two regular updates, however
+# the early rolls between them fall) before its sync deadline. Each module's
+# SmallMargin and Lagging configs fail HasInterval, and every other
+# invariant its passing configs check holds with their constants.
 # EarlierTransfersSafe has content only with multi-level trees
 # (CoreSpendUpper) or in the HolderSelects variant.
 
@@ -103,18 +104,22 @@ java -jar tla2tools.jar -config P2PTransaction.cfg P2PTransaction.tla
 # the soft-expiry rule on every payee, or without it on the first payee but
 # a SoftExpiry longer than any receiving ticket's remaining lifetime plus
 # that age (StaleLonger); and with a payee whose newest learned epoch lags
-# the network's by one, and a margin one larger (LagMargin). A payee's sync
-# deadline is the expiry of the ticket it receives on, any within TicketLife
-# epochs of its newest learned epoch, and it receives only in entries dated
-# at least G epochs before it. Epochs advance at regular updates or rolled
-# early, one early roll at most between two regular updates (RollBudget); a
-# payee that syncs records by the second regular update after it is paid,
-# so it has at least one whole regular interval, and holds back no early
-# roll. G is 2 * (RollBudget + 1) + Stale + PayeeLag, the smallest margin
-# that keeps it in time, which TLC shows exactly: one less fails
-# (SmallMargin), as does one more epoch of lag (LaggingPayee). Each runs one
-# epoch past the end of the tokens' redemption period, the one deadline.
-for c in "" Lost Dishonest Schema SchemaLost SchemaStranded SchemaRecovery SchemaCash Earlier TokenExpiry Stale StaleLonger LagMargin; do
+# the network's by one, and a margin one larger (LagMargin); and with two
+# early rolls at most between two regular updates (RollBudget2). A payee's
+# sync deadline is the expiry of the ticket it receives on, any within
+# TicketLife epochs of its newest learned epoch, and it receives only in
+# entries dated at least G epochs before it; a payee that syncs records by
+# that deadline. Epochs advance at regular updates or rolled early, one
+# early roll at most between two regular updates (RollBudget) unless stated.
+# The passing configs take G = 2 * (RollBudget + 1) + Stale + PayeeLag, the
+# smallest margin that leaves every payee one whole regular interval before
+# its sync deadline (HasInterval), which TLC shows exactly: one less fails
+# (SmallMargin, RollBudget2Small), as does one more epoch of lag
+# (LaggingPayee). Each runs one epoch past the end of the tokens'
+# redemption period, the one deadline. In Dishonest, Schema and SchemaCash
+# the holder has no record, so HonestNoFork and StrandedHasExit, which speak
+# only of a holder with its record, aren't checked there.
+for c in "" Lost Dishonest Schema SchemaLost SchemaStranded SchemaRecovery SchemaCash Earlier TokenExpiry Stale StaleLonger LagMargin RollBudget2; do
   java -jar tla2tools.jar -deadlock -config Expiry$c.cfg Expiry.tla
 done
 # Expected to fail:
@@ -135,7 +140,7 @@ done
 #     displaced although it syncs)
 #   ExpiryBoundary: RecoveryNeverDisplacesSynced (payees accepting a
 #     soft-expiry deadline equal to their receiving ticket's expiry lose to
-#     recovery, which opens at the deadline)
+#     recovery, which opens at the deadline, before they record by it)
 #   ExpirySchemaOwnNym: NoForkEver (a shard accepts a recovery of a token
 #     whose tag names a schema that forbids recovery from the holder's own
 #     recovery nym, and can't tell whether it is stranded, so an honest
@@ -145,21 +150,22 @@ done
 #   ExpiryTokenExpiryUncapped: RecoveryNeverDisplacesSynced (payees that test
 #     only the soft-expiry deadline without the token expiry's cap accept a
 #     token shortly before its token expiry, and recovery, which opens there,
-#     displaces a payee that syncs by the second regular update after it is
-#     paid)
+#     displaces a payee before its sync deadline, by which it syncs)
 #   ExpiryEarlyEnd: NoLossBeforeRedeemEnd (if the tokenmap stops recording
 #     entries from a ticket's points before the tokens' redemption period
 #     ends, a token the holder never paid out is lost before it)
-#   ExpirySmallMargin: SyncedPayeeSafe (ExpiryStale with G one below
+#   ExpirySmallMargin: HasInterval (ExpiryStale with G one below
 #     2 * (RollBudget + 1) + Stale: a payee paid on a root an epoch old, on a
-#     ticket expiring G epochs after it, waits for the second regular update;
-#     an early roll before each update carries the epoch past its sync
-#     deadline to the soft-expiry deadline, and recovery displaces it)
-#   ExpiryLaggingPayee: SyncedPayeeSafe (ExpiryStale with a payee whose
-#     newest learned epoch is one behind the network's, less than G: the
-#     payer's root, an epoch older than that, takes the rest of the margin,
-#     and the same early rolls and regular updates let recovery displace it)
-for c in SchemaBroken SchemaOwnNym TokenExpiryUncapped ShortLost LostFork LateChain EarlierNoFirstRule StaleNoFirstRule Boundary EarlyEnd SmallMargin LaggingPayee; do
+#     ticket expiring G epochs after it, sees an early roll before each
+#     regular update carry the epoch to its sync deadline before the second
+#     regular update; it still records by the deadline, and recovery never
+#     displaces it)
+#   ExpiryRollBudget2Small: HasInterval (the same with two early rolls at
+#     most between two regular updates)
+#   ExpiryLaggingPayee: HasInterval (ExpiryStale with a payee whose newest
+#     learned epoch is one behind the network's: the payer's root, an epoch
+#     older than that, takes the rest of the margin)
+for c in SchemaBroken SchemaOwnNym TokenExpiryUncapped ShortLost LostFork LateChain EarlierNoFirstRule StaleNoFirstRule Boundary EarlyEnd SmallMargin RollBudget2Small LaggingPayee; do
   java -jar tla2tools.jar -deadlock -config Expiry$c.cfg Expiry.tla
 done
 
@@ -200,16 +206,22 @@ done
 # may lock a token it already spent; both dishonest; a dishonest party with a
 # longer agreement and onward payees whose receiving tickets expire up to
 # six epochs after they are paid (Long); a dishonest party with seen roots
-# up to an epoch older than the checker's newest learned epoch (Rolls). An
-# onward payee's sync deadline is the expiry of the ticket it receives on,
-# and it receives only in entries dated at least G epochs before it; it
-# records the claim by the second regular update after it is paid. Epochs
-# advance at regular updates or rolled early, one early roll at most between
-# two regular updates; G is 2 * (RollBudget + 1) + Stale + PayeeLag. The
-# timing rule's strict comparison (the agreement's expiry falls after the
-# payee's sync deadline) leaves one epoch spare, so here TLC shows the exact
-# bound one lower: G one below that passes, and so does a lag of one more.
-for c in "" Dishonest BothDishonest Long Rolls; do
+# up to an epoch older than the checker's newest learned epoch (Rolls); the
+# same with newest learned epochs up to one behind the network's and a
+# margin one larger (LagMargin); and with two early rolls at most between
+# two regular updates (RollBudget2). An onward payee's sync deadline is the
+# expiry of the ticket it receives on, and it receives only in entries
+# dated at least G epochs before it; it records the claim by that deadline.
+# An honest party dates its lock by its own newest learned epoch; a
+# dishonest one may backdate it up to Stale. Epochs advance at regular
+# updates or rolled early, one early roll at most between two regular
+# updates unless stated; the passing configs take G = 2 * (RollBudget + 1)
+# + Stale + PayeeLag, the onward payee's exact bound for HasInterval (one
+# less fails: SmallMargin, RollBudget2Small; so does one more epoch of lag:
+# LaggingPayee). An honest party's own lock needs only 2 * (RollBudget + 1)
+# + PayeeLag (one less fails: LockMargin), so the lock-date rule has
+# content here through HasInterval.
+for c in "" Dishonest BothDishonest Long Rolls LagMargin RollBudget2; do
   java -jar tla2tools.jar -deadlock -config JointLock$c.cfg JointLock.tla
 done
 # Expected to fail:
@@ -230,19 +242,22 @@ done
 #     to the earlier entry, a double spend with evidence against the locker;
 #     JointLockBothDishonest, where a dishonest party claims and pays on the
 #     other's bad lock, doesn't check OnwardKeeps for the same reason)
-#   JointLockSmallMargin: OnwardSafe (JointLockRolls with G two below
-#     2 * (RollBudget + 1) + Stale, one below the bound with the spare epoch:
-#     an onward payee paid on a root an epoch old, on a ticket expiring G
-#     epochs after it and an epoch before the agreement's expiry, waits for
-#     the second regular update; an early roll before each update carries
-#     the epoch past the expiry, both shards close, and the agreement
-#     unwinds)
-#   JointLockLaggingPayee: OnwardSafe (JointLockRolls with a payee whose
-#     newest learned epoch is two behind the network's, one more than the
-#     margin with the spare epoch leaves room for, and less than G: the
-#     payer's root, an epoch older than that, takes the rest of the margin,
-#     and the same early rolls and regular updates close both shards first)
-for c in NoTimingRule Late OwnGrounds NoLockCheck OnwardBadLock SmallMargin LaggingPayee; do
+#   JointLockSmallMargin: HasInterval (JointLockRolls with G one below
+#     2 * (RollBudget + 1) + Stale: an onward payee paid on a root an epoch
+#     old, on a ticket expiring G epochs after it, sees an early roll before
+#     each regular update carry the epoch to its sync deadline before the
+#     second regular update; it still records by the deadline, before the
+#     agreement's expiry, and is never displaced)
+#   JointLockRollBudget2Small: HasInterval (the same with two early rolls at
+#     most between two regular updates)
+#   JointLockLaggingPayee: HasInterval (JointLockRolls with a payee whose
+#     newest learned epoch is one behind the network's: the payer's root, an
+#     epoch older than that, takes the rest of the margin)
+#   JointLockLockMargin: HasInterval (JointLockRolls with G one below
+#     2 * (RollBudget + 1) + PayeeLag: an honest party locks G epochs before
+#     the expiry, and early rolls carry the epoch to the expiry before the
+#     second regular update after its lock)
+for c in NoTimingRule Late OwnGrounds NoLockCheck OnwardBadLock SmallMargin RollBudget2Small LaggingPayee LockMargin; do
   java -jar tla2tools.jar -deadlock -config JointLock$c.cfg JointLock.tla
 done
 
@@ -250,13 +265,22 @@ done
 # default ticket, whose second bill is evidence; both dishonest; a dishonest
 # merchant whose lock ticket is under a schema, so it signs one bill; a
 # dishonest payer, with a merchant that delivers, bills and records its bill
-# by the second regular update after its lock, with locks dated up to an
-# epoch older than the checker's newest learned epoch (MerchSyncs). Each
-# lock is dated at least G epochs before the agreement's expiry; epochs
-# advance at regular updates or rolled early, one early roll at most
-# between two regular updates; G is 2 * (RollBudget + 1) + Stale +
-# PayeeLag, the exact bound TLC shows.
-for c in "" DishonestPayer DishonestMerchant BothDishonest MerchSchema MerchSyncs; do
+# by the agreement's expiry, with a dishonest party's lock dated up to an
+# epoch older than the checker's newest learned epoch (MerchSyncs); the same
+# with newest learned epochs up to one behind the network's (LagMargin),
+# with G one smaller (TightMargin), and with two early rolls at most between
+# two regular updates (RollBudget2). Each lock is dated at least G epochs
+# before the agreement's expiry, an honest party's by its own newest learned
+# epoch; epochs advance at regular updates or rolled early, one early roll
+# at most between two regular updates unless stated. Most configs take the
+# page's single G = 2 * (RollBudget + 1) + Stale + PayeeLag, which is
+# conservative for holds: since an honest party dates its own lock, a hold
+# needs only G = 2 * (RollBudget + 1) + PayeeLag for HasInterval, the exact
+# bound TLC shows (TightMargin and RollBudget2 pass at it; SmallMargin and
+# RollBudget2Small, one less, fail, as does LaggingMerchant, with one more
+# epoch of lag). HoldBothDishonest has no honest party, so it doesn't check
+# HasInterval.
+for c in "" DishonestPayer DishonestMerchant BothDishonest MerchSchema MerchSyncs LagMargin TightMargin RollBudget2; do
   java -jar tla2tools.jar -deadlock -config Hold$c.cfg Hold.tla
 done
 # Expected to fail:
@@ -285,30 +309,37 @@ done
 #   HoldLateMerchant: MerchantPaidEvenLate (a merchant that doesn't record its
 #     bill in time, after a payer that drove off without releasing, loses to
 #     the unwind)
-#   HoldSmallMargin: MerchantPaid (HoldMerchSyncs with G one below
-#     2 * (RollBudget + 1) + Stale: the merchant locks on a root an epoch
-#     old, G epochs before the expiry, and delivers before the second
-#     regular update after its lock; an early roll before each update
-#     carries the epoch past the expiry, both shards close before the
-#     merchant records its bill, and the payer, who drove off, unwinds)
-#   HoldLaggingMerchant: MerchantPaid (HoldMerchSyncs with a merchant whose
-#     newest learned epoch is one behind the network's, less than G: its
-#     lock's root, an epoch older than that, takes the rest of the margin,
-#     with the same result)
-for c in Unchecked MerchUnchecked Early SpendLocked Unbilled Separate Overcharge LateMerchant SmallMargin LaggingMerchant; do
+#   HoldSmallMargin: HasInterval (HoldMerchSyncs with G one below
+#     2 * (RollBudget + 1) + PayeeLag: the merchant locks G epochs before the
+#     expiry, and an early roll before each regular update carries the epoch
+#     to the expiry before the second regular update after its lock; it
+#     still records its bill by the expiry and is paid)
+#   HoldRollBudget2Small: HasInterval (HoldRollBudget2 with G one smaller)
+#   HoldLaggingMerchant: HasInterval (HoldMerchSyncs with a merchant whose
+#     newest learned epoch is two behind the network's, one more than G
+#     leaves room for in a hold)
+for c in Unchecked MerchUnchecked Early SpendLocked Unbilled Separate Overcharge LateMerchant SmallMargin RollBudget2Small LaggingMerchant; do
   java -jar tla2tools.jar -deadlock -config Hold$c.cfg Hold.tla
 done
 
 # Check v2 restricted tokens, with a token of 3 at a rate of 1/2, so a fee on
 # the unencumbered child differs from one on the whole split token (takes
-# about two minutes). Expected to fail:
+# about two minutes), and with issuer A alone, a token of 4 and a rate of
+# 1/3, where a token can be unencumbered in two stages that each free value,
+# so FeeFloor is checked across stages (Stages, about thirty seconds; a
+# token of 3 can't be: its first real unencumbering leaves at most 1).
+# Expected to fail:
 #   RestrictedNoFee: FeesPaid (unencumbering without the fee check)
 #   RestrictedLooseShape: FeesPaid (a split whose third child may also be
 #     unencumbered lets that child escape the fee)
 #   RestrictedFeeOnParent: FeeOnlyOnUnencumbered (a fee on the whole split
 #     token charges the fee child and a child left restricted)
-java -jar tla2tools.jar -workers auto -deadlock -config Restricted.cfg Restricted.tla
-for c in NoFee LooseShape FeeOnParent; do
+#   RestrictedStagesReached: UnencumberedOnce (RestrictedStages reaches two
+#     unencumberings by one issuer that each free value)
+for c in "" Stages; do
+  java -jar tla2tools.jar -workers auto -deadlock -config Restricted$c.cfg Restricted.tla
+done
+for c in NoFee LooseShape FeeOnParent StagesReached; do
   java -jar tla2tools.jar -workers auto -deadlock -config Restricted$c.cfg Restricted.tla
 done
 ```
@@ -318,6 +349,42 @@ For faster checking with multiple cores:
 ```bash
 java -jar tla2tools.jar -workers auto -config ForkDetection.cfg ForkDetection.tla
 ```
+
+## What the v2 models abstract
+
+The v2 models are bounded, and leave out some of the design on purpose:
+
+- **Epochs.** One counter, `now`, stands for the network's epoch. Epoch
+  overlap (an epoch stays current until the update after next) and
+  partitions aren't represented. A regular update and an early roll each
+  advance it by one; HasInterval counts regular updates since a payment or
+  a lock.
+- **Payees that sync.** A payee that syncs records by its sync deadline:
+  the epoch doesn't pass that deadline with its entry unrecorded (Overdue).
+  When, before then, it records is left open. Safety invariants are stated
+  for such payees; whether a payee has the time to do so is HasInterval's
+  claim, about the margin.
+- **Expiry.tla.** One later payee in an offline chain (Relay) stands for
+  any number of hops, each applying the same rule to its own deadline. The
+  soft-expiry deadline is fixed by the first holder's history; on the page
+  each hop's ticket can bring it closer, so a later payee is tested against
+  a looser deadline than it would apply. A later payee's entry may be dated
+  up to the first payee's sync deadline without a check against the
+  soft-expiry deadline, which only widens what is accepted. Only the first
+  holder's recovery wallets act; recovery by a later payee's wallet is
+  symmetric and isn't modelled.
+- **JointLock.tla and Hold.tla.** A claim or settlement carries the lock's
+  seen root; the first-level claimant isn't modelled as a payee with a
+  receiving ticket of its own, only onward payees are. No model combines
+  recovery with locks (a locked token settles first; a lock with no claim
+  recorded by its soft-expiry deadline may be recovered from its lock
+  point). In Hold.tla the payer's lock is never over a token already spent
+  (JointLock.tla's case), and no onward payee of the merchant's proceeds or
+  the payer's change is modelled: that whatever was paid on from the
+  release stays valid is checked as the claim being the very entry released
+  (ClaimIsCompletion), not against an unwind.
+- **Restricted.tla.** No recovery or swap payout entries, so that a
+  recovery keeps the restriction tag isn't checked here.
 
 ## Fork Detection Model
 

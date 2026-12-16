@@ -59,27 +59,32 @@
  * signs at most one bill.
  *
  * The agreement's expiry is the parties' own deadline for recording. Each
- * lock is dated by its seen root, which the counterparty accepts up to
- * Stale epochs older than its own newest learned epoch, and the expiry
- * falls at least G epochs after it, so rolls can't take a party's room to
- * record. Under MerchSyncs, an honest merchant delivers, bills and records
- * its bill by the second regular update after its lock. Without MerchSyncs
- * it may record at any time, or let its shard close without its bill.
+ * lock is dated by its seen root, and the expiry falls at least G epochs
+ * after it, so rolls can't take a party's room to record. An honest
+ * party's seen root is its own newest learned epoch; a dishonest party may
+ * backdate its lock up to Stale epochs older than that, as far as the
+ * counterparty accepts. Under MerchSyncs, an honest merchant delivers,
+ * bills and records its bill by the expiry. Without MerchSyncs it may
+ * deliver by the expiry in its own newest learned epoch, record at any
+ * time, or let its shard close without its bill.
  *
  * Epochs are sequence numbers. The epoch signer advances the epoch, now, by
  * one at each regular update (Tick), and early on new evidence of a double
  * spend (Roll), at most RollBudget times between two regular updates. No
  * rule depends on which: a party sees neither now nor which updates were
- * early, only its newest learned epoch, up to PayeeLag behind now. A
- * merchant under MerchSyncs has at least one whole regular interval: once
- * the second regular update after its lock has come, the epoch advances no
- * further until, having delivered, it records its bill; early rolls before
- * that update aren't held back. The margin keeps the merchant in time: its
- * lock is dated at least G epochs before the expiry and at most Stale +
- * PayeeLag epochs before now, and the two regular updates bring at most
- * 2 * (RollBudget + 1) epochs, so with G >= 2 * (RollBudget + 1) + Stale +
- * PayeeLag the epoch is still at or before the expiry when the merchant
- * records, and its shard is still open.
+ * early, only its newest learned epoch, up to PayeeLag behind now. Under
+ * MerchSyncs the epoch doesn't pass the expiry with the merchant's bill for
+ * a delivery unrecorded (Overdue); its shard closes only after the expiry,
+ * so the merchant's safety doesn't depend on the margin. The margin gives
+ * it the time: an honest party's lock is dated by its own newest learned
+ * epoch, at least G epochs before the expiry and at most PayeeLag epochs
+ * before now, and two regular updates, with the early rolls before each,
+ * bring at most 2 * (RollBudget + 1) epochs, so with G >= 2 * (RollBudget +
+ * 1) + PayeeLag every honest lock leaves its party at least one whole
+ * regular interval, two regular updates, before the expiry (HasInterval),
+ * within which a merchant delivers and bills. A hold needs no Stale term:
+ * the page's single G, which adds it for payees of others' entries, is
+ * conservative here.
  *
  * Sanity variants, each switching off one rule:
  *   SeparateSuccessors = TRUE a's lock has two successors, a release entry
@@ -104,7 +109,7 @@ CONSTANTS
     DishonestPayer,   \* Whether the payer signs anything
     DishonestMerch,   \* Whether the merchant signs anything
     Expiry,           \* The agreement's expiry, in epochs: the parties' deadline for recording
-    MerchSyncs,       \* An honest merchant records its bill by the second regular update after its lock
+    MerchSyncs,       \* An honest merchant delivers, bills and records its bill by the expiry
     Stale,            \* Seen-root age limit: a lock dated up to Stale epochs before the checker's newest learned epoch is accepted
     PayeeLag,         \* Most epochs a party's newest learned epoch may be behind now
     RollBudget,       \* Most early rolls between two regular updates
@@ -133,7 +138,7 @@ ClaimOf(x, how) == [kind |-> "claim", bill |-> x, by |-> how]
 VARIABLES
     now,       \* Current epoch, the network's
     rolls,     \* Early rolls since the last regular update
-    mUpd,      \* Regular updates since the merchant locked, counted up to two
+    upd,       \* upd[p]: regular updates since p locked, counted up to two
     locked,    \* Parties that locked their token
     pumped,    \* Goods delivered (-1 before delivery)
     bills,     \* Bills m's lock key signed
@@ -143,10 +148,10 @@ VARIABLES
     sealed,    \* [a |-> logA, m |-> logM] as of each shard's last sealed head
     closed     \* closed[t]: t's shard has a head sealed after the expiry
 
-vars == <<now, rolls, mUpd, locked, pumped, bills, rel, logA, logM, sealed, closed>>
+vars == <<now, rolls, upd, locked, pumped, bills, rel, logA, logM, sealed, closed>>
 
 Init ==
-    /\ now = 0 /\ rolls = 0 /\ mUpd = 0
+    /\ now = 0 /\ rolls = 0 /\ upd = [p \in Parties |-> 0]
     /\ locked = {} /\ pumped = -1 /\ bills = {}
     /\ rel = NoBill
     /\ logA = NoOut /\ logM = NoBill
@@ -164,6 +169,11 @@ Grounds(x) == x # NoBill /\ (BillChecked => x.p = Price)
 
 Minus(a, b) == IF a >= b THEN a - b ELSE 0
 
+Honest(p) == IF p = "P" THEN ~DishonestPayer ELSE ~DishonestMerch
+
+\* A lock is possible: dated by a fresh root, G epochs before the expiry.
+ASSUME G <= Expiry
+
 \* A party's newest learned epoch: up to PayeeLag behind now.
 Views == Minus(now, PayeeLag)..now
 
@@ -171,25 +181,24 @@ Views == Minus(now, PayeeLag)..now
 \* no more than Stale epochs older than v, and no later than now.
 Dates(v) == Minus(v, Stale)..now
 
-\* An honest merchant under MerchSyncs records its bill by the second
-\* regular update after its lock: once that update has come, no epoch follows with
-\* its bill for a delivery unrecorded. It doesn't consult the expiry or now.
+\* An honest merchant under MerchSyncs records its bill by the expiry: the
+\* epoch doesn't pass it with its bill for a delivery unrecorded.
 Overdue ==
     /\ MerchSyncs /\ ~DishonestMerch
-    /\ pumped >= 0 /\ logM = NoBill /\ mUpd >= 2
+    /\ pumped >= 0 /\ logM = NoBill /\ now >= Expiry
 
 \* The next epoch, at a regular update.
 Tick ==
     /\ now < MaxTime /\ ~Overdue
     /\ now' = now + 1 /\ rolls' = 0
-    /\ mUpd' = IF "M" \in locked /\ mUpd < 2 THEN mUpd + 1 ELSE mUpd
+    /\ upd' = [p \in Parties |-> IF p \in locked /\ upd[p] < 2 THEN upd[p] + 1 ELSE upd[p]]
     /\ UNCHANGED <<locked, pumped, bills, rel, logA, logM, sealed, closed>>
 
 \* The next epoch, rolled early, within the roll budget.
 Roll ==
     /\ now < MaxTime /\ ~Overdue /\ rolls < RollBudget
     /\ now' = now + 1 /\ rolls' = rolls + 1
-    /\ UNCHANGED <<mUpd, locked, pumped, bills, rel, logA, logM, sealed, closed>>
+    /\ UNCHANGED <<upd, locked, pumped, bills, rel, logA, logM, sealed, closed>>
 
 \* t's shard seals a head; one sealed after the expiry closes it to claims.
 Seal(t) ==
@@ -197,26 +206,27 @@ Seal(t) ==
     /\ closed' = IF now > Expiry THEN [closed EXCEPT ![t] = TRUE] ELSE closed
     /\ \/ (t = "a" /\ sealed.a # logA) \/ (t = "m" /\ sealed.m # logM)
        \/ (now > Expiry /\ ~closed[t])
-    /\ UNCHANGED <<now, rolls, mUpd, locked, pumped, bills, rel, logA, logM>>
+    /\ UNCHANGED <<now, rolls, upd, locked, pumped, bills, rel, logA, logM>>
 
 \* Tap 1: the payer locks Max under the joint tag; the merchant locks a
 \* zero-value split under the same agreement. Each lock is dated by a seen
-\* root at least G epochs before the expiry.
+\* root at least G epochs before the expiry: an honest party's own newest
+\* learned epoch, or for a dishonest one any date its counterparty accepts.
 Lock(p) ==
     /\ p \notin locked
-    /\ \E v \in Views : \E d \in Dates(v) : d + G <= Expiry
+    /\ IF Honest(p) THEN \E v \in Views : v + G <= Expiry
+                     ELSE \E v \in Views : \E d \in Dates(v) : d + G <= Expiry
     /\ locked' = locked \cup {p}
-    /\ UNCHANGED <<now, rolls, mUpd, pumped, bills, rel, logA, logM, sealed, closed>>
+    /\ UNCHANGED <<now, rolls, upd, pumped, bills, rel, logA, logM, sealed, closed>>
 
 \* The merchant delivers, by the expiry in its newest learned epoch; under
-\* MerchSyncs an honest merchant delivers before the second regular update
-\* after its lock.
+\* MerchSyncs an honest merchant delivers by the expiry.
 Pump(q) ==
     /\ "P" \in locked /\ pumped = -1 /\ now <= Expiry + PayeeLag /\ q \in 0..(Max \div Price)
     /\ ~DishonestMerch => ("M" \in locked /\ ~Settled)
-    /\ (MerchSyncs /\ ~DishonestMerch) => mUpd < 2
+    /\ (MerchSyncs /\ ~DishonestMerch) => now <= Expiry
     /\ pumped' = q
-    /\ UNCHANGED <<now, rolls, mUpd, locked, bills, rel, logA, logM, sealed, closed>>
+    /\ UNCHANGED <<now, rolls, upd, locked, bills, rel, logA, logM, sealed, closed>>
 
 \* m's lock key signs a bill: the merchant's release. Schema hardware never
 \* lets it sign a second.
@@ -225,7 +235,7 @@ SignBill(x) ==
     /\ ~DishonestMerch => (pumped >= 0 /\ x = [q |-> pumped, p |-> Price] /\ bills = {})
     /\ MerchSchema => bills = {}
     /\ bills' = bills \cup {x}
-    /\ UNCHANGED <<now, rolls, mUpd, locked, pumped, rel, logA, logM, sealed, closed>>
+    /\ UNCHANGED <<now, rolls, upd, locked, pumped, rel, logA, logM, sealed, closed>>
 
 \* Tap 2: a's lock key signs one release, the claim of a bill to the
 \* merchant. An honest payer releases only the merchant's bill for what was
@@ -234,14 +244,14 @@ Release(x) ==
     /\ "P" \in locked /\ ~Released /\ now <= Expiry + PayeeLag
     /\ ~DishonestPayer => (x \in bills /\ x = [q |-> pumped, p |-> Price])
     /\ rel' = x
-    /\ UNCHANGED <<now, rolls, mUpd, locked, pumped, bills, logA, logM, sealed, closed>>
+    /\ UNCHANGED <<now, rolls, upd, locked, pumped, bills, logA, logM, sealed, closed>>
 
 \* a dishonest payer spends a elsewhere, if payees accept a locked token:
 \* that entry is recorded first from a's point.
 SpendLocked ==
     /\ "P" \in locked /\ ~LockRespected /\ DishonestPayer /\ ~Released /\ ~Settled
     /\ logA' = [kind |-> "spent", bill |-> NoBill, by |-> "none"]
-    /\ UNCHANGED <<now, rolls, mUpd, locked, pumped, bills, rel, logM, sealed, closed>>
+    /\ UNCHANGED <<now, rolls, upd, locked, pumped, bills, rel, logM, sealed, closed>>
 
 \* The claim entry of the released bill, with the payer's release, until
 \* a's shard closes; the shard checks that it carries a bill m's lock key
@@ -250,7 +260,7 @@ RecordRelease ==
     /\ ~Settled /\ Released /\ ~closed.a
     /\ ReleaseNeedsBill => rel \in bills
     /\ logA' = ClaimOf(rel, "release")
-    /\ UNCHANGED <<now, rolls, mUpd, locked, pumped, bills, rel, logM, sealed, closed>>
+    /\ UNCHANGED <<now, rolls, upd, locked, pumped, bills, rel, logM, sealed, closed>>
 
 \* The merchant's bill, as m's claim, until m's shard closes. m's shard
 \* records it opened, with the terms, and checks it against them (Bills
@@ -259,7 +269,7 @@ RecordBill(x) ==
     /\ logM = NoBill /\ "M" \in locked /\ x \in bills /\ ~closed.m
     /\ MerchShardChecks => x.p = Price
     /\ logM' = x
-    /\ UNCHANGED <<now, rolls, mUpd, locked, pumped, bills, rel, logA, sealed, closed>>
+    /\ UNCHANGED <<now, rolls, upd, locked, pumped, bills, rel, logA, sealed, closed>>
 
 \* a completes to the merchant once the merchant's bill is sealed in m's
 \* shard, checked against the terms a's lock commits to: the claim entry of
@@ -268,7 +278,7 @@ Capture(x) ==
     /\ ~Settled /\ "P" \in locked
     /\ sealed.m = x /\ Grounds(x)
     /\ logA' = ClaimOf(x, "capture")
-    /\ UNCHANGED <<now, rolls, mUpd, locked, pumped, bills, rel, logM, sealed, closed>>
+    /\ UNCHANGED <<now, rolls, upd, locked, pumped, bills, rel, logM, sealed, closed>>
 
 \* a returns to the payer once both shards have closed with no bill sealed
 \* on m's lock (a's own sealed head holds no claim, as a is unsettled).
@@ -278,7 +288,7 @@ Unwind ==
     /\ ByExpiry => \A t \in Toks : closed[t]
     /\ sealed.m = NoBill
     /\ logA' = [kind |-> "unwind", bill |-> NoBill, by |-> "none"]
-    /\ UNCHANGED <<now, rolls, mUpd, locked, pumped, bills, rel, logM, sealed, closed>>
+    /\ UNCHANGED <<now, rolls, upd, locked, pumped, bills, rel, logM, sealed, closed>>
 
 Next ==
     \/ Tick \/ Roll \/ SpendLocked \/ RecordRelease \/ Unwind
@@ -337,9 +347,9 @@ PaysForDelivered ==
     (~DishonestPayer /\ Settled) => ToM <= (IF pumped > 0 THEN pumped ELSE 0) * Price
 
 \* An honest merchant that delivered goods is paid for them, unless, not
-\* recording its bill by the second regular update after its lock
-\* (~MerchSyncs), it let its shard close without it. Expected to FAIL with a
-\* margin below 2 * (RollBudget + 1) + Stale + PayeeLag.
+\* recording its bill by the expiry (~MerchSyncs), it let its shard close
+\* without it. It rests on the shards' closing after the expiry, not on the
+\* margin.
 MerchantPaid ==
     (~DishonestMerch /\ pumped > 0 /\ Settled)
         => \/ ToM = pumped * Price
@@ -358,6 +368,13 @@ CanCapture ==
     (~DishonestMerch /\ pumped > 0 /\ ~Settled /\ bills # {}) =>
         /\ (logM = NoBill /\ ~closed.m) => ENABLED RecordBill(b)
         /\ sealed.m = b => ENABLED Capture(b)
+
+\* Every honest party's lock leaves it at least one whole regular interval
+\* before the expiry: by the time the epoch reaches the expiry, two regular
+\* updates have come since it locked. Expected to FAIL with a margin below
+\* 2 * (RollBudget + 1) + PayeeLag.
+HasInterval ==
+    \A p \in locked : (Honest(p) /\ now >= Expiry) => upd[p] >= 2
 
 \* Nobody is stuck: once both shards have closed, an unsettled lock can be
 \* captured or unwound.

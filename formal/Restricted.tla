@@ -209,6 +209,13 @@ FeeFloor ==
         SetSum({FeeChild(e) : e \in UnencOf(i)})
             >= Fee(SetSum(UNION {Freed(e) : e \in UnencOf(i)}))
 
+\* Sanity, expected to FAIL where a token can be unencumbered in stages
+\* (RestrictedStagesReached): no issuer sees two unencumberings that each
+\* free value, so FeeFloor would be FeesPaid on a single entry.
+UnencumberedOnce ==
+    \A i \in Issuers :
+        Cardinality({e \in UnencOf(i) : SetSum(Freed(e)) > 0}) <= 1
+
 \* Every restricted token is held by a ticket under an allowed schema.
 RestrictedOnAllowed ==
     \A q \in points : q.r # None => q.dest \in Allowed
