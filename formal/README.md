@@ -24,7 +24,7 @@ Or use the VS Code TLA+ extension for an integrated experience.
 | Restricted tokens (v2) | `Restricted.tla` | the v2 core design (not yet in code) | Any entry proposed, the verifier's rules applied: value conserved, restricted value only enters through the issuer's issuing tickets and leaves through its enrolled payees (RestrictedAccounted), and splitting before unencumbering never lowers the fee (FeeFloor); the other invariants restate the rules |
 | Log shard (v2) | `Log.tla` | the v2 core design (not yet in code) | One tokenmap shard that may lie, with signed heads and an honest epoch signer: the sealed log holds one entry per point, an honest shard is never proven against and never displaces a payee that accepted, a payee that checks the sealed head never accepts an entry already lost in it, and every online payee a lying shard displaces holds proof from its own signed head |
 | Joint transfer (v2) | `JointLock.tla` | the v2 core design (not yet in code) | An offline exchange between two parties by locks, with no arbiter: each locks its token by a self-transfer under the agreement's tag, and its lock key signs only a release, the claim of its token; claims and completions count only if recorded by the expiry; a party that released can complete the other's token from that release, and the completion's grounds let the owner claim back in turn; after the expiry, a token completes if the other was moved, and both unwind if neither was; an onward payee accepts a claimed token only if it syncs by the expiry. With dishonest parties: an honest party never loses its token while the other's returns, no agreement ends half and half, onward payees keep their tokens, an honest party can always complete, and no locked token is stuck after the expiry |
-| Hold (v2) | `Hold.tla` | the v2 core design (not yet in code) | A hold as a joint transfer against goods, as at a fuel pump: the payer locks the maximum on its own ticket under the merchant's terms; the merchant delivers and signs a bill; the payer releases the bill, or, if it drove off, the arbiter settles the merchant's bill at the terms' price after the expiry, with an appeal window only the merchant can use before the payer unwinds. With a dishonest payer or merchant, and schema hardware: no evidence against an honest party, the merchant never receives more than the maximum, a settlement charges the terms' price, an honest payer pays the bill it released unless it holds evidence against the merchant, an honest merchant is paid for what it delivered unless it let its window pass, and nobody honest is stuck |
+| Hold (v2) | `Hold.tla` | the v2 core design (not yet in code) | A hold as a joint transfer against goods, as at a fuel pump, with no arbiter: the payer locks the maximum on its own ticket under the merchant's terms; the merchant delivers and signs a bill; the payer's lock key releases the bill, or, if the payer drove off, the merchant records its bill against the lock by the expiry, checked against the terms; after the expiry, a lock with nothing recorded goes back to the payer. With a dishonest payer or merchant: no evidence against an honest merchant, the merchant never receives more than the maximum, a capture charges the terms' price, an honest payer pays the bill it released unless it holds evidence against the merchant, an honest merchant is paid for what it delivered unless it let the expiry pass, and nothing is stuck |
 
 ## Running TLC
 
@@ -159,18 +159,18 @@ for c in NoTimingRule NoDeadline Ungrounded; do
 done
 
 # Check a v2 hold: both honest; a dishonest payer; a dishonest merchant; both
-# dishonest; a dishonest payer on schema hardware with a dishonest merchant
-for c in "" DishonestPayer DishonestMerchant BothDishonest Schema; do
+# dishonest
+for c in "" DishonestPayer DishonestMerchant BothDishonest; do
   java -jar tla2tools.jar -deadlock -config Hold$c.cfg Hold.tla
 done
 # Expected to fail:
-#   HoldUnchecked: PriceHonored (an arbiter that doesn't check the bill's
-#     unit price against the terms pays an overcharge)
-#   HoldNoWindow: MerchantPaid (without the merchant's appeal window, a payer
-#     that pumped unwinds right after the expiry and pays nothing)
+#   HoldUnchecked: PriceHonored (a shard that doesn't check the bill's unit
+#     price against the terms records an overcharge)
+#   HoldEarly: MerchantPaid (a payer that may unwind before the expiry pumps
+#     and then takes its tokens back before the merchant records its bill)
 #   HoldSpendLocked: MerchantPaid (if payees accept a locked token, the payer
-#     spends it elsewhere after pumping, with no evidence)
-for c in Unchecked NoWindow SpendLocked; do
+#     spends it elsewhere after pumping)
+for c in Unchecked Early SpendLocked; do
   java -jar tla2tools.jar -deadlock -config Hold$c.cfg Hold.tla
 done
 

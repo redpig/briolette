@@ -1,41 +1,35 @@
 ------------------------------- MODULE Hold -------------------------------
 (*
  * A hold in the Briolette v2 core design: a joint transfer against goods,
- * as at a fuel pump. The payer locks the maximum on its own ticket; the
- * merchant delivers goods and signs a bill; the payer releases the bill, or
- * an arbiter settles after the expiry.
+ * as at a fuel pump, settled by the shards from checkable grounds.
  *
  * Tap 1 (Lock): the merchant's terms (the unit price, Price, and the
- * maximum, Max) go into the agreement, and the payer locks Max by a self-transfer under the
- * joint tag. The merchant delivers some quantity of goods (Pump) and signs a
- * bill (SignBill): a quantity at a unit price. A bill is paid only from the
- * locked tokens, so it never exceeds Max. Tap 2 (Release): the payer's lock key signs the claim of
- * a merchant-signed bill; the rest returns to the payer. The lock key signs
- * a release or a void, never both, unless the payer is dishonest on a
- * default ticket (evidence) - schema hardware (HW) refuses.
+ * maximum, Max) go into the agreement, and the payer locks Max by a
+ * self-transfer under the joint tag, committing to the terms. The merchant
+ * delivers some quantity of goods (Pump) and signs a bill (SignBill): a
+ * quantity at a unit price. A bill is paid only from the locked tokens, so it
+ * never exceeds Max. Tap 2 (Release): the payer's lock key signs the claim of
+ * a merchant-signed bill, and the rest returns to the payer; the lock key
+ * signs nothing else.
  *
  * Settlement, the first recorded winning:
  *   "release"  the payer's release of a bill (RecordRelease);
- *   "void"     a mutual void, both parties' void signatures (RecordVoid);
- *   "capture"  after the expiry and within the merchant's appeal window, the
- *              arbiter pays a merchant-signed bill whose unit price it checked
- *              against the terms (ArbCapture);
- *   "unwind"   after the appeal window, the arbiter returns everything to a
- *              payer presenting its void signature (ArbUnwind).
- * Disputes about the quantity delivered, and a network arbiter's reversals,
- * happen after settlement and aren't modelled.
+ *   "capture"  by the expiry, the merchant's bill recorded against the lock,
+ *              which the shard checks against the terms (Capture);
+ *   "unwind"   after the expiry, with nothing recorded, everything back to
+ *              the payer (Unwind).
+ * Disputes about the quantity delivered, and a network's refunds, happen
+ * after settlement and aren't modelled.
  *
- * An honest merchant delivers once while the lock is unsettled, signs one
- * bill for what it delivered at the agreed price,
- * signs a void only if it delivered nothing, and appeals within its window.
- * An honest payer releases only the bill for what was delivered, and voids
- * only if it hasn't released. A dishonest party signs anything its hardware
- * lets it.
+ * An honest merchant delivers once while the lock is unsettled, and signs one
+ * bill for what it delivered at the agreed price. An honest payer releases
+ * only the bill for what was delivered. A dishonest party signs anything.
  *
  * Sanity variants, each switching off one rule:
- *   BillChecked = FALSE     the arbiter pays a bill at a price other than the
- *                           terms';
- *   MerchantWindow = FALSE  the payer may unwind right after the expiry;
+ *   BillChecked = FALSE     the shard records a bill at a price other than
+ *                           the terms';
+ *   ByExpiry = FALSE        the payer may unwind before the expiry, while the
+ *                           merchant may still record its bill;
  *   LockRespected = FALSE   payees accept a locked token, so the payer can
  *                           spend it elsewhere.
  *)
@@ -44,14 +38,12 @@ EXTENDS Integers, FiniteSets
 CONSTANTS
     Max,             \* The maximum held, from the merchant's terms
     Price,           \* The unit price, from the merchant's terms
-    DishonestPayer,  \* Whether the payer signs anything its hardware lets it
+    DishonestPayer,  \* Whether the payer signs anything
     DishonestMerch,  \* Whether the merchant signs anything
-    HW,              \* Whether the payer's lock key is on schema hardware
     Expiry,          \* The agreement's expiry
-    Window,          \* The merchant's appeal window after the expiry
     MaxTime,         \* Bound on time
-    BillChecked,     \* The arbiter pays only bills at the terms' unit price
-    MerchantWindow,  \* Only the merchant may act during the appeal window
+    BillChecked,     \* The shard records only bills at the terms' unit price
+    ByExpiry,        \* Captures by the expiry; unwinds only after it
     LockRespected    \* Payees refuse a locked token
 
 Prices == {Price, Price + 1}   \* Price + 1 lets a dishonest merchant bill above the terms
@@ -64,17 +56,16 @@ VARIABLES
     locked,    \* Whether the payer locked Max
     pumped,    \* Goods delivered (-1 before delivery)
     bills,     \* Bills the merchant signed
-    psig,      \* What the payer's lock key signed: subset of {"rel", "void", "spend"}
     rel,       \* The bill the payer released (quantity -1 if none)
-    mvoid,     \* Whether the merchant signed a void
-    out        \* Settlement: [kind, toM, p, at], kind "none" before settlement
+    spent,     \* Whether the payer spent the locked tokens elsewhere
+    out        \* Settlement: [kind, toM, p], kind "none" before settlement
 
-vars == <<now, locked, pumped, bills, psig, rel, mvoid, out>>
+vars == <<now, locked, pumped, bills, rel, spent, out>>
 
 Init ==
     /\ now = 0 /\ locked = FALSE /\ pumped = -1 /\ bills = {}
-    /\ psig = {} /\ rel = NoRel /\ mvoid = FALSE
-    /\ out = [kind |-> "none", toM |-> 0, p |-> Price, at |-> 0]
+    /\ rel = NoRel /\ spent = FALSE
+    /\ out = [kind |-> "none", toM |-> 0, p |-> Price]
 
 Settled == out.kind # "none"
 Released == rel.q >= 0
@@ -82,87 +73,67 @@ Released == rel.q >= 0
 Tick ==
     /\ now < MaxTime
     /\ now' = now + 1
-    /\ UNCHANGED <<locked, pumped, bills, psig, rel, mvoid, out>>
+    /\ UNCHANGED <<locked, pumped, bills, rel, spent, out>>
 
 Lock ==
     /\ ~locked /\ now <= Expiry
     /\ locked' = TRUE
-    /\ UNCHANGED <<now, pumped, bills, psig, rel, mvoid, out>>
+    /\ UNCHANGED <<now, pumped, bills, rel, spent, out>>
 
 Pump(q) ==
     /\ locked /\ pumped = -1 /\ now <= Expiry /\ q \in 0..(Max \div Price)
-    /\ ~DishonestMerch => (~Settled /\ ~mvoid)
+    /\ ~DishonestMerch => ~Settled
     /\ pumped' = q
-    /\ UNCHANGED <<now, locked, bills, psig, rel, mvoid, out>>
+    /\ UNCHANGED <<now, locked, bills, rel, spent, out>>
 
 SignBill(x) ==
     /\ locked /\ x \notin bills
     /\ ~DishonestMerch => (pumped >= 0 /\ x = [q |-> pumped, p |-> Price] /\ bills = {})
     /\ bills' = bills \cup {x}
-    /\ UNCHANGED <<now, locked, pumped, psig, rel, mvoid, out>>
+    /\ UNCHANGED <<now, locked, pumped, rel, spent, out>>
 
-PayerMay(k) == /\ HW => psig = {}
-               /\ ~DishonestPayer => psig = {}
-
+\* The payer's lock key signs one release, of a merchant-signed bill.
 Release(x) ==
-    /\ locked /\ "rel" \notin psig /\ x \in bills /\ now <= Expiry
-    /\ PayerMay("rel")
+    /\ locked /\ ~Released /\ ~spent /\ x \in bills /\ now <= Expiry
     /\ ~DishonestPayer => x = [q |-> pumped, p |-> Price]
-    /\ psig' = psig \cup {"rel"} /\ rel' = x
-    /\ UNCHANGED <<now, locked, pumped, bills, mvoid, out>>
+    /\ rel' = x
+    /\ UNCHANGED <<now, locked, pumped, bills, spent, out>>
 
-PayerVoid ==
-    /\ locked /\ "void" \notin psig
-    /\ PayerMay("void")
-    /\ psig' = psig \cup {"void"}
-    /\ UNCHANGED <<now, locked, pumped, bills, rel, mvoid, out>>
-
-MerchVoid ==
-    /\ locked /\ ~mvoid
-    /\ ~DishonestMerch => pumped <= 0
-    /\ mvoid' = TRUE
-    /\ UNCHANGED <<now, locked, pumped, bills, psig, rel, out>>
-
-\* A dishonest payer spends the locked tokens elsewhere, if payees accept them.
+\* A dishonest payer spends the locked tokens elsewhere, if payees accept
+\* them: its lock key then never signs a release.
 SpendLocked ==
-    /\ locked /\ ~LockRespected /\ DishonestPayer /\ "spend" \notin psig /\ ~Settled
-    /\ PayerMay("spend")
-    /\ psig' = psig \cup {"spend"}
-    /\ out' = [kind |-> "spent", toM |-> 0, p |-> Price, at |-> now]
-    /\ UNCHANGED <<now, locked, pumped, bills, rel, mvoid>>
+    /\ locked /\ ~LockRespected /\ DishonestPayer /\ ~Released /\ ~spent /\ ~Settled
+    /\ spent' = TRUE
+    /\ out' = [kind |-> "spent", toM |-> 0, p |-> Price]
+    /\ UNCHANGED <<now, locked, pumped, bills, rel>>
 
-Settle(kind, toM, p) == out' = [kind |-> kind, toM |-> toM, p |-> p, at |-> now]
+Settle(kind, toM, p) == out' = [kind |-> kind, toM |-> toM, p |-> p]
 
 RecordRelease ==
     /\ ~Settled /\ Released
     /\ Settle("release", Amt(rel), rel.p)
-    /\ UNCHANGED <<now, locked, pumped, bills, psig, rel, mvoid>>
+    /\ UNCHANGED <<now, locked, pumped, bills, rel, spent>>
 
-RecordVoid ==
-    /\ ~Settled /\ "void" \in psig /\ mvoid
-    /\ Settle("void", 0, Price)
-    /\ UNCHANGED <<now, locked, pumped, bills, psig, rel, mvoid>>
-
-InWindow == now > Expiry /\ now <= Expiry + Window
-
-\* The merchant appeals with a signed bill; an honest merchant appeals with its one bill.
-ArbCapture(x) ==
-    /\ ~Settled /\ InWindow /\ x \in bills
+\* By the expiry, the merchant records a signed bill against the lock; the
+\* shard checks it against the terms the lock commits to.
+Capture(x) ==
+    /\ ~Settled /\ locked /\ x \in bills
+    /\ ByExpiry => now <= Expiry
     /\ BillChecked => x.p = Price
     /\ Settle("capture", Amt(x), x.p)
-    /\ UNCHANGED <<now, locked, pumped, bills, psig, rel, mvoid>>
+    /\ UNCHANGED <<now, locked, pumped, bills, rel, spent>>
 
-ArbUnwind ==
-    /\ ~Settled /\ locked /\ "void" \in psig
-    /\ now > Expiry + (IF MerchantWindow THEN Window ELSE 0)
+\* After the expiry, with nothing recorded, the payer takes its tokens back.
+Unwind ==
+    /\ ~Settled /\ locked
+    /\ ByExpiry => now > Expiry
     /\ Settle("unwind", 0, Price)
-    /\ UNCHANGED <<now, locked, pumped, bills, psig, rel, mvoid>>
+    /\ UNCHANGED <<now, locked, pumped, bills, rel, spent>>
 
 Next ==
-    \/ Tick \/ Lock \/ PayerVoid \/ MerchVoid \/ SpendLocked
-    \/ RecordRelease \/ RecordVoid \/ ArbUnwind
+    \/ Tick \/ Lock \/ SpendLocked \/ RecordRelease \/ Unwind
     \/ \E q \in 0..Max : Pump(q)
-    \/ \E x \in Bills : SignBill(x) \/ Release(x) \/ ArbCapture(x)
+    \/ \E x \in Bills : SignBill(x) \/ Release(x) \/ Capture(x)
 
 Spec == Init /\ [][Next]_vars
 
@@ -170,18 +141,15 @@ Spec == Init /\ [][Next]_vars
 \* Properties
 \* -----------------------------------------------------------------------
 
-PayerEvidence == Cardinality(psig) >= 2
 MerchEvidence == Cardinality(bills) >= 2
 
-\* No evidence against an honest party.
-NoFraming ==
-    /\ ~DishonestPayer => ~PayerEvidence
-    /\ ~DishonestMerch => ~MerchEvidence
+\* No evidence against an honest merchant.
+NoFraming == ~DishonestMerch => ~MerchEvidence
 
 \* The merchant never receives more than the maximum; the payer gets the rest.
 MerchantBounded == Settled => out.toM <= Max
 
-\* An arbiter's settlement charges the terms' unit price.
+\* A settlement charges the terms' unit price.
 PriceHonored == out.kind = "capture" => out.p = Price
 
 \* An honest payer that released a bill pays that bill, unless it holds
@@ -191,22 +159,18 @@ ReleaseHonored ==
         => (out.toM = Amt(rel) \/ MerchEvidence)
 
 \* An honest merchant that delivered goods is paid for them, unless it let
-\* its appeal window pass, or holds evidence against the payer.
+\* the expiry pass without recording its bill.
 MerchantPaid ==
     (~DishonestMerch /\ pumped > 0 /\ Settled)
         => \/ out.toM = pumped * Price
-           \/ (out.kind = "unwind" /\ out.at > Expiry + Window)
-           \/ PayerEvidence
+           \/ (out.kind = "unwind" /\ now > Expiry)
 
-\* An honest merchant that delivered goods can always appeal within its window.
-CanAppeal ==
-    (~DishonestMerch /\ pumped > 0 /\ ~Settled /\ InWindow /\ bills # {})
-        => ENABLED ArbCapture([q |-> pumped, p |-> Price])
+\* An honest merchant that delivered goods can record its bill until the expiry.
+CanCapture ==
+    (~DishonestMerch /\ pumped > 0 /\ ~Settled /\ now <= Expiry /\ bills # {})
+        => ENABLED Capture([q |-> pumped, p |-> Price])
 
-\* An honest payer is never stuck: after the window it can unwind, or the
-\* merchant's bill settles it.
-NotStuck ==
-    (~DishonestPayer /\ locked /\ ~Settled /\ now > Expiry + Window /\ ~Released)
-        => (ENABLED ArbUnwind \/ ENABLED PayerVoid)
+\* Nobody is stuck: after the expiry, an unsettled lock can be unwound.
+NotStuck == (locked /\ ~Settled /\ now > Expiry) => ENABLED Unwind
 
 =============================================================================
