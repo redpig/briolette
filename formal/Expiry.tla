@@ -33,21 +33,27 @@
  *             allows recovery (SchemaRecovery). Every other token, even on a
  *             schema ticket, recovers after a loss like any token, and a
  *             stranded token always leaves by the holder's own recovery
- *             wallet, whatever the schema. A recovery displaces only a
- *             payment whose payee didn't sync, which is no one's double
- *             spend.
+ *             wallet, whatever the schema. A token whose tag names a schema
+ *             that forbids recovery can leave only that way, so a shard
+ *             accepts its recovery entry from the holder's own recovery nym;
+ *             it can't tell whether the token is stranded, so a dishonest
+ *             holder's own recovery wallet may move any such token. A
+ *             recovery displaces only a payment whose payee didn't sync,
+ *             which is no one's double spend.
  * A key that signs twice is evidence. On a ticket under a schema with
  * genuine hardware (SchemaTicket, ~BrokenHW), no key signs twice.
  *
  * A token's soft-expiry deadline is the earliest expiry of any ticket in
  * its history, EarlierExpiry (this ticket's, or an earlier-expiring one's),
- * plus SoftExpiry. Recovery opens at it. Under v1's soft-expiry rule a payee
- * refuses a token whose soft-expiry deadline falls at or before its own sync
- * deadline: a later payee in an offline chain (SoftExpiryRule), and the
- * first payee (FirstPayeeRule). A payee that won't sync may pay a token on,
- * offline, to a later payee who will (Relay). RefuseAtDeadline = FALSE is a
- * sanity variant in which payees refuse only a deadline strictly before
- * their sync deadline.
+ * plus SoftExpiry, or its token expiry, TokenExpiry, if that is earlier.
+ * Recovery opens at it. A payment is dated by the token expiry. Under v1's
+ * soft-expiry rule a payee refuses a token whose soft-expiry deadline falls
+ * at or before its own sync deadline: a later payee in an offline chain
+ * (SoftExpiryRule), and the first payee (FirstPayeeRule). A payee that won't
+ * sync may pay a token on, offline, to a later payee who will (Relay).
+ * Sanity variants: RefuseAtDeadline = FALSE, payees refuse only a deadline
+ * strictly before their sync deadline; RuleCapped = FALSE, payees test the
+ * soft-expiry deadline without the token expiry's cap.
  *
  * Early epoch rolls: evidence may roll an epoch early (Roll), up to
  * RollBudget times per scheduled epoch, advancing the epoch count, now,
@@ -74,10 +80,9 @@
  * Holders: "honest" keeps its record and never moves a token it paid out;
  * "lost" does so until it loses its device, after which only its recovery
  * wallets act; "dishonest" signs anything its hardware lets it, and may
- * claim recovery as if its device were lost. The stranded path is modelled
- * for a holder with its record only: a dishonest holder's own recovery
- * wallet acts on a record the holder controls, so its claim is a claim of
- * loss, under the tag's rule.
+ * claim recovery as if its device were lost, or, for a token whose tag
+ * names a schema that forbids recovery, have its own recovery wallet move
+ * it from the holder's own recovery nym, stranded or not.
  *
  * One global clock; partitions and the swap service's payout aren't
  * modelled.
@@ -106,13 +111,15 @@ CONSTANTS
     RecordEnd,       \* Last epoch in which an entry from a point on this ticket is recorded
     MaxTime,         \* Bound on time
     OfflineViews,    \* Whether offline parties' newest epoch update may lag the current epoch
-    CountFromView    \* Whether a payee counts the roll budget from its view, not from acceptance
+    CountFromView,   \* Whether a payee counts the roll budget from its view, not from acceptance
+    TokenExpiry,     \* The tokens' own expiry; it caps their soft-expiry deadline
+    RuleCapped       \* Whether payees test the soft-expiry deadline with that cap
 
 ASSUME Stranded \subseteq Toks
 ASSUME HolderKind \in {"honest", "lost", "dishonest"}
 ASSUME EarlierExpiry <= Expiry
 ASSUME RecordEnd <= RedeemEnd
-ASSUME EarlierExpiry + SoftExpiry <= RedeemEnd
+ASSUME TokenExpiry <= RedeemEnd
 ASSUME Tagged => SchemaTicket
 
 VARIABLES
@@ -136,8 +143,11 @@ Enforced == SchemaTicket /\ ~BrokenHW
 \* The holder may make o's transfer key sign again: only if nobody stops it.
 MaySignAgain(o) == ~HasRecord /\ ~Enforced
 
-\* The tokens' soft-expiry deadline; recovery opens at it.
-SoftDeadline == EarlierExpiry + SoftExpiry
+\* The tokens' soft-expiry deadline, capped by their token expiry; recovery
+\* opens at it. Under RuleCapped = FALSE payees test only the uncapped one.
+UncappedDeadline == EarlierExpiry + SoftExpiry
+SoftDeadline == IF TokenExpiry < UncappedDeadline THEN TokenExpiry ELSE UncappedDeadline
+RuleDeadline == IF RuleCapped THEN SoftDeadline ELSE UncappedDeadline
 
 \* A span of n scheduled epochs in epochs: n, plus the early rolls the budget
 \* allows within it, if it is counted. A span that starts partway through a
@@ -156,7 +166,7 @@ SyncDeadline(v) ==
 
 \* A payee with view v accepts now under the soft-expiry rule.
 RuleAccepts(v) ==
-    IF RefuseAtDeadline THEN SyncDeadline(v) < SoftDeadline ELSE SyncDeadline(v) <= SoftDeadline
+    IF RefuseAtDeadline THEN SyncDeadline(v) < RuleDeadline ELSE SyncDeadline(v) <= RuleDeadline
 
 Current == [e |-> now, s |-> sched]
 
@@ -196,13 +206,14 @@ SeeUpdate ==
     /\ UNCHANGED <<now, sched, rolls, spends, recorded, moved, relays, lost>>
 
 \* A payment dated by expiry, under o's transfer key, to a first payee who
-\* applies the soft-expiry rule if FirstPayeeRule. (A stranded token may have
-\* been paid in the same transfer tree as the token that used its key.) An
-\* honest holder never pays a token it moved; schema hardware refuses a key
-\* that signed.
+\* applies the soft-expiry rule if FirstPayeeRule, and dated by the token
+\* expiry. (A stranded token may have been paid in the same transfer tree as
+\* the token that used its key.) An honest holder never pays a token it
+\* moved; schema hardware refuses a key that signed.
 Spend(o) ==
     /\ ~lost
     /\ now <= Expiry + Stale
+    /\ now <= TokenExpiry + Stale
     /\ FirstPayeeRule => RuleAccepts(view)
     /\ o \notin Paid
     /\ o \in MovedToks => MaySignAgain(o)
@@ -259,11 +270,14 @@ Leftover(o) ==
 \* lost device's ticket (or a dishonest holder claims to be one), unless its
 \* tag names a schema that doesn't allow recovery; or, whatever the schema,
 \* a stranded token the holder never paid out, by the holder's own recovery
-\* wallet.
+\* wallet; or a token whose tag names a schema that forbids recovery, by a
+\* dishonest holder's own recovery wallet, which the shard accepts from the
+\* holder's own recovery nym without knowing whether the token is stranded.
 Recover(o) ==
     /\ now >= SoftDeadline /\ now <= RecordEnd
     /\ \/ (lost \/ HolderKind = "dishonest") /\ (Tagged => SchemaRecovery)
        \/ HasRecord /\ o \in Stranded /\ o \notin Paid
+       \/ HolderKind = "dishonest" /\ Tagged /\ ~SchemaRecovery
     /\ o \notin Gone
     /\ moved' = moved \cup {[o |-> o, how |-> "recovery"]}
     /\ UNCHANGED <<now, sched, rolls, spends, recorded, relays, lost, view>>
@@ -288,8 +302,11 @@ LeftoverForkIsDoubleSpend ==
         => (HolderKind = "dishonest" /\ ~Enforced)
 
 \* No free money from schema tickets: on genuine hardware no token is both
-\* paid out and moved by its holder, so even a payee who never syncs keeps
-\* its token. Expected to FAIL with BrokenHW.
+\* paid out and moved by its holder under its transfer key, so no payee loses
+\* to a double spend. A recovery may still displace a payee that didn't
+\* sync, also of a token whose tag names a schema that forbids recovery,
+\* which the holder's own recovery wallet can move: for such a token only
+\* payees that sync are protected. Expected to FAIL with BrokenHW.
 NoFreeMoney ==
     SchemaTicket =>
         \A m \in moved : m.how # "recovery" => m.o \notin Paid
@@ -318,8 +335,10 @@ ForkIsDoubleSpendOrRecovery ==
 
 \* On a schema ticket with genuine hardware no payee, synced or not, is
 \* displaced, when its tokens carry a tag naming a schema that doesn't allow
-\* recovery. Expected to FAIL with SchemaRecovery: a schema that allows
-\* recovery gives detection, not prevention.
+\* recovery and its holder isn't dishonest. Expected to FAIL with
+\* SchemaRecovery: a schema that allows recovery gives detection, not
+\* prevention; and with a dishonest holder, whose own recovery wallet moves
+\* a token whose payee didn't sync.
 SchemaPayeeKeeps ==
     Enforced => Paid \cap MovedToks = {}
 

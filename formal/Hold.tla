@@ -36,13 +36,16 @@
  *              sealed-head proof from m's shard that the merchant's bill,
  *              m's claim, is recorded (RecordBill, until m's shard closes),
  *              checked by a's shard against the terms a's lock commits to.
+ *              m's shard records a bill only opened, with the terms, and
+ *              checks it against them itself (MerchShardChecks), so a
+ *              sealed bill is always one the terms allow.
  *              Both append the same entry for the same bill, so whatever was
  *              paid on offline from the payer's release, the merchant's
  *              proceeds or the payer's change, stays valid whichever way the
  *              claim is recorded;
  *   "unwind"   everything back to the payer (Unwind), whose grounds are both
- *              shards' heads sealed after the expiry, neither holding a claim
- *              that grounds a capture.
+ *              shards' heads sealed after the expiry, with no bill sealed on
+ *              m's lock.
  * m is worth nothing, so its own settlement moves no value and isn't
  * modelled beyond its claim. A lock over a token already spent elsewhere is
  * JointLock.tla's case, and isn't modelled here. Disputes about the quantity
@@ -75,6 +78,8 @@
  *                             same bill (the rule before review 8);
  *   BillChecked = FALSE       a's shard captures a bill at a price other
  *                             than the terms';
+ *   MerchShardChecks = FALSE  m's shard records a bill at a price other than
+ *                             the terms', which then blocks the unwind;
  *   ByExpiry = FALSE          the payer may unwind before the shards close,
  *                             while the merchant may still record its bill;
  *   LockRespected = FALSE     payees accept a locked token, so the payer can
@@ -102,7 +107,8 @@ CONSTANTS
     LockRespected,    \* Payees refuse a locked token
     ReleaseNeedsBill, \* a's shard records only a release of a merchant-signed bill
     MerchSchema,      \* The merchant's lock key is under a schema whose hardware signs at most one bill
-    SeparateSuccessors \* Sanity: a release and a capture are different entries
+    SeparateSuccessors, \* Sanity: a release and a capture are different entries
+    MerchShardChecks  \* m's shard records only a bill the terms allow
 
 Parties == {"P", "M"}
 Toks == {"a", "m"}
@@ -232,9 +238,12 @@ RecordRelease ==
     /\ logA' = ClaimOf(rel, "release")
     /\ UNCHANGED <<now, sched, rolls, locked, pumped, pumpedAt, bills, rel, logM, sealed, closed>>
 
-\* The merchant's bill, as m's claim, until m's shard closes.
+\* The merchant's bill, as m's claim, until m's shard closes. m's shard
+\* records it opened, with the terms, and checks it against them (Bills
+\* keeps it within the maximum).
 RecordBill(x) ==
     /\ logM = NoBill /\ "M" \in locked /\ x \in bills /\ ~closed.m
+    /\ MerchShardChecks => x.p = Price
     /\ logM' = x
     /\ UNCHANGED <<now, sched, rolls, locked, pumped, pumpedAt, bills, rel, logA, sealed, closed>>
 
@@ -247,13 +256,13 @@ Capture(x) ==
     /\ logA' = ClaimOf(x, "capture")
     /\ UNCHANGED <<now, sched, rolls, locked, pumped, pumpedAt, bills, rel, logM, sealed, closed>>
 
-\* a returns to the payer once both shards have closed with no claim sealed
-\* that grounds a capture (a's own sealed head holds none, as a is unsettled).
+\* a returns to the payer once both shards have closed with no bill sealed
+\* on m's lock (a's own sealed head holds no claim, as a is unsettled).
 \* Under ByExpiry = FALSE, without waiting for them to close.
 Unwind ==
     /\ ~Settled /\ "P" \in locked
     /\ ByExpiry => \A t \in Toks : closed[t]
-    /\ ~Grounds(sealed.m)
+    /\ sealed.m = NoBill
     /\ logA' = [kind |-> "unwind", bill |-> NoBill, by |-> "none"]
     /\ UNCHANGED <<now, sched, rolls, locked, pumped, pumpedAt, bills, rel, logM, sealed, closed>>
 
