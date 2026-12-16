@@ -5,9 +5,11 @@
  *
  * Tap 1 (Lock): the merchant's terms (the unit price, Price, and the
  * maximum, Max) go into the agreement, and the payer locks Max by a
- * self-transfer under the joint tag, committing to the terms. The merchant
- * delivers some quantity of goods (Pump) and signs a bill (SignBill): a
- * quantity at a unit price. A bill is paid only from the locked tokens, so it
+ * self-transfer under the joint tag, committing to the terms; the merchant
+ * locks a zero-value split of its own token under the same agreement. The
+ * merchant delivers some quantity of goods (Pump) and its lock key signs a
+ * bill (SignBill), its release: a quantity at a unit price. Two bills are
+ * that key signing twice. A bill is paid only from the locked tokens, so it
  * never exceeds Max. Tap 2 (Release): the payer's lock key signs the claim of
  * a merchant-signed bill, and the rest returns to the payer; the lock key
  * signs nothing else.
@@ -141,6 +143,7 @@ Spec == Init /\ [][Next]_vars
 \* Properties
 \* -----------------------------------------------------------------------
 
+\* Evidence against the merchant: its lock key signed two bills.
 MerchEvidence == Cardinality(bills) >= 2
 
 \* No evidence against an honest merchant.
