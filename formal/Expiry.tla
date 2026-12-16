@@ -69,7 +69,9 @@ CONSTANTS
     BackupUnchecked, \* Sanity variant: backup keys move tokens without a stranded proof
     HolderKind,      \* "honest", "lost" or "dishonest"
     Expiry,          \* Last epoch in which the ticket may receive or pay anyone but the swapper
-    Sync,            \* Payee sync deadline, in epochs
+    Sync,            \* Payee sync deadline, in scheduled epochs
+    RollBudget,      \* Early epoch rolls allowed per scheduled epoch (a policy knob)
+    CountBudget,     \* Whether payees count the roll budget into their sync deadline
     SoftExpiry,      \* Soft-expiry epochs, counted from EarlierExpiry
     Close,           \* The ticket closes then
     SoftExpiryRule,  \* Whether later payees apply the soft-expiry rule
@@ -89,14 +91,16 @@ ASSUME Close <= RedeemEnd
 ASSUME DormantRedemption \in BOOLEAN
 
 VARIABLES
-    now,        \* Current epoch
+    now,        \* Current epoch, scheduled and early rolls together
+    sched,      \* Scheduled epochs elapsed: a payee's own sense of time
+    rolls,      \* Early rolls in the current scheduled epoch
     spends,     \* Payments: set of [o, made, syncs]
     recorded,   \* Tokens whose payment is recorded
     moved,      \* Moves to the swapper: set of [o, how] with how in {"leftover", "backup", "recovery", "dormant"}
     relays,     \* Later payees of unrecorded payments: set of [o, at]
     lost        \* Whether the holder's device is lost
 
-vars == <<now, spends, recorded, moved, relays, lost>>
+vars == <<now, sched, rolls, spends, recorded, moved, relays, lost>>
 
 Paid == {s.o : s \in spends}
 MovedToks == {m.o : m \in moved}
@@ -112,27 +116,40 @@ SoftDeadline == EarlierExpiry + SoftExpiry
 \* The last epoch in which an entry from a point on this ticket is recorded.
 LastEntry == IF DormantRedemption THEN RedeemEnd ELSE Close
 
+\* A payee's sync deadline in epochs: its sync span, plus the early rolls the
+\* budget allows within it, if it counts them. A span of Sync scheduled epochs
+\* that starts partway through one touches Sync + 1 of them.
+SyncSpan == IF CountBudget THEN Sync + (Sync + 1) * RollBudget ELSE Sync
+
 \* A payee paid now accepts under the soft-expiry rule.
 RuleAccepts ==
-    IF RefuseAtDeadline THEN now + Sync < SoftDeadline ELSE now + Sync <= SoftDeadline
+    IF RefuseAtDeadline THEN now + SyncSpan < SoftDeadline ELSE now + SyncSpan <= SoftDeadline
 
 Init ==
-    /\ now = 0
+    /\ now = 0 /\ sched = 0 /\ rolls = 0
     /\ spends = {}
     /\ recorded = {}
     /\ moved = {}
     /\ relays = {}
     /\ lost = FALSE
 
+\* A payee that syncs does so within Sync scheduled epochs: scheduled time
+\* doesn't pass its deadline unrecorded. Early rolls aren't held back.
 Overdue ==
-    \/ \E s \in spends : s.syncs /\ s.o \notin Gone /\ s.made + Sync <= now
-    \/ \E r \in relays : r.o \notin Gone /\ r.at + Sync <= now
+    \/ \E s \in spends : s.syncs /\ s.o \notin Gone /\ s.madeS + Sync <= sched
+    \/ \E r \in relays : r.o \notin Gone /\ r.atS + Sync <= sched
 
 Tick ==
     /\ now < MaxTime
     /\ ~Overdue
-    /\ now' = now + 1
+    /\ now' = now + 1 /\ sched' = sched + 1 /\ rolls' = 0
     /\ UNCHANGED <<spends, recorded, moved, relays, lost>>
+
+\* Evidence rolls an epoch early, within the budget, whatever payees are doing.
+Roll ==
+    /\ now < MaxTime /\ rolls < RollBudget
+    /\ now' = now + 1 /\ rolls' = rolls + 1
+    /\ UNCHANGED <<sched, spends, recorded, moved, relays, lost>>
 
 \* A payment dated by expiry, under o's transfer key, to a first payee who
 \* applies the soft-expiry rule if FirstPayeeRule. (A stranded token may have
@@ -147,8 +164,8 @@ Spend(o) ==
     /\ o \in MovedToks => MaySignAgain(o)
     /\ o \notin Gone \/ ~HasRecord
     /\ \E syncs \in BOOLEAN :
-         spends' = spends \cup {[o |-> o, made |-> now, syncs |-> syncs]}
-    /\ UNCHANGED <<now, recorded, moved, relays, lost>>
+         spends' = spends \cup {[o |-> o, made |-> now, madeS |-> sched, syncs |-> syncs]}
+    /\ UNCHANGED <<now, sched, rolls, recorded, moved, relays, lost>>
 
 \* A payee that won't sync pays o on, offline, to a later payee who will,
 \* under the soft-expiry rule if it applies.
@@ -157,8 +174,8 @@ Relay(o) ==
     /\ ~\E r \in relays : r.o = o
     /\ o \notin Gone
     /\ SoftExpiryRule => RuleAccepts
-    /\ relays' = relays \cup {[o |-> o, at |-> now]}
-    /\ UNCHANGED <<now, spends, recorded, moved, lost>>
+    /\ relays' = relays \cup {[o |-> o, at |-> now, atS |-> sched]}
+    /\ UNCHANGED <<now, sched, rolls, spends, recorded, moved, lost>>
 
 \* The payee or a later payee syncs, in time or late, or the holder
 \* submits; the tokenmap records it if the token has no recorded entry from
@@ -169,13 +186,13 @@ Record(s) ==
     /\ now <= LastEntry
     /\ s.o \notin Gone
     /\ recorded' = recorded \cup {s.o}
-    /\ UNCHANGED <<now, spends, moved, relays, lost>>
+    /\ UNCHANGED <<now, sched, rolls, spends, moved, relays, lost>>
 
 LoseDevice ==
     /\ HolderKind = "lost"
     /\ ~lost
     /\ lost' = TRUE
-    /\ UNCHANGED <<now, spends, recorded, moved, relays>>
+    /\ UNCHANGED <<now, sched, rolls, spends, recorded, moved, relays>>
 
 \* After expiry the holder moves a leftover to the swapper under the same
 \* transfer key as any payment of it.
@@ -186,7 +203,7 @@ Leftover(o) ==
     /\ o \notin Gone
     /\ o \in Paid => MaySignAgain(o)
     /\ moved' = moved \cup {[o |-> o, how |-> "leftover"]}
-    /\ UNCHANGED <<now, spends, recorded, relays, lost>>
+    /\ UNCHANGED <<now, sched, rolls, spends, recorded, relays, lost>>
 
 \* A stranded token moves with a backup key, at any time until the ticket
 \* closes, and after it as a dormant token until RedeemEnd, with its
@@ -201,7 +218,7 @@ Backup(o) ==
     /\ (Enforced /\ ~BackupUnchecked) => o \notin Paid
     /\ HasRecord => o \notin Paid
     /\ moved' = moved \cup {[o |-> o, how |-> "backup"]}
-    /\ UNCHANGED <<now, spends, recorded, relays, lost>>
+    /\ UNCHANGED <<now, sched, rolls, spends, recorded, relays, lost>>
 
 \* A recovery ticket moves a lost device's ticket's tokens (or a dishonest
 \* holder claims to be one), from the soft-expiry deadline, and after close
@@ -213,7 +230,7 @@ Recover(o) ==
     /\ lost \/ HolderKind = "dishonest"
     /\ o \notin Gone
     /\ moved' = moved \cup {[o |-> o, how |-> "recovery"]}
-    /\ UNCHANGED <<now, spends, recorded, relays, lost>>
+    /\ UNCHANGED <<now, sched, rolls, spends, recorded, relays, lost>>
 
 \* After close, until RedeemEnd, the holder redeems a dormant token through
 \* the swapper under the same transfer key as any payment of it, as the
@@ -226,10 +243,10 @@ Dormant(o) ==
     /\ o \notin Gone
     /\ o \in Paid => MaySignAgain(o)
     /\ moved' = moved \cup {[o |-> o, how |-> "dormant"]}
-    /\ UNCHANGED <<now, spends, recorded, relays, lost>>
+    /\ UNCHANGED <<now, sched, rolls, spends, recorded, relays, lost>>
 
 Next ==
-    \/ Tick
+    \/ Tick \/ Roll
     \/ LoseDevice
     \/ \E o \in Toks :
          Spend(o) \/ Relay(o) \/ Leftover(o) \/ Backup(o) \/ Recover(o) \/ Dormant(o)
