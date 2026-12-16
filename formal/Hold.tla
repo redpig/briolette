@@ -16,18 +16,30 @@
  * merchant delivers some quantity of goods (Pump), and m's lock key signs
  * the bill (SignBill): a quantity at a unit price. The bill is the
  * merchant's release, the claim of m, and m's lock key signs nothing else,
- * so two bills are that key signing twice. A bill is paid only from the
- * locked tokens, so it never exceeds Max. Tap 2 (Release): a's lock key
- * signs the claim of a bill to the merchant, the rest back to the payer.
+ * so two bills are that key signing twice: evidence against the merchant on
+ * a default ticket, and refused by the hardware when the merchant's ticket
+ * is under a schema with genuine hardware (MerchSchema), whose lock key
+ * signs at most one bill. A bill is paid only from the locked tokens, so it
+ * never exceeds Max. Tap 2 (Release): a's lock key signs a's claim of a
+ * bill: the claim entry fixed by the lock and that bill alone, the bill's
+ * amount to the merchant and the rest back to the payer on the key the
+ * payer chose at tap 1.
  *
- * Outcomes for a, recorded in a's shard, the first recorded winning:
- *   "release"  the payer's release (RecordRelease), until a's shard closes;
- *              the shard records it only if it carries a bill signed by m's
- *              lock key (ReleaseNeedsBill);
- *   "capture"  a completion (Capture), whose ground is a sealed-head proof
- *              from m's shard that the merchant's bill, m's claim, is
- *              recorded (RecordBill, until m's shard closes); a's shard
- *              checks the bill against the terms a's lock commits to;
+ * a's lock has one successor besides its return: the claim entry fixed by
+ * the lock and the merchant's bill. Outcomes for a, recorded in a's shard,
+ * the first recorded winning:
+ *   "claim"    the claim entry of a bill, recorded either with the payer's
+ *              release (RecordRelease, by "release"), until a's shard
+ *              closes, which the shard records only if it carries a bill
+ *              signed by m's lock key (ReleaseNeedsBill); or by a
+ *              completion (Capture, by "capture"), whose ground is a
+ *              sealed-head proof from m's shard that the merchant's bill,
+ *              m's claim, is recorded (RecordBill, until m's shard closes),
+ *              checked by a's shard against the terms a's lock commits to.
+ *              Both append the same entry for the same bill, so whatever was
+ *              paid on offline from the payer's release, the merchant's
+ *              proceeds or the payer's change, stays valid whichever way the
+ *              claim is recorded;
  *   "unwind"   everything back to the payer (Unwind), whose grounds are both
  *              shards' heads sealed after the expiry, neither holding a claim
  *              that grounds a capture.
@@ -40,9 +52,11 @@
  * An honest merchant delivers once while a is unsettled, and signs one bill
  * for what it delivered at the agreed price. An honest payer releases only
  * the merchant's bill for what was delivered. A dishonest party signs
- * anything.
+ * anything its hardware lets it: a dishonest merchant under MerchSchema
+ * signs at most one bill.
  *
- * The merchant is online at the pump but may sync its records later. Under
+ * The merchant is online at the pump, so it sees the current epoch, but may
+ * sync its records later. Under
  * MerchSyncs, an honest merchant commits to record its bill within Sync
  * scheduled epochs of delivering, and agrees only to an expiry it can
  * record by: it delivers only if its sync deadline falls by the expiry.
@@ -56,6 +70,9 @@
  * by the expiry.
  *
  * Sanity variants, each switching off one rule:
+ *   SeparateSuccessors = TRUE a's lock has two successors, a release entry
+ *                             and a different capture entry, even for the
+ *                             same bill (the rule before review 8);
  *   BillChecked = FALSE       a's shard captures a bill at a price other
  *                             than the terms';
  *   ByExpiry = FALSE          the payer may unwind before the shards close,
@@ -83,7 +100,9 @@ CONSTANTS
     BillChecked,      \* a's shard captures only bills at the terms' unit price
     ByExpiry,         \* An unwind waits for both shards to close after the expiry
     LockRespected,    \* Payees refuse a locked token
-    ReleaseNeedsBill  \* a's shard records only a release of a merchant-signed bill
+    ReleaseNeedsBill, \* a's shard records only a release of a merchant-signed bill
+    MerchSchema,      \* The merchant's lock key is under a schema whose hardware signs at most one bill
+    SeparateSuccessors \* Sanity: a release and a capture are different entries
 
 Parties == {"P", "M"}
 Toks == {"a", "m"}
@@ -91,7 +110,11 @@ Prices == {Price, Price + 1}   \* Price + 1 lets a dishonest merchant bill above
 Bills == {b \in [q : 0..Max, p : Prices] : b.q * b.p <= Max}   \* payable from the locked tokens
 Amt(b) == b.q * b.p
 NoBill == [q |-> -1, p |-> Price]
-NoOut == [kind |-> "none", toM |-> 0, q |-> 0]
+\* a's outcome: its kind, the bill its claim entry carries, and how the
+\* claim was recorded. The entry is fixed by the lock and the bill; "by" is
+\* only what authorized it, the payer's signature or the grounds.
+NoOut == [kind |-> "none", bill |-> NoBill, by |-> "none"]
+ClaimOf(x, how) == [kind |-> "claim", bill |-> x, by |-> how]
 
 VARIABLES
     now,       \* Current epoch, scheduled and early rolls together
@@ -102,7 +125,7 @@ VARIABLES
     pumpedAt,  \* When the goods were delivered, in scheduled epochs (0 unless MerchSyncs)
     bills,     \* Bills m's lock key signed
     rel,       \* The bill a's lock key released (NoBill if none)
-    logA,      \* a's outcome in its shard: [kind, toM, q], kind "none" before settlement
+    logA,      \* a's outcome in its shard: [kind, bill, by], kind "none" before settlement
     logM,      \* The bill recorded as m's claim in m's shard (NoBill if none)
     sealed,    \* [a |-> logA, m |-> logM] as of each shard's last sealed head
     closed     \* closed[t]: t's shard has a head sealed after the expiry
@@ -119,6 +142,8 @@ Init ==
 
 Settled == logA.kind # "none"
 Released == rel # NoBill
+\* What the merchant receives from a.
+ToM == IF logA.kind = "claim" THEN Amt(logA.bill) ELSE 0
 
 \* A bill grounds a capture: a's shard checks it against the terms a's
 \* lock commits to (and Bills keeps it within the maximum).
@@ -173,10 +198,12 @@ Pump(q) ==
     /\ pumpedAt' = IF MerchSyncs THEN sched ELSE 0
     /\ UNCHANGED <<now, sched, rolls, locked, bills, rel, logA, logM, sealed, closed>>
 
-\* m's lock key signs a bill: the merchant's release.
+\* m's lock key signs a bill: the merchant's release. Schema hardware never
+\* lets it sign a second.
 SignBill(x) ==
     /\ "M" \in locked /\ x \notin bills
     /\ ~DishonestMerch => (pumped >= 0 /\ x = [q |-> pumped, p |-> Price] /\ bills = {})
+    /\ MerchSchema => bills = {}
     /\ bills' = bills \cup {x}
     /\ UNCHANGED <<now, sched, rolls, locked, pumped, pumpedAt, rel, logA, logM, sealed, closed>>
 
@@ -193,15 +220,16 @@ Release(x) ==
 \* that entry is recorded first from a's point.
 SpendLocked ==
     /\ "P" \in locked /\ ~LockRespected /\ DishonestPayer /\ ~Released /\ ~Settled
-    /\ logA' = [kind |-> "spent", toM |-> 0, q |-> 0]
+    /\ logA' = [kind |-> "spent", bill |-> NoBill, by |-> "none"]
     /\ UNCHANGED <<now, sched, rolls, locked, pumped, pumpedAt, bills, rel, logM, sealed, closed>>
 
-\* The payer's release, as a's claim, until a's shard closes; the shard
-\* checks that it carries a bill m's lock key signed.
+\* The claim entry of the released bill, with the payer's release, until
+\* a's shard closes; the shard checks that it carries a bill m's lock key
+\* signed.
 RecordRelease ==
     /\ ~Settled /\ Released /\ ~closed.a
     /\ ReleaseNeedsBill => rel \in bills
-    /\ logA' = [kind |-> "release", toM |-> Amt(rel), q |-> rel.q]
+    /\ logA' = ClaimOf(rel, "release")
     /\ UNCHANGED <<now, sched, rolls, locked, pumped, pumpedAt, bills, rel, logM, sealed, closed>>
 
 \* The merchant's bill, as m's claim, until m's shard closes.
@@ -211,11 +239,12 @@ RecordBill(x) ==
     /\ UNCHANGED <<now, sched, rolls, locked, pumped, pumpedAt, bills, rel, logA, sealed, closed>>
 
 \* a completes to the merchant once the merchant's bill is sealed in m's
-\* shard, checked against the terms a's lock commits to.
+\* shard, checked against the terms a's lock commits to: the claim entry of
+\* that bill, carrying its grounds instead of the payer's signature.
 Capture(x) ==
     /\ ~Settled /\ "P" \in locked
     /\ sealed.m = x /\ Grounds(x)
-    /\ logA' = [kind |-> "capture", toM |-> Amt(x), q |-> x.q]
+    /\ logA' = ClaimOf(x, "capture")
     /\ UNCHANGED <<now, sched, rolls, locked, pumped, pumpedAt, bills, rel, logM, sealed, closed>>
 
 \* a returns to the payer once both shards have closed with no claim sealed
@@ -225,7 +254,7 @@ Unwind ==
     /\ ~Settled /\ "P" \in locked
     /\ ByExpiry => \A t \in Toks : closed[t]
     /\ ~Grounds(sealed.m)
-    /\ logA' = [kind |-> "unwind", toM |-> 0, q |-> 0]
+    /\ logA' = [kind |-> "unwind", bill |-> NoBill, by |-> "none"]
     /\ UNCHANGED <<now, sched, rolls, locked, pumped, pumpedAt, bills, rel, logM, sealed, closed>>
 
 Next ==
@@ -241,17 +270,18 @@ Spec == Init /\ [][Next]_vars
 \* Properties
 \* -----------------------------------------------------------------------
 
-\* Evidence against the merchant: m's lock key signed two bills.
+\* Evidence against the merchant: m's lock key signed two bills (only on a
+\* default ticket, since schema hardware never signs two).
 MerchEvidence == Cardinality(bills) >= 2
 
 \* No evidence against an honest merchant.
 NoFraming == ~DishonestMerch => ~MerchEvidence
 
 \* The merchant never receives more than the maximum; the payer gets the rest.
-MerchantBounded == logA.toM <= Max
+MerchantBounded == ToM <= Max
 
 \* A capture charges the bill's quantity at the terms' unit price.
-PriceHonored == logA.kind = "capture" => logA.toM = logA.q * Price
+PriceHonored == logA.by = "capture" => ToM = logA.bill.q * Price
 
 \* A hold never ends with the payer's tokens returned while a bill that
 \* grounds a capture is sealed.
@@ -260,15 +290,35 @@ OneOutcome == logA.kind = "unwind" => ~Grounds(sealed.m)
 \* An honest payer that released a bill pays that bill, unless it holds
 \* evidence against the merchant.
 ReleaseHonored ==
-    (~DishonestPayer /\ Released /\ logA.kind \in {"release", "capture"})
-        => (logA.toM = Amt(rel) \/ MerchEvidence)
+    (~DishonestPayer /\ Released /\ logA.kind = "claim")
+        => (ToM = Amt(rel) \/ MerchEvidence)
+
+\* The entry a claim appends: the bill's claim entry, whichever way it is
+\* recorded; under SeparateSuccessors, a different entry for each way.
+Entry(x, how) == IF SeparateSuccessors THEN <<x, how>> ELSE x
+
+\* a's lock has one successor: if a's lock key signed a release the shard
+\* would record, a recorded claim is that same entry, so whatever was paid
+\* on offline from the release stays valid, unless the merchant's lock key
+\* signed two bills, which is evidence against it on a default ticket and
+\* can't happen under MerchSchema. Expected to FAIL with SeparateSuccessors.
+ClaimIsCompletion ==
+    (Released /\ rel \in bills /\ logA.kind = "claim")
+        => \/ Entry(logA.bill, logA.by) = Entry(rel, "release")
+           \/ MerchEvidence
+
+\* An honest payer pays only for what was delivered. Expected to FAIL with a
+\* dishonest merchant: the quantity delivered stays the merchant's claim,
+\* bounded by the maximum, so it can bill more than it delivered.
+PaysForDelivered ==
+    (~DishonestPayer /\ Settled) => ToM <= (IF pumped > 0 THEN pumped ELSE 0) * Price
 
 \* An honest merchant that delivered goods is paid for them, unless, not
 \* committed to a sync deadline, it let its shard close without recording
 \* its bill.
 MerchantPaid ==
     (~DishonestMerch /\ pumped > 0 /\ Settled)
-        => \/ logA.toM = pumped * Price
+        => \/ ToM = pumped * Price
            \/ (~MerchSyncs /\ logA.kind = "unwind" /\ closed.m /\ logM = NoBill)
 
 \* An honest merchant that delivered goods and signed its bill can record it

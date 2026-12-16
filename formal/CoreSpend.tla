@@ -395,6 +395,14 @@ CheckpointSound == \A c \in cps : ~Loses(c)
 RecordedTips == {q \in points : RecChain(q.p) /\ ~\E e \in Rivals(q.p) : e.eid \in recorded}
 RecordedConserved == SetSum(RecordedTips) = NMinted * MintAmount
 
+\* Interactive payments don't strand: an honest interactive ticket never
+\* holds a point it hasn't extended whose key it has already signed with,
+\* since its holder re-salts until the key is free. A payment with no reply,
+\* to a static ticket, can strand (Expiry.tla's Stranded).
+NoStrandInteractive ==
+    \A t \in Tickets \ (Dishonest \cup Static) :
+        \A p \in Held(t) : ~OwnerExtended(p) => Info(p).idx \notin OwnerUsedIdx(t)
+
 \* Sanity, expected to FAIL with a dishonest default-schema holder.
 NoFork == \A p \in AllPts : ~Fork(p)
 
