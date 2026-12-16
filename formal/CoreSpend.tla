@@ -10,13 +10,15 @@
  * identity, as in v1, and has its own point, from the splitting entry and
  * its position. A point is <<token, entry, position>>.
  *
- * Key assignment. The entry that creates a point names the key index of its
- * holder's ticket that will sign the token's next entry. An honest
- * interactive recipient assigns an index it has neither used nor assigned to
- * another token it holds; a payment with no reply (to a static ticket, or to
- * a dishonest recipient) falls back to H(point) mod N, which the model draws
- * nondeterministically so every collision is explored. The entry that
- * extends a point is signed by the key assigned to it. Entries made together form
+ * Key selection. The entry that creates a point fixes the key of its
+ * holder's ticket that will sign the token's next entry, at
+ * H(point, transaction hash) mod N; every entry carries its transaction's
+ * salted hash. An honest interactive recipient re-salts the transaction
+ * before the payer signs until that index is one it has neither used nor
+ * had fixed for another token it holds; a payment with no reply (to a
+ * static ticket, or to a dishonest recipient) takes whatever index its hash
+ * gives, which the model draws nondeterministically so every collision is
+ * explored. The entry that extends a point is signed by the key fixed for it. Entries made together form
  * one transfer tree, and each key involved signs the tree's root once. The
  * tree is keyed by point, so it holds at most one entry from each point.
  *
@@ -125,8 +127,9 @@ SetSum(S) == IF S = {} THEN 0
 RECURSIVE AncOrSelf(_)
 AncOrSelf(p) == IF Info(p).parent = None THEN {p} ELSE {p} \cup AncOrSelf(Info(p).parent)
 
-\* Key indices a new point bound to d may be assigned: an honest interactive
-\* recipient assigns one it has neither used nor assigned to a token it holds.
+\* Key indices a new point bound to d may get: an honest interactive
+\* recipient re-salts until the index is one it has neither used nor had
+\* fixed for a token it holds.
 IdxFor(d) ==
     IF d \notin Dishonest /\ d \notin Static /\ ~HolderSelects
     THEN (1..NKeys) \ (OwnerUsedIdx(d) \cup {Info(q).idx : q \in Held(d)})
