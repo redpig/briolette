@@ -23,8 +23,8 @@ Or use the VS Code TLA+ extension for an integrated experience.
 | Core transfers (v2) | `CoreSpend.tla` | the v2 core design (not yet in code) | Tokens with histories; each entry signed by the key its point selects, with one-level or multi-level key trees, on tickets under the default schema or a schema whose hardware signs each key once: every fork is a key, or an upper key, signing twice; no framing; nothing transferred under a key that signed once, outside an exposed subtree, becomes forgeable; supply conservation, also along the recorded history; schema tickets never forked on genuine hardware; a recorded entry never loses, and a run of schema hops from a minted token or checkpoint never loses |
 | Restricted tokens (v2) | `Restricted.tla` | the v2 core design (not yet in code) | Any entry proposed, the verifier's rules applied: value conserved, restricted value only enters through the issuer's issuing tickets and leaves through its enrolled payees (RestrictedAccounted), and splitting before unencumbering never lowers the fee (FeeFloor); the other invariants restate the rules |
 | Log shard (v2) | `Log.tla` | the v2 core design (not yet in code) | One tokenmap shard that may lie, with signed heads and an honest epoch signer: the sealed log holds one entry per point, an honest shard is never proven against and never displaces a payee that accepted, a payee that checks the sealed head never accepts an entry already lost in it, and every online payee a lying shard displaces holds proof from its own signed head |
-| Joint transfer (v2) | `JointLock.tla` | the v2 core design (not yet in code) | An offline exchange between two parties by locks, with no arbiter, each token in its own shard sealing its heads separately: each party locks its token under the agreement's tag, and its lock key signs only a release, the claim of its token; a dishonest party may lock a token it already spent; a shard takes claims until its first head sealed after the expiry; a token completes once the other token's claim is sealed; both unwind once both shards have closed with no claim sealed; an honest party releases only against a recorded lock; an onward payee accepts a claimed token only if it syncs by the expiry. With dishonest parties: an honest party never loses its token without the other's, no agreement ends half and half, onward payees keep their tokens, and an honest party whose claim is sealed can always complete |
-| Hold (v2) | `Hold.tla` | the v2 core design (not yet in code) | A hold as a joint transfer whose merchant side is a zero-value lock, as at a fuel pump, with no arbiter, each token in its own shard sealing its heads separately: the payer locks the maximum under the merchant's terms; the merchant locks a zero-value split, delivers, and its lock key signs the bill, its release; the payer's lock key releases a claim of that bill, recorded only if it carries a bill the merchant's lock key signed; if the payer drove off, the payer's token completes to the merchant once the merchant's bill is sealed in its own shard, checked against the terms the payer's lock commits to; once both shards have closed with no such claim, the payer unwinds. With a dishonest payer or merchant: no evidence against an honest merchant, the merchant never receives more than the maximum, a capture charges the bill's quantity at the terms' price, no hold ends unwound while a bill that grounds a capture is sealed, an honest payer pays the bill it released unless it holds evidence against the merchant, an honest merchant is paid for what it delivered unless its shard closed without its bill, and nothing is stuck |
+| Joint transfer (v2) | `JointLock.tla` | the v2 core design (not yet in code) | An offline exchange between two parties by locks, with no arbiter, each token in its own shard sealing its heads separately: each party locks its token under the agreement's tag, and its lock key signs only a release, the claim of its token; a dishonest party may lock a token it already spent; a shard takes claims until its first head sealed after the expiry; a token completes once the other token's claim is sealed; both unwind once both shards have closed with no claim sealed; an honest party releases only against a recorded lock; an onward payee accepts a claimed token only if it syncs by the expiry; with early epoch rolls within a roll budget, the onward payee's sync commitment is in scheduled epochs and it counts the budget into its sync deadline. With dishonest parties: an honest party never loses its token without the other's, no agreement ends half and half, onward payees keep their tokens, also under early rolls, and an honest party whose claim is sealed can always complete |
+| Hold (v2) | `Hold.tla` | the v2 core design (not yet in code) | A hold as a joint transfer whose merchant side is a zero-value lock, as at a fuel pump, with no arbiter, each token in its own shard sealing its heads separately: the payer locks the maximum under the merchant's terms; the merchant locks a zero-value split, delivers, and its lock key signs the bill, its release; the payer's lock key releases a claim of that bill, recorded only if it carries a bill the merchant's lock key signed; if the payer drove off, the payer's token completes to the merchant once the merchant's bill is sealed in its own shard, checked against the terms the payer's lock commits to; once both shards have closed with no such claim, the payer unwinds; a merchant that commits to a sync deadline in scheduled epochs delivers only if that deadline, counting the roll budget, falls by the expiry. With a dishonest payer or merchant: no evidence against an honest merchant, the merchant never receives more than the maximum, a capture charges the bill's quantity at the terms' price, no hold ends unwound while a bill that grounds a capture is sealed, an honest payer pays the bill it released unless it holds evidence against the merchant, an honest merchant is paid for what it delivered unless, not committed to a sync deadline, its shard closed without its bill (with that commitment, also under early epoch rolls within the budget, it is paid), and nothing is stuck |
 
 ## Running TLC
 
@@ -134,8 +134,8 @@ for c in "" Lying BlindSeal NoSealedCheck; do
 done
 
 # Check a v2 joint transfer by locks: honest parties; a dishonest party, who
-# may lock a token it already spent; both dishonest
-for c in "" Dishonest BothDishonest; do
+# may lock a token it already spent; both dishonest; with early epoch rolls
+for c in "" Dishonest BothDishonest Rolls; do
   java -jar tla2tools.jar -deadlock -config JointLock$c.cfg JointLock.tla
 done
 # Expected to fail:
@@ -147,13 +147,17 @@ done
 #     completes the other's token)
 #   JointLockNoLockCheck: Fair (an honest party that releases against a lock
 #     that isn't recorded loses its token if that lock is over a spent token)
-for c in NoTimingRule OwnGrounds NoLockCheck; do
+#   JointLockRollsUncounted: OnwardSafe (early epoch rolls, within the roll
+#     budget, that an onward payee doesn't count into its sync deadline bring
+#     its shard's cut-off forward before it records, and the agreement unwinds)
+for c in NoTimingRule OwnGrounds NoLockCheck RollsUncounted; do
   java -jar tla2tools.jar -deadlock -config JointLock$c.cfg JointLock.tla
 done
 
 # Check a v2 hold: both honest; a dishonest payer; a dishonest merchant; both
-# dishonest
-for c in "" DishonestPayer DishonestMerchant BothDishonest; do
+# dishonest; a dishonest payer, with a merchant committed to a sync deadline
+# and early epoch rolls
+for c in "" DishonestPayer DishonestMerchant BothDishonest Rolls; do
   java -jar tla2tools.jar -deadlock -config Hold$c.cfg Hold.tla
 done
 # Expected to fail:
@@ -168,7 +172,11 @@ done
 #   HoldUnbilled: MerchantPaid (if the payer's shard records a release that
 #     carries no bill the merchant's lock key signed, the payer pumps and
 #     releases nothing)
-for c in Unchecked Early SpendLocked Unbilled; do
+#   HoldRollsUncounted: MerchantPaid (early epoch rolls, within the roll
+#     budget, that the merchant doesn't count into its sync deadline bring its
+#     shard's cut-off forward before it records its bill, and a payer that
+#     drove off takes its tokens back)
+for c in Unchecked Early SpendLocked Unbilled RollsUncounted; do
   java -jar tla2tools.jar -deadlock -config Hold$c.cfg Hold.tla
 done
 
