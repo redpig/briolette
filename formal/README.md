@@ -109,7 +109,7 @@ done
 # (with and without the log); a dishonest holder of a schema ticket; broken
 # schema hardware; splits; multi-level key trees; backup keys with the
 # stranded-proof rule
-for c in "" Dishonest DishonestLog SchemaDishonest Broken Splits Upper Backup; do
+for c in "" Dishonest DishonestLog SchemaDishonest Broken Splits Upper Backup BackupSchema; do
   java -jar tla2tools.jar -workers auto -deadlock -config CoreSpend$c.cfg CoreSpend.tla
 done
 # Expected to fail:
@@ -126,7 +126,10 @@ done
 #   CoreSpendBackupUnproven: EarlierTransfersSafe (without the stranded-proof
 #     rule, a backup key that signed twice forks a point the holder paid out
 #     under a transfer key that signed once)
-for c in Sanity Launder HolderSelects Claim4 Unkeyed UpperLeaf BackupUnproven; do
+#   CoreSpendBackupPicked: SchemaNoFork (if the holder picks the backup key,
+#     schema hardware, which tracks keys only, lets it move one stranded
+#     point twice under two backup keys)
+for c in Sanity Launder HolderSelects Claim4 Unkeyed UpperLeaf BackupUnproven BackupPicked; do
   java -jar tla2tools.jar -workers auto -deadlock -config CoreSpend$c.cfg CoreSpend.tla
 done
 

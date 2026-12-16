@@ -45,10 +45,12 @@
  *
  * Backup keys (NBackup > 0). Every ticket also has NBackup backup keys, at
  * indices NKeys+1 .. NKeys+NBackup, which sign only to the swapper's ticket
- * (Swapper). The holder picks which backup key signs. An honest holder, and
- * a schema ticket's genuine hardware, move only a
- * stranded point: one whose selected key has signed for other points and
- * which the holder never extended, with a backup key that hasn't signed. A
+ * (Swapper). A stranded point's backup key is selected by the point, as its
+ * transfer key is (BackupSelected; with it off, the holder picks). An honest
+ * holder moves only a stranded point: one whose selected key has signed for
+ * other points and which the holder never extended, with a backup key that
+ * hasn't signed. A schema ticket's genuine hardware tracks keys, not points:
+ * it refuses only a backup key that has already signed. A
  * backup entry counts only with its stranded proof (BackupNeedsStranded): a
  * signature by the point's selected key over a root that holds no entry
  * from that point. Anyone holding two signatures by a backup key forges
@@ -89,6 +91,7 @@ CONSTANTS
     UpperLevels,    \* Whether key indices sit under upper keys that can sign twice
     LowerSize,      \* Key indices under each upper key
     NBackup,        \* Backup key indices per ticket, after the transfer keys
+    BackupSelected, \* A stranded point's backup key is selected by the point, not picked by the holder
     Swapper,        \* The swapper's ticket: backup keys sign only to it
     BackupNeedsStranded  \* A backup entry counts only with its stranded proof
 
@@ -289,6 +292,8 @@ Checkpoint(p) ==
     /\ UNCHANGED <<points, entries, sigs, recorded, nextId, upper>>
 
 BackupIdx == (NKeys + 1)..(NKeys + NBackup)
+\* The backup key a stranded point selects, as its transfer key is selected.
+BackupSel(p) == NKeys + 1 + (Info(p).idx % NBackup)
 IsBackup(e) == e.key[2] \in BackupIdx
 
 \* Stranded proof for p: p's selected key signed a root that holds no entry
@@ -304,7 +309,9 @@ ToSwapper(P) == {f \in SpecFuns(P) : \A p \in P : Len(f[p]) = 1 /\ f[p][1].dest 
 BackupMove(t) ==
     /\ nextId <= MaxEntries /\ t # Swapper
     /\ \E p \in Held(t), b \in BackupIdx :
-       /\ (t \notin Dishonest \/ Enforced(t)) =>
+       /\ BackupSelected => b = BackupSel(p)
+       /\ Enforced(t) => b \notin OwnerUsedIdx(t)
+       /\ t \notin Dishonest =>
              (b \notin OwnerUsedIdx(t) /\ ~OwnerExtended(p) /\ Info(p).idx \in OwnerUsedIdx(t))
        /\ BackupNeedsStranded => StrandedProof(p)
        /\ \E spec \in ToSwapper({p}) : MakeTree(t, {p}, (p :> b), spec, FALSE, FALSE)
@@ -316,6 +323,7 @@ ForgeBackup(t) ==
     /\ nextId <= MaxEntries /\ t # Swapper
     /\ \E p \in Held(t), b \in BackupIdx :
        /\ Exposed(<<t, b>>)
+       /\ BackupSelected => b = BackupSel(p)
        /\ BackupNeedsStranded => StrandedProof(p)
        /\ \E spec \in ToSwapper({p}) : MakeTree(t, {p}, (p :> b), spec, TRUE, FALSE)
 
