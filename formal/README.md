@@ -23,8 +23,7 @@ Or use the VS Code TLA+ extension for an integrated experience.
 | Core transfers (v2) | `CoreSpend.tla` | the v2 core design (not yet in code) | Tokens with histories; each entry signed by the key its point selects, with one-level or multi-level key trees, on tickets under the default schema or a schema whose hardware signs each key once, and backup keys that move stranded points to the swapper: every fork is a key, or an upper key, signing twice, or a fork with a backup entry; no framing; nothing transferred under a transfer key that signed once, outside an exposed subtree, becomes forgeable, also by a backup key that signed twice, since a backup entry counts only with its stranded proof; supply conservation, also along the recorded history; schema tickets never forked on genuine hardware; a recorded entry never loses, and a run of schema hops from a minted token or checkpoint never loses |
 | Restricted tokens (v2) | `Restricted.tla` | the v2 core design (not yet in code) | Any entry proposed, the verifier's rules applied: value conserved, restricted value only enters through the issuer's issuing tickets and leaves through its enrolled payees (RestrictedAccounted), and splitting before unencumbering never lowers the fee (FeeFloor); the other invariants restate the rules |
 | Log shard (v2) | `Log.tla` | the v2 core design (not yet in code) | One tokenmap shard that may lie, with signed heads and an honest epoch signer: the sealed log holds one entry per point, an honest shard is never proven against and never displaces a payee that accepted, a payee that checks the sealed head never accepts an entry already lost in it, and every online payee a lying shard displaces holds proof from its own signed head |
-| Joint transfer (v2) | `JointLock.tla` | the v2 core design (not yet in code) | An offline exchange between two parties by locks: each locks its token by a self-transfer under the agreement's tag, and releases by signing the claim of its token; a claim needs only its owner's release; voids are mutual; the arbiter completes for a party holding both locks and its release, unwinds on request after the appeal window, and follows any claim or void already recorded; an onward payee accepts a claimed token only if it syncs before the window ends. With dishonest parties and schema hardware: no evidence against an honest party, an honest party never loses its token while the other's returns, never stuck after the window, an onward payee keeps its token or holds evidence against its owner (and always keeps it on schema hardware), and no agreement ends half completed and half unwound without a lock key signing twice |
-| Joint transfer appeal (v2) | `JointLockAppeal.tla` | the v2 core design (not yet in code) | The arbiters of a joint transfer by locks: the named swapper, and its parent at the next level up, which takes over when the child's ticket closes or the child hasn't settled within the appeal window; each settlement is recorded token by token, and an arbiter may stop between them. With shards refusing the child after the takeover and the parent following any recorded settlement, an agreement never ends half completed and half unwound, and the parent can always finish; with dishonest arbiters, a settlement is one tree under one signature, so settling the two tokens differently is evidence, and schema hardware refuses it |
+| Joint transfer (v2) | `JointLock.tla` | the v2 core design (not yet in code) | An offline exchange between two parties by locks, with no arbiter: each locks its token by a self-transfer under the agreement's tag, and its lock key signs only a release, the claim of its token; claims and completions count only if recorded by the expiry; a party that released can complete the other's token from that release, and the completion's grounds let the owner claim back in turn; after the expiry, a token completes if the other was moved, and both unwind if neither was; an onward payee accepts a claimed token only if it syncs by the expiry. With dishonest parties: an honest party never loses its token while the other's returns, no agreement ends half and half, onward payees keep their tokens, an honest party can always complete, and no locked token is stuck after the expiry |
 | Hold (v2) | `Hold.tla` | the v2 core design (not yet in code) | A hold as a joint transfer against goods, as at a fuel pump: the payer locks the maximum on its own ticket under the merchant's terms; the merchant delivers and signs a bill; the payer releases the bill, or, if it drove off, the arbiter settles the merchant's bill at the terms' price after the expiry, with an appeal window only the merchant can use before the payer unwinds. With a dishonest payer or merchant, and schema hardware: no evidence against an honest party, the merchant never receives more than the maximum, a settlement charges the terms' price, an honest payer pays the bill it released unless it holds evidence against the merchant, an honest merchant is paid for what it delivered unless it let its window pass, and nobody honest is stuck |
 
 ## Running TLC
@@ -56,8 +55,7 @@ java -jar tla2tools.jar -config P2PTransaction.cfg P2PTransaction.tla
 # and the clock (SyncedPayeeSafe, RecoveryNeverDisplacesSynced and
 # PayeeDisplacedOnlyByFault are derived); in Log.tla,
 # SealedSound, HonestNoProof and PayeeHoldsProof, and NotLostAtAccept, which
-# follows from the payee's check of the sealed head; in JointLock.tla,
-# HWOnce, which restates the hardware rule; in Hold.tla, MerchantBounded,
+# follows from the payee's check of the sealed head; in Hold.tla, MerchantBounded,
 # which follows from paying bills from the locked tokens, and PriceHonored,
 # which restates the arbiter's check; and in Restricted.tla all but
 # RestrictedAccounted and FeeFloor. EarlierTransfersSafe has content only with multi-level trees
@@ -143,32 +141,21 @@ for c in "" Lying BlindSeal NoSealedCheck; do
 done
 
 # Check a v2 joint transfer by locks: honest parties; a dishonest party; both
-# dishonest; both dishonest on schema hardware
-for c in "" Dishonest BothDishonest Schema; do
+# dishonest
+for c in "" Dishonest BothDishonest; do
   java -jar tla2tools.jar -deadlock -config JointLock$c.cfg JointLock.tla
 done
 # Expected to fail:
 #   JointLockNoTimingRule: OnwardSafe (a payee that accepts a claimed token
-#     whatever its sync deadline is paid late, and the claimant unwinds the
-#     agreement before the payee records)
-#   JointLockNoFollow: Fair (an arbiter that ignores a recorded void completes
-#     for a party that signed both a release and a void)
-#   JointLockUnilateralVoid: Fair (one void signature returns a token, so a
-#     party claims the other's token and voids its own alone)
-for c in NoTimingRule NoFollow UnilateralVoid; do
+#     whatever its sync deadline is paid too late to record, and the agreement
+#     unwinds)
+#   JointLockNoDeadline: OneOutcome (a claim or completion recorded after the
+#     expiry lands on one token after the other was unwound)
+#   JointLockUngrounded: CanComplete (a completion that needs no release lets
+#     a party take the other's token first; the honest party waits for the
+#     expiry to get its due)
+for c in NoTimingRule NoDeadline Ungrounded; do
   java -jar tla2tools.jar -deadlock -config JointLock$c.cfg JointLock.tla
-done
-
-# Check appeal up a level for a joint transfer by locks. Expected to fail:
-#   JointLockAppealChildLate: OneDecision (shards that still accept the
-#     child's settlements after the takeover record one token each way)
-#   JointLockAppealNoFollow: OneDecision (a parent that ignores the child's
-#     recorded settlement on one token unwinds the other)
-#   JointLockAppealSplitTrees: OneDecision (an arbiter that signs each
-#     token's settlement separately settles them differently, with no key
-#     signing twice)
-for c in "" Dishonest Schema ChildLate NoFollow SplitTrees; do
-  java -jar tla2tools.jar -deadlock -config JointLockAppeal$c.cfg JointLockAppeal.tla
 done
 
 # Check a v2 hold: both honest; a dishonest payer; a dishonest merchant; both
