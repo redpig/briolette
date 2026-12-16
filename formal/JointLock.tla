@@ -43,6 +43,8 @@
  *   FollowRecorded = FALSE    the arbiter ignores what is already
  *                             recorded;
  *   MutualVoid = FALSE        one void signature returns a token.
+ * ClaimDeadline = TRUE is the design: a claim counts only if recorded by the
+ * end of the appeal window, so an unwind can carry proof that none was.
  *)
 EXTENDS Naturals, FiniteSets
 
@@ -55,6 +57,7 @@ CONSTANTS
     MaxTime,          \* Bound on time
     TimingRule,       \* Payees accept a claimed token only if they sync before the window ends
     FollowRecorded,   \* The arbiter follows any recorded claim or void
+    ClaimDeadline,    \* Claims count only if recorded by the end of the appeal window
     MutualVoid        \* A void needs both parties' void signatures
 
 P == {"A", "B"}
@@ -140,9 +143,11 @@ CanClaim(t) ==
     LET q == Other(Owner(t)) IN
     /\ Owner(t) \in locked /\ t \in holds[q] /\ Owner(t) \in hasRel[q]
 
-\* An honest claimant claims only once it has released its own side.
+\* An honest claimant claims only once it has released its own side. A claim
+\* counts only if recorded by the end of the appeal window (ClaimDeadline).
 RecordClaim(t) ==
     /\ log[t] = "none" /\ CanClaim(t)
+    /\ ClaimDeadline => now <= WindowEnd
     /\ Honest(Other(Owner(t))) => sig[Other(Owner(t))] = {"rel"}
     /\ log' = [log EXCEPT ![t] = "other"]
     /\ UNCHANGED <<now, locked, holds, sig, hasRel, hasVoid, arb, onward, paidAt>>
@@ -162,6 +167,7 @@ Onward(t) ==
 \* The onward payee syncs and records the claim, if nothing beat it.
 RecordOnward(t) ==
     /\ t \in onward /\ log[t] = "none"
+    /\ ClaimDeadline => now <= WindowEnd
     /\ log' = [log EXCEPT ![t] = "other"]
     /\ UNCHANGED <<now, locked, holds, sig, hasRel, hasVoid, arb, onward, paidAt>>
 
