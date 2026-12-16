@@ -4,14 +4,17 @@
  *
  * Tokens are bound to one ticket. Its expiry ends receiving; before it, the
  * holder pays tokens on, each under the key its point selects. An entry is
- * dated by its seen root, which may lag by up to Stale epochs, so a payment
- * dated by Expiry may be made until Expiry + Stale. After expiry, the
- * ticket's transfer keys still sign, but only to the swap service. A payee
- * receives on a ticket of its own, unexpired when it is paid and expiring
- * within TicketLife epochs; that ticket's expiry is the payee's sync
- * deadline. A payee that syncs records what it received by then; a late
- * payee doesn't, and may still sync late, or never. The tokenmap records an
- * entry unless the token already has a recorded entry from that point.
+ * dated by its seen root, at most Expiry, which a payee accepts up to Stale
+ * epochs older than its own newest learned epoch, so a payment dated by
+ * Expiry may be made after it. After expiry, the ticket's transfer keys
+ * still sign, but only to the swap service. A payee receives on a ticket
+ * of its own, unexpired in the payee's newest learned epoch and expiring
+ * within TicketLife epochs of it; that ticket's expiry is the payee's sync
+ * deadline. The ticket receives only in an entry dated at least G epochs
+ * before its expiry, the receiving margin. A payee that syncs records what
+ * it received by the second regular update after it is paid; a late payee
+ * doesn't, and may still sync late, or never. The tokenmap records an entry
+ * unless the token already has a recorded entry from that point.
  *
  * One deadline: a token's value lasts until its redemption period ends,
  * RedeemEnd; after it the token is worthless. Until then, a token left on
@@ -61,11 +64,23 @@
  * only a deadline strictly before their sync deadline; RuleCapped = FALSE,
  * payees test the soft-expiry deadline without the token expiry's cap.
  *
- * Epochs are sequence numbers: Tick advances the epoch, now, by one,
- * whether the epoch signer rolls it regularly or early on new evidence of
- * a double spend. No rule depends on which, since a roll brings every
- * expiry and deadline closer alike; the epoch advances freely, except that
- * a payee that syncs records before the epoch passes its sync deadline.
+ * Epochs are sequence numbers. The epoch signer advances the epoch, now, by
+ * one at each regular update (Tick), and early on new evidence of a double
+ * spend (Roll), at most RollBudget times between two regular updates. No
+ * rule depends on which: a payee sees neither now nor which updates were
+ * early, only its newest learned epoch, up to PayeeLag behind now when it
+ * is paid, since a payer can withhold newer updates from it. A payee that
+ * syncs records by the second regular update after it is paid, so it
+ * always has at least one whole regular interval: once that update has
+ * come, the epoch advances no further until the payee records. Early rolls
+ * before it aren't held back. The receiving margin is what keeps the payee
+ * in time: its entry is dated at least G epochs before its sync deadline
+ * and at most Stale + PayeeLag epochs before now, and the two regular
+ * updates bring at most 2 * (RollBudget + 1) epochs, so with
+ * G >= 2 * (RollBudget + 1) + Stale + PayeeLag the epoch is still at or
+ * before the sync deadline when the payee records, and recovery, which
+ * opens after it, hasn't. Sanity variants take G one below that, or a
+ * payee whose lag is one more than the margin leaves room for.
  *
  * RecordEnd is the last epoch in which the tokenmap
  * records an entry from a point on this ticket: RedeemEnd in the design,
@@ -77,7 +92,7 @@
  * "dishonest" signs anything its hardware lets it, and may claim recovery
  * as if its device were lost, through any of its recovery wallets.
  *
- * One epoch count for everyone; partitions and the swap service's payout
+ * One epoch count for the network; partitions and the swap service's payout
  * aren't modelled.
  *)
 EXTENDS Naturals, FiniteSets
@@ -89,13 +104,16 @@ CONSTANTS
     BrokenHW,        \* Whether that schema's hardware signs anything
     HolderKind,      \* "honest", "lost" or "dishonest"
     Expiry,          \* Last epoch in which the ticket may receive or pay anyone but the swap service
-    TicketLife,      \* Most epochs a payee's receiving ticket has left before its expiry when paid
+    TicketLife,      \* Most epochs a payee's receiving ticket has left, from the payee's newest learned epoch, when paid
     SoftExpiry,      \* Soft-expiry epochs, counted from EarlierExpiry
     SoftExpiryRule,  \* Whether later payees apply the soft-expiry rule
     FirstPayeeRule,  \* Whether the first payee applies the soft-expiry rule
     RefuseAtDeadline, \* Whether payees also refuse a soft-expiry deadline equal to their sync deadline
     EarlierExpiry,   \* Earliest expiry of any ticket in the tokens' history
-    Stale,           \* Epochs a seen root may lag: a payment dated by Expiry is made by Expiry + Stale
+    Stale,           \* Seen-root age limit: a payee accepts an entry dated up to Stale epochs before its newest learned epoch
+    PayeeLag,        \* Most epochs a payee's newest learned epoch may be behind now when it is paid
+    RollBudget,      \* Most early rolls between two regular updates
+    G,               \* Receiving margin: an entry to a ticket is dated at least G epochs before its expiry
     SchemaRecovery,  \* Whether the schema allows recovery after a loss of tokens it tags
     Tagged,          \* Whether the ticket's tokens carry its schema's tag, so its recovery rule applies
     RedeemEnd,       \* The tokens' redemption period ends then; after it they are worthless
@@ -112,15 +130,17 @@ ASSUME TokenExpiry <= RedeemEnd
 ASSUME Tagged => SchemaTicket
 
 VARIABLES
-    now,        \* Current epoch
-    spends,     \* Payments: set of [o, te, syncs], te the payee's sync deadline
+    now,        \* Current epoch, the network's
+    rolls,      \* Early rolls since the last regular update
+    spends,     \* Payments: set of [o, te, syncs, upd], te the payee's sync deadline, upd
+                \* the regular updates since it was paid, counted up to two
     recorded,   \* Tokens whose payment is recorded
     moved,      \* Moves to the swap service: set of [o, how, by], how in {"leftover", "recovery"},
                 \* by the recovery wallet in Wallets, or "holder" for a leftover
-    relays,     \* Later payees of unrecorded payments: set of [o, te], te as in spends
+    relays,     \* Later payees of unrecorded payments: set of [o, te, upd], as in spends
     lost        \* Whether the holder's device is lost
 
-vars == <<now, spends, recorded, moved, relays, lost>>
+vars == <<now, rolls, spends, recorded, moved, relays, lost>>
 
 \* The holder's own recovery wallet, and the other recovery wallets its
 \* ticket names.
@@ -140,9 +160,23 @@ UncappedDeadline == EarlierExpiry + SoftExpiry
 SoftDeadline == IF TokenExpiry < UncappedDeadline THEN TokenExpiry ELSE UncappedDeadline
 RuleDeadline == IF RuleCapped THEN SoftDeadline ELSE UncappedDeadline
 
-\* The sync deadlines a payee paid now may have: the expiry of the ticket it
-\* receives on, which is unexpired and expires within TicketLife epochs.
-Deadlines == now..(now + TicketLife)
+Max2(a, b) == IF a >= b THEN a ELSE b
+Minus(a, b) == IF a >= b THEN a - b ELSE 0
+
+\* A payee's newest learned epoch when it is paid: up to PayeeLag behind now.
+Views == Minus(now, PayeeLag)..now
+
+\* The dates, seen roots, a payee whose newest learned epoch is v accepts:
+\* no more than Stale epochs older than v, and no later than now. A payer
+\* that has a newer root than v teaches the payee its epoch.
+Dates(v) == Minus(v, Stale)..now
+
+\* The sync deadlines a payee whose newest learned epoch is v may have, for
+\* an entry dated d: the expiry of the ticket it receives on, unexpired in
+\* the payee's newest learned epoch, max(v, d), and expiring within
+\* TicketLife epochs of it, and at least G epochs after d (the receiving
+\* margin).
+Deadlines(v, d) == {te \in (d + G)..(Max2(v, d) + TicketLife) : te >= v}
 
 \* A payee whose sync deadline is te accepts the token under the soft-expiry
 \* rule: the token's soft-expiry deadline falls after te.
@@ -151,55 +185,78 @@ RuleAccepts(te) ==
 
 Init ==
     /\ now = 0
+    /\ rolls = 0
     /\ spends = {}
     /\ recorded = {}
     /\ moved = {}
     /\ relays = {}
     /\ lost = FALSE
 
-\* A payee that syncs records by its sync deadline: the epoch doesn't pass
-\* that deadline with its payment unrecorded.
+\* A payee that syncs, and a later payee in an offline chain, records by the
+\* second regular update after it is paid: once that update has come, no
+\* epoch follows with its payment unrecorded. It doesn't consult its sync
+\* deadline or now.
 Overdue ==
-    \/ \E s \in spends : s.syncs /\ s.o \notin Gone /\ s.te <= now
-    \/ \E r \in relays : r.o \notin Gone /\ r.te <= now
+    \/ \E s \in spends : s.syncs /\ s.upd >= 2 /\ s.o \notin Gone
+    \/ \E r \in relays : r.upd >= 2 /\ r.o \notin Gone
 
-\* The next epoch, rolled regularly or early.
+\* One more regular update since a payment, counted up to two.
+Bump(n) == IF n >= 2 THEN 2 ELSE n + 1
+
+\* The next epoch, at a regular update.
 Tick ==
     /\ now < MaxTime
     /\ ~Overdue
     /\ now' = now + 1
+    /\ rolls' = 0
+    /\ spends' = {[s EXCEPT !.upd = Bump(@)] : s \in spends}
+    /\ relays' = {[r EXCEPT !.upd = Bump(@)] : r \in relays}
+    /\ UNCHANGED <<recorded, moved, lost>>
+
+\* The next epoch, rolled early, within the roll budget.
+Roll ==
+    /\ now < MaxTime
+    /\ ~Overdue
+    /\ rolls < RollBudget
+    /\ now' = now + 1
+    /\ rolls' = rolls + 1
     /\ UNCHANGED <<spends, recorded, moved, relays, lost>>
 
-\* A payment dated by expiry, under o's transfer key, to a first payee who
-\* applies the soft-expiry rule to its sync deadline if FirstPayeeRule, and
-\* dated by the token expiry. (A stranded token may have been paid in the same transfer tree as
-\* the token that used its key.) An honest holder never pays a token it
-\* moved; schema hardware refuses a key that signed.
+\* A payment under o's transfer key, dated d by expiry and by the token
+\* expiry, to a first payee whose newest learned epoch is v, which accepts
+\* the date, receives on a ticket with at least G epochs left after it, and
+\* applies the soft-expiry rule to its sync deadline if FirstPayeeRule. (A
+\* stranded token may have been paid in the same transfer tree as the token
+\* that used its key.) An honest holder never pays a token it moved; schema
+\* hardware refuses a key that signed.
 Spend(o) ==
     /\ ~lost
-    /\ now <= Expiry + Stale
-    /\ now <= TokenExpiry + Stale
     /\ o \notin Paid
     /\ o \in MovedToks => MaySignAgain(o)
     /\ o \notin Gone \/ ~HasRecord
-    /\ \E te \in Deadlines, syncs \in BOOLEAN :
-         /\ FirstPayeeRule => RuleAccepts(te)
-         /\ spends' = spends \cup {[o |-> o, te |-> te, syncs |-> syncs]}
-    /\ UNCHANGED <<now, recorded, moved, relays, lost>>
+    /\ \E v \in Views : \E d \in Dates(v) :
+         /\ d <= Expiry /\ d <= TokenExpiry
+         /\ \E te \in Deadlines(v, d), syncs \in BOOLEAN :
+              /\ FirstPayeeRule => RuleAccepts(te)
+              /\ spends' = spends \cup {[o |-> o, te |-> te, syncs |-> syncs, upd |-> 0]}
+    /\ UNCHANGED <<now, rolls, recorded, moved, relays, lost>>
 
-\* A payee that won't sync pays o on, offline, before its receiving ticket
-\* expires, to a later payee who will, under the soft-expiry rule if it
-\* applies.
+\* A payee that won't sync pays o on, offline, in an entry dated by its
+\* receiving ticket's expiry, to a later payee who will, under the same
+\* checks as a first payee's, with the soft-expiry rule if it applies. (That
+\* the entry's seen root is no earlier than the one it extends isn't
+\* modelled, which only widens the dates a payer may use.)
 Relay(o) ==
-    /\ \E s \in spends : s.o = o /\ ~s.syncs /\ now <= s.te
     /\ ~\E r \in relays : r.o = o
     /\ o \notin Gone
-    /\ \E te \in Deadlines :
-         /\ SoftExpiryRule => RuleAccepts(te)
-         /\ relays' = relays \cup {[o |-> o, te |-> te]}
-    /\ UNCHANGED <<now, spends, recorded, moved, lost>>
+    /\ \E s \in spends : \E v \in Views : \E d \in Dates(v) :
+         /\ s.o = o /\ ~s.syncs /\ d <= s.te
+         /\ \E te \in Deadlines(v, d) :
+              /\ SoftExpiryRule => RuleAccepts(te)
+              /\ relays' = relays \cup {[o |-> o, te |-> te, upd |-> 0]}
+    /\ UNCHANGED <<now, rolls, spends, recorded, moved, lost>>
 
-\* The payee or a later payee syncs, by its sync deadline or late, or the
+\* The payee or a later payee syncs, in time or late, or the
 \* holder submits; the tokenmap records it if the token has no recorded
 \* entry from that point, until RecordEnd.
 Record(s) ==
@@ -207,13 +264,13 @@ Record(s) ==
     /\ now <= RecordEnd
     /\ s.o \notin Gone
     /\ recorded' = recorded \cup {s.o}
-    /\ UNCHANGED <<now, spends, moved, relays, lost>>
+    /\ UNCHANGED <<now, rolls, spends, moved, relays, lost>>
 
 LoseDevice ==
     /\ HolderKind = "lost"
     /\ ~lost
     /\ lost' = TRUE
-    /\ UNCHANGED <<now, spends, recorded, moved, relays>>
+    /\ UNCHANGED <<now, rolls, spends, recorded, moved, relays>>
 
 \* After expiry, until RecordEnd, the holder moves a leftover to the swap
 \* service under the same transfer key as any payment of it. A stranded
@@ -225,7 +282,7 @@ Leftover(o) ==
     /\ o \notin Gone
     /\ o \in Paid => MaySignAgain(o)
     /\ moved' = moved \cup {[o |-> o, how |-> "leftover", by |-> "holder"]}
-    /\ UNCHANGED <<now, spends, recorded, relays, lost>>
+    /\ UNCHANGED <<now, rolls, spends, recorded, relays, lost>>
 
 \* From the soft-expiry deadline, until RecordEnd, recovery wallet w moves
 \* a token to the swap service with a fresh recovery ticket. Without the
@@ -243,10 +300,10 @@ Recover(o, w) ==
        \/ w = "other" /\ ~HasRecord /\ (Tagged => SchemaRecovery)
     /\ o \notin Gone
     /\ moved' = moved \cup {[o |-> o, how |-> "recovery", by |-> w]}
-    /\ UNCHANGED <<now, spends, recorded, relays, lost>>
+    /\ UNCHANGED <<now, rolls, spends, recorded, relays, lost>>
 
 Next ==
-    \/ Tick
+    \/ Tick \/ Roll
     \/ LoseDevice
     \/ \E o \in Toks : Spend(o) \/ Relay(o) \/ Leftover(o) \/ \E w \in Wallets : Recover(o, w)
     \/ \E s \in spends : Record(s)
@@ -278,15 +335,17 @@ NoFreeMoney ==
 HonestNoFork ==
     HolderKind = "honest" => Paid \cap MovedToks = {}
 
-\* A payee who synced by its sync deadline is never displaced, unless by a
-\* dishonest holder of a default-schema ticket, as by any double spend.
+\* A payee that syncs, recording by the second regular update after it is
+\* paid, is never displaced, unless by a dishonest holder of a
+\* default-schema ticket, as by any double spend. Expected to FAIL with a
+\* receiving margin below 2 * (RollBudget + 1) + Stale + PayeeLag.
 SyncedPayeeSafe ==
     (HolderKind # "dishonest" \/ Enforced) =>
         \A s \in spends : s.syncs => s.o \notin MovedToks
 
 \* No recovery entry ever displaces a payee, or a later payee in an offline
-\* chain, that synced by its sync deadline. Expected to FAIL without the
-\* soft-expiry rule.
+\* chain, that syncs. Expected to FAIL without the soft-expiry rule, or with
+\* a receiving margin below 2 * (RollBudget + 1) + Stale + PayeeLag.
 RecoveryNeverDisplacesSynced ==
     \A m \in moved : m.how = "recovery" =>
         /\ \A s \in spends : (s.o = m.o) => ~s.syncs
@@ -299,8 +358,8 @@ ForkIsDoubleSpendOrRecovery ==
 
 \* On a schema ticket with genuine hardware, whatever the holder and whatever
 \* the tokens' tags, a payee is displaced only by a recovery entry, and then
-\* only if neither it nor a later payee in an offline chain synced by its
-\* sync deadline: prevention holds for every payee that syncs.
+\* only if neither it nor a later payee in an offline chain syncs:
+\* prevention holds for every payee that syncs.
 SchemaPayeeKeeps ==
     Enforced =>
         \A s \in spends : s.o \in MovedToks =>
@@ -315,17 +374,17 @@ SchemaRuleBindsOthers ==
     \A m \in moved : (m.how = "recovery" /\ Tagged /\ ~SchemaRecovery) => m.by = "own"
 
 \* Sanity, expected to FAIL wherever a recovery may act after a loss: a
-\* recovery forks a token whose payee didn't sync by its sync deadline, a
+\* recovery forks a token whose payee didn't sync, a
 \* late payee; also on a schema ticket with genuine hardware for a token
 \* whose tag names a schema that forbids recovery, which the holder's own
 \* recovery wallet moves once the member restores its TTC secret.
 NoForkEver ==
     Paid \cap MovedToks = {}
 
-\* Every payee displaced, whether it synced in time, late or never, is
+\* Every payee displaced, whether it syncs in time, late or never, is
 \* displaced by a dishonest holder of a ticket whose hardware doesn't stop
 \* it, as by any double spend, or by a recovery entry, and then only if
-\* neither it nor a later payee in an offline chain synced in time.
+\* neither it nor a later payee in an offline chain syncs in time.
 PayeeDisplacedOnlyByFault ==
     \A s \in spends : \A m \in moved : m.o = s.o =>
         \/ HolderKind = "dishonest" /\ ~Enforced /\ m.how # "recovery"

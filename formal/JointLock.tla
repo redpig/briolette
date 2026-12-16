@@ -22,22 +22,38 @@
  *            heads sealed after the expiry, neither holding a claim.
  * Shards check every ground; no party or service decides anything.
  *
- * An honest party releases only while it holds both locks, by the expiry,
- * and, under CheckLock, only once the other's lock is recorded (valid). The
- * counterparty may pay a claimed token on offline (Onward). The onward payee
- * receives on a ticket of its own, unexpired when it is paid and expiring
- * within TicketLife epochs; that ticket's expiry is its sync deadline. Under
- * TimingRule it accepts a claimed token whose claim it can't see recorded
- * only if the agreement's expiry falls after its sync deadline; both are
- * fixed epoch numbers, so the check needs no view of the current epoch.
- * Under PayeesSync it records the claim by its sync deadline (RecordOnward).
+ * Each lock is dated by its seen root, and the agreement's expiry falls at
+ * least G epochs after it. An honest party releases only while it holds
+ * both locks, by the expiry in its newest learned epoch, and, under
+ * CheckLock, only once the other's lock is recorded (valid). The
+ * counterparty may pay a claimed token on offline (Onward), in an entry
+ * dated by its seen root, which the payee accepts up to Stale epochs older
+ * than its own newest learned epoch. The onward payee receives on a ticket
+ * of its own, unexpired in the payee's newest learned epoch and expiring
+ * within TicketLife epochs of it, and only in an entry dated at least G
+ * epochs before that ticket's expiry, its sync deadline (the receiving
+ * margin). Under TimingRule it accepts a claimed token whose claim it can't
+ * see recorded only if the agreement's expiry falls after its sync
+ * deadline; both are fixed epoch numbers, so the check needs no view of the
+ * current epoch. Under PayeesSync it records the claim by the second
+ * regular update after it is paid (RecordOnward).
  *
- * Epochs are sequence numbers: Tick advances the epoch, now, by one, whether
- * the epoch signer rolls it regularly or early on new evidence of a double
- * spend. No rule depends on which, since a roll brings the agreement's
- * expiry and the payee's sync deadline closer alike; the epoch advances
- * freely, except that a payee that syncs records before the epoch passes
- * its sync deadline.
+ * Epochs are sequence numbers. The epoch signer advances the epoch, now, by
+ * one at each regular update (Tick), and early on new evidence of a double
+ * spend (Roll), at most RollBudget times between two regular updates. No
+ * rule depends on which: a payee sees neither now nor which updates were
+ * early, only its newest learned epoch, up to PayeeLag behind now when it
+ * is paid. An onward payee that syncs has at least one whole regular
+ * interval: once the second regular update after it is paid has come, the
+ * epoch advances no further until it records; early rolls before that
+ * update aren't held back. The receiving margin and the timing rule keep
+ * the payee in time: its entry is dated at least G epochs before its sync
+ * deadline, which falls before the expiry, and at most Stale + PayeeLag
+ * epochs before now, and the two regular updates bring at most
+ * 2 * (RollBudget + 1) epochs, so with G >= 2 * (RollBudget + 1) + Stale +
+ * PayeeLag the epoch is still at or before the expiry when the payee
+ * records, and its claim's shard is still open. The timing rule's strict
+ * comparison leaves one epoch spare: G one smaller still suffices here.
  *
  * Sanity variants, each switching off one rule:
  *   TimingRule = FALSE  a payee accepts a claimed token whatever its sync
@@ -54,7 +70,12 @@ EXTENDS Naturals, FiniteSets
 CONSTANTS
     Dishonest,   \* Parties that sign anything and withhold what they like
     Expiry,      \* The agreement's expiry, in epochs
-    TicketLife,  \* Most epochs an onward payee's receiving ticket has left before its expiry when paid
+    TicketLife,  \* Most epochs an onward payee's receiving ticket has left, from its newest learned epoch, when paid
+    Stale,       \* Seen-root age limit: an entry dated up to Stale epochs before the checker's newest learned epoch is accepted
+    PayeeLag,    \* Most epochs a party's or payee's newest learned epoch may be behind now
+    RollBudget,  \* Most early rolls between two regular updates
+    G,           \* Receiving margin: an entry to a ticket is dated at least G epochs before its expiry,
+                 \* and the agreement's expiry falls at least G epochs after each lock's date
     MaxTime,     \* Bound on time
     TimingRule,  \* Payees accept a claimed token only if the expiry falls after their sync deadline
     PayeesSync,  \* Onward payees record the claim by their sync deadline
@@ -70,7 +91,8 @@ OtherTok(t) == Tok(Other(Owner(t)))
 Honest(p) == p \notin Dishonest
 
 VARIABLES
-    now,      \* Current epoch
+    now,      \* Current epoch, the network's
+    rolls,    \* Early rolls since the last regular update
     locked,   \* Parties that locked their token
     bad,      \* Parties whose lock is over a token already spent elsewhere
     holds,    \* holds[p]: lock entries p holds
@@ -80,71 +102,96 @@ VARIABLES
     sealed,   \* sealed[t]: log[t] as of the shard's last sealed head
     closed,   \* closed[t]: t's shard has a head sealed after the expiry
     onward,   \* Tokens a later payee accepted offline from their claimant
-    syncBy    \* syncBy[t]: the sync deadline of t's onward payee, its receiving ticket's expiry
+    syncBy,   \* syncBy[t]: the sync deadline of t's onward payee, its receiving ticket's expiry
+    onUpd     \* onUpd[t]: regular updates since t's onward payee was paid, counted up to two
 
-vars == <<now, locked, bad, holds, rel, hasRel, log, sealed, closed, onward, syncBy>>
+vars == <<now, rolls, locked, bad, holds, rel, hasRel, log, sealed, closed, onward, syncBy, onUpd>>
 
 Init ==
-    /\ now = 0 /\ locked = {} /\ bad = {}
+    /\ now = 0 /\ rolls = 0 /\ locked = {} /\ bad = {}
     /\ holds = [p \in P |-> {}]
     /\ rel = {} /\ hasRel = [p \in P |-> {}]
     /\ log = [t \in Toks |-> "none"] /\ sealed = [t \in Toks |-> "none"]
     /\ closed = [t \in Toks |-> FALSE]
-    /\ onward = {} /\ syncBy = [t \in Toks |-> 0]
+    /\ onward = {} /\ syncBy = [t \in Toks |-> 0] /\ onUpd = [t \in Toks |-> 0]
 
-\* The sync deadlines an onward payee paid now may have: the expiry of the
-\* ticket it receives on, which is unexpired and expires within TicketLife
-\* epochs.
-Deadlines == now..(now + TicketLife)
+Max2(a, b) == IF a >= b THEN a ELSE b
+Minus(a, b) == IF a >= b THEN a - b ELSE 0
+
+\* A party's or payee's newest learned epoch: up to PayeeLag behind now.
+Views == Minus(now, PayeeLag)..now
+
+\* The dates, seen roots, a checker whose newest learned epoch is v accepts:
+\* no more than Stale epochs older than v, and no later than now.
+Dates(v) == Minus(v, Stale)..now
+
+\* The sync deadlines an onward payee whose newest learned epoch is v may
+\* have, for an entry dated d: the expiry of the ticket it receives on,
+\* unexpired in the payee's newest learned epoch, max(v, d), and expiring
+\* within TicketLife epochs of it, and at least G epochs after d (the
+\* receiving margin).
+Deadlines(v, d) == {te \in (d + G)..(Max2(v, d) + TicketLife) : te >= v}
 
 \* A claim of t can be recorded only from a sound lock, with its owner's
 \* release, until t's shard closes.
 Recordable(t) == Owner(t) \in locked /\ Owner(t) \notin bad /\ ~closed[t]
 
-\* Under PayeesSync, an onward payee records the claim by its sync deadline:
-\* the epoch doesn't pass that deadline with the claim unrecorded while it
-\* can still be recorded. (A payee of a claim from a lock over a spent
-\* token, which can never be recorded, doesn't hold the epoch back.)
+\* Under PayeesSync, an onward payee records the claim by the second
+\* regular update after it is paid: once that update has come, no epoch follows
+\* with the claim unrecorded while it can still be recorded. It doesn't
+\* consult its sync deadline or now. (A payee of a claim from a lock over a
+\* spent token, which can never be recorded, doesn't hold the epoch back.)
 Overdue ==
-    PayeesSync /\ \E t \in onward : log[t] = "none" /\ syncBy[t] <= now /\ Recordable(t)
+    PayeesSync /\ \E t \in onward : log[t] = "none" /\ onUpd[t] >= 2 /\ Recordable(t)
 
-\* The next epoch, rolled regularly or early.
+\* The next epoch, at a regular update.
 Tick ==
     /\ now < MaxTime /\ ~Overdue
-    /\ now' = now + 1
+    /\ now' = now + 1 /\ rolls' = 0
+    /\ onUpd' = [t \in Toks |-> IF t \in onward /\ onUpd[t] < 2 THEN onUpd[t] + 1 ELSE onUpd[t]]
     /\ UNCHANGED <<locked, bad, holds, rel, hasRel, log, sealed, closed, onward, syncBy>>
+
+\* The next epoch, rolled early, within the roll budget.
+Roll ==
+    /\ now < MaxTime /\ ~Overdue /\ rolls < RollBudget
+    /\ now' = now + 1 /\ rolls' = rolls + 1
+    /\ UNCHANGED <<locked, bad, holds, rel, hasRel, log, sealed, closed, onward, syncBy, onUpd>>
 
 \* t's shard seals a head; one sealed after the expiry closes it to claims.
 Seal(t) ==
     /\ sealed' = [sealed EXCEPT ![t] = log[t]]
     /\ closed' = IF now > Expiry THEN [closed EXCEPT ![t] = TRUE] ELSE closed
     /\ (sealed[t] # log[t] \/ (now > Expiry /\ ~closed[t]))
-    /\ UNCHANGED <<now, locked, bad, holds, rel, hasRel, log, onward, syncBy>>
+    /\ UNCHANGED <<now, rolls, locked, bad, holds, rel, hasRel, log, onward, syncBy, onUpd>>
 
+\* p locks its token, dated by a seen root at least G epochs before the
+\* agreement's expiry.
 Lock(p, isBad) ==
-    /\ p \notin locked /\ now <= Expiry
+    /\ p \notin locked
+    /\ \E v \in Views : \E d \in Dates(v) : d + G <= Expiry
     /\ isBad => p \in Dishonest
     /\ locked' = locked \cup {p}
     /\ bad' = IF isBad THEN bad \cup {p} ELSE bad
     /\ holds' = [holds EXCEPT ![p] = @ \cup {Tok(p)}]
-    /\ UNCHANGED <<now, rel, hasRel, log, sealed, closed, onward, syncBy>>
+    /\ UNCHANGED <<now, rolls, rel, hasRel, log, sealed, closed, onward, syncBy, onUpd>>
 
 SendLock(p) ==
     /\ p \in locked /\ Tok(p) \notin holds[Other(p)]
     /\ holds' = [holds EXCEPT ![Other(p)] = @ \cup {Tok(p)}]
-    /\ UNCHANGED <<now, locked, bad, rel, hasRel, log, sealed, closed, onward, syncBy>>
+    /\ UNCHANGED <<now, rolls, locked, bad, rel, hasRel, log, sealed, closed, onward, syncBy, onUpd>>
 
+\* p's lock key signs its release, by the expiry in p's newest learned epoch.
 Release(p) ==
-    /\ p \in locked /\ p \notin rel /\ now <= Expiry
+    /\ p \in locked /\ p \notin rel /\ now <= Expiry + PayeeLag
     /\ Honest(p) => (holds[p] = Toks /\ (CheckLock => Other(p) \notin bad))
     /\ rel' = rel \cup {p}
     /\ hasRel' = [hasRel EXCEPT ![p] = @ \cup {p}]
-    /\ UNCHANGED <<now, locked, bad, holds, log, sealed, closed, onward, syncBy>>
+    /\ UNCHANGED <<now, rolls, locked, bad, holds, log, sealed, closed, onward, syncBy, onUpd>>
 
 SendRel(p) ==
     /\ p \in rel /\ p \notin hasRel[Other(p)]
     /\ hasRel' = [hasRel EXCEPT ![Other(p)] = @ \cup {p}]
-    /\ UNCHANGED <<now, locked, bad, holds, rel, log, sealed, closed, onward, syncBy>>
+    /\ UNCHANGED <<now, rolls, locked, bad, holds, rel, log, sealed, closed, onward, syncBy, onUpd>>
 
 CanClaim(t) ==
     LET q == Other(Owner(t)) IN
@@ -154,29 +201,32 @@ CanClaim(t) ==
 RecordClaim(t) ==
     /\ log[t] = "none" /\ Recordable(t) /\ CanClaim(t)
     /\ log' = [log EXCEPT ![t] = "other"]
-    /\ UNCHANGED <<now, locked, bad, holds, rel, hasRel, sealed, closed, onward, syncBy>>
+    /\ UNCHANGED <<now, rolls, locked, bad, holds, rel, hasRel, sealed, closed, onward, syncBy, onUpd>>
 
 \* The owner of t can always record its own release itself.
 RecordOwn(t) ==
     /\ log[t] = "none" /\ Recordable(t) /\ Owner(t) \in rel
     /\ log' = [log EXCEPT ![t] = "other"]
-    /\ UNCHANGED <<now, locked, bad, holds, rel, hasRel, sealed, closed, onward, syncBy>>
+    /\ UNCHANGED <<now, rolls, locked, bad, holds, rel, hasRel, sealed, closed, onward, syncBy, onUpd>>
 
-\* The claimant of t pays it on, offline, to a payee whose sync deadline is
-\* te; under TimingRule the payee accepts only if the agreement's expiry
-\* falls after te.
+\* The claimant of t pays it on, offline, in an entry dated d, to a payee
+\* whose newest learned epoch is v and whose sync deadline is te; under
+\* TimingRule the payee accepts only if the agreement's expiry falls after
+\* te. (That the entry's seen root is no earlier than the claim's, the
+\* lock's, isn't modelled, which only widens the dates a payer may use.)
 Onward(t) ==
     /\ t \notin onward /\ Owner(t) \in locked /\ CanClaim(t)
-    /\ \E te \in Deadlines :
+    /\ \E v \in Views : \E d \in Dates(v) : \E te \in Deadlines(v, d) :
          /\ TimingRule => te < Expiry
          /\ syncBy' = [syncBy EXCEPT ![t] = te]
     /\ onward' = onward \cup {t}
-    /\ UNCHANGED <<now, locked, bad, holds, rel, hasRel, log, sealed, closed>>
+    /\ onUpd' = [onUpd EXCEPT ![t] = 0]
+    /\ UNCHANGED <<now, rolls, locked, bad, holds, rel, hasRel, log, sealed, closed>>
 
 RecordOnward(t) ==
     /\ t \in onward /\ log[t] = "none" /\ Recordable(t)
     /\ log' = [log EXCEPT ![t] = "other"]
-    /\ UNCHANGED <<now, locked, bad, holds, rel, hasRel, sealed, closed, onward, syncBy>>
+    /\ UNCHANGED <<now, rolls, locked, bad, holds, rel, hasRel, sealed, closed, onward, syncBy, onUpd>>
 
 \* t completes to its counterparty once the other token's claim is sealed.
 \* Under OwnGrounds, the requester's own release suffices.
@@ -186,17 +236,17 @@ Complete(t) ==
     /\ IF OwnGrounds THEN (q \in hasRel[q] /\ t \in holds[q] /\ ~closed[t])
                      ELSE sealed[OtherTok(t)] = "other"
     /\ log' = [log EXCEPT ![t] = "other"]
-    /\ UNCHANGED <<now, locked, bad, holds, rel, hasRel, sealed, closed, onward, syncBy>>
+    /\ UNCHANGED <<now, rolls, locked, bad, holds, rel, hasRel, sealed, closed, onward, syncBy, onUpd>>
 
 \* t returns to its owner once both shards have closed with no claim sealed.
 Unwind(t) ==
     /\ log[t] = "none" /\ Owner(t) \in locked /\ Owner(t) \notin bad
     /\ \A u \in Toks : closed[u] /\ sealed[u] # "other"
     /\ log' = [log EXCEPT ![t] = "back"]
-    /\ UNCHANGED <<now, locked, bad, holds, rel, hasRel, sealed, closed, onward, syncBy>>
+    /\ UNCHANGED <<now, rolls, locked, bad, holds, rel, hasRel, sealed, closed, onward, syncBy, onUpd>>
 
 Next ==
-    \/ Tick
+    \/ Tick \/ Roll
     \/ \E p \in P : SendLock(p) \/ Release(p) \/ SendRel(p) \/ \E x \in BOOLEAN : Lock(p, x)
     \/ \E t \in Toks :
          \/ Seal(t) \/ RecordClaim(t) \/ RecordOwn(t) \/ Onward(t) \/ RecordOnward(t)
