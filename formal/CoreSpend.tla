@@ -43,30 +43,16 @@
  * from each point). It checkpoints only points whose every entry back to the
  * mint is recorded.
  *
- * Backup keys (NBackup > 0). Every ticket also has NBackup backup keys, at
- * indices NKeys+1 .. NKeys+NBackup, which sign only to the swapper's ticket
- * (Swapper). A stranded point's backup key is selected by the point, as its
- * transfer key is (BackupSelected; with it off, the holder picks). An honest
- * holder moves only a stranded point: one whose selected key has signed for
- * other points and which the holder never extended, with a backup key that
- * hasn't signed. A schema ticket's genuine hardware tracks keys, not points:
- * it refuses only a backup key that has already signed. A
- * backup entry counts only with its stranded proof (BackupNeedsStranded): a
- * signature by the point's selected key over a root that holds no entry
- * from that point. Anyone holding two signatures by a backup key forges
- * with it (ForgeBackup).
- *
  * Evidence is computed from what anyone can see: two entries from one point
  * (a fork), or one key, or upper key, that signed two different roots.
  *
  * Sanity variants: HolderSelects = TRUE lets the holder pick which of its
  * keys signs, as in the selections the design dropped; KeyedTree = FALSE
  * lets a dishonest holder put two entries from one point in one tree, under
- * one signature (DupTransfer); BackupNeedsStranded = FALSE lets a backup
- * entry count without its stranded proof.
+ * one signature (DupTransfer).
  *
- * Not modelled: expiry, leftovers and recovery (Expiry.tla), joint
- * transfers (JointLock.tla), restrictions
+ * Not modelled: expiry, leftovers and recovery, stranded tokens included
+ * (Expiry.tla), joint transfers (JointLock.tla), restrictions
  * (Restricted.tla), the sharded log (Log.tla), revocation groups, member
  * credentials, seen roots.
  *)
@@ -89,11 +75,7 @@ CONSTANTS
     HolderSelects,  \* Sanity variant: the holder chooses the signing key
     KeyedTree,      \* Transfer trees hold at most one entry from each point
     UpperLevels,    \* Whether key indices sit under upper keys that can sign twice
-    LowerSize,      \* Key indices under each upper key
-    NBackup,        \* Backup key indices per ticket, after the transfer keys
-    BackupSelected, \* A stranded point's backup key is selected by the point, not picked by the holder
-    Swapper,        \* The swapper's ticket: backup keys sign only to it
-    BackupNeedsStranded  \* A backup entry counts only with its stranded proof
+    LowerSize       \* Key indices under each upper key
 
 ASSUME Dishonest \subseteq Tickets /\ Schema \subseteq Tickets /\ Broken \subseteq Schema
 ASSUME Static \subseteq Tickets /\ MintTicket \in Tickets
@@ -130,9 +112,8 @@ OwnerUsedIdx(t) == {s.key[2] : s \in {x \in sigs : x.key[1] = t /\ ~x.forged}}
 Exposed(k) == Cardinality(KeyRoots(k)) >= 2
 \* The upper key above index i.
 Up(i) == (i - 1) \div LowerSize
-\* A key is forgeable if it signed two roots, or it is a transfer key whose
-\* upper key signed two.
-Exposure(k) == Exposed(k) \/ (k[2] <= NKeys /\ <<k[1], Up(k[2])>> \in upper)
+\* A key is forgeable if it signed two roots, or its upper key signed two.
+Exposure(k) == Exposed(k) \/ <<k[1], Up(k[2])>> \in upper
 Held(t) == {q.p : q \in {x \in points : x.dest = t}}
 
 RECURSIVE SetSum(_)
@@ -291,45 +272,8 @@ Checkpoint(p) ==
     /\ cps' = cps \cup {p}
     /\ UNCHANGED <<points, entries, sigs, recorded, nextId, upper>>
 
-BackupIdx == (NKeys + 1)..(NKeys + NBackup)
-\* The backup key a stranded point selects, as its transfer key is selected.
-BackupSel(p) == NKeys + 1 + (Info(p).idx % NBackup)
-IsBackup(e) == e.key[2] \in BackupIdx
-
-\* Stranded proof for p: p's selected key signed a root that holds no entry
-\* from p.
-StrandedProof(p) == \E r \in KeyRoots(SelKey(p)) : ~\E e \in Rivals(p) : e.root = r
-
-\* Continuations of the points in P, each a single entry to the swapper.
-ToSwapper(P) == {f \in SpecFuns(P) : \A p \in P : Len(f[p]) = 1 /\ f[p][1].dest = Swapper}
-
-\* The holder of ticket t moves a point to the swapper with backup key b.
-\* An honest holder, and genuine schema hardware, move only
-\* a stranded point it never extended, with a backup key that hasn't signed.
-BackupMove(t) ==
-    /\ nextId <= MaxEntries /\ t # Swapper
-    /\ \E p \in Held(t), b \in BackupIdx :
-       /\ BackupSelected => b = BackupSel(p)
-       /\ Enforced(t) => b \notin OwnerUsedIdx(t)
-       /\ t \notin Dishonest =>
-             (b \notin OwnerUsedIdx(t) /\ ~OwnerExtended(p) /\ Info(p).idx \in OwnerUsedIdx(t))
-       /\ BackupNeedsStranded => StrandedProof(p)
-       /\ \E spec \in ToSwapper({p}) : MakeTree(t, {p}, (p :> b), spec, FALSE, FALSE)
-
-\* Anyone holding two signatures by a backup key forges with it, to the
-\* swapper, for any point of that ticket, with its stranded proof if the
-\* rule applies.
-ForgeBackup(t) ==
-    /\ nextId <= MaxEntries /\ t # Swapper
-    /\ \E p \in Held(t), b \in BackupIdx :
-       /\ Exposed(<<t, b>>)
-       /\ BackupSelected => b = BackupSel(p)
-       /\ BackupNeedsStranded => StrandedProof(p)
-       /\ \E spec \in ToSwapper({p}) : MakeTree(t, {p}, (p :> b), spec, TRUE, FALSE)
-
 Next ==
     \/ \E t \in Tickets : Transfer(t) \/ Forge(t) \/ DupTransfer(t) \/ ExposeUpper(t)
-    \/ \E t \in Tickets : BackupMove(t) \/ ForgeBackup(t)
     \/ \E e \in entries : Record(e)
     \/ \E p \in AllPts : Checkpoint(p)
 
@@ -341,23 +285,20 @@ Spec == Init /\ [][Next]_vars
 
 Evidence(t) ==
     \/ \E p \in AllPts : Fork(p) /\ Holder(p) = t
-    \/ \E i \in 1..(NKeys + NBackup) : Exposed(<<t, i>>)
+    \/ \E i \in 1..NKeys : Exposed(<<t, i>>)
     \/ \E u \in 0..Up(NKeys) : <<t, u>> \in upper
 
 \* Every entry is signed by a key of the ticket its point is bound to, and,
-\* unless it is a backup entry or the holder selects, by the key that point
-\* selects.
+\* unless the holder selects, by the key that point selects.
 EntriesSignedBySelectedKey ==
     \A e \in entries :
         /\ e.key[1] = Holder(e.pt)
-        /\ (~HolderSelects /\ ~IsBackup(e)) => e.key[2] = Info(e.pt).idx
+        /\ ~HolderSelects => e.key[2] = Info(e.pt).idx
 
 \* Claim 3: every fork is one key that signed two different roots, or a
-\* fork under an upper key that signed two lower roots, or a fork with a
-\* backup entry (its backup key and the point's transfer key are both in
-\* the ticket's key tree).
+\* fork under an upper key that signed two lower roots.
 EvidenceComplete ==
-    \A p \in AllPts : Fork(p) => (Exposure(SelKey(p)) \/ \E e \in Rivals(p) : IsBackup(e))
+    \A p \in AllPts : Fork(p) => Exposure(SelKey(p))
 
 \* Claim 3 counting only leaf keys. Expected to FAIL with UpperLevels.
 EvidenceLeafOnly ==
@@ -368,14 +309,13 @@ NoFraming ==
     /\ \A t \in Tickets : Evidence(t) => t \in Dishonest
     /\ \A s \in sigs : s.forged => s.key[1] \in Dishonest
 
-\* Claim 4: a forger can fork a point only if the transfer key that signed
-\* the holder's own entry from that point is itself exposed, or sits under
-\* an upper key that is. (With one level and no backup keys, the forge guard
-\* implies this; it has content with UpperLevels, with backup keys, and in
-\* the HolderSelects variant.)
+\* Claim 4: a forger can fork a point only if the key that signed the
+\* holder's own entry from that point is itself exposed, or sits under an
+\* upper key that is. (With one level, the forge guard implies this; it has
+\* content with UpperLevels and in the HolderSelects variant.)
 EarlierTransfersSafe ==
     \A f \in entries : f.forged =>
-        \A e \in Rivals(f.pt) : (~e.forged /\ ~IsBackup(e)) => Exposure(e.key)
+        \A e \in Rivals(f.pt) : ~e.forged => Exposure(e.key)
 
 \* Claim 4 counting only leaf keys. Expected to FAIL with UpperLevels: a
 \* forger forks a point whose own key signed once.

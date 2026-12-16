@@ -6,39 +6,31 @@
  * holder pays tokens on, each under the key its point selects. An entry is
  * dated by its seen root, which may lag by up to Stale epochs, so a payment
  * dated by Expiry may be made until Expiry + Stale. After expiry, the
- * ticket's transfer keys still sign, but only to the swapper, until the
- * ticket closes at Close. A payee that syncs does so within Sync epochs of
- * being paid; one that doesn't may still sync late, or never. The tokenmap
- * records an entry unless the token already has a recorded entry from that
- * point.
+ * ticket's transfer keys still sign, but only to the swap service. A payee
+ * that syncs does so within Sync epochs of being paid; one that doesn't may
+ * still sync late, or never. The tokenmap records an entry unless the token
+ * already has a recorded entry from that point.
  *
- * Close ends circulation, not ownership: tokens still on the ticket then
- * become dormant, and stay redeemable through a swapper, as the first entry
- * from their point, until the end of the tokens' redemption period,
- * RedeemEnd; after it they are worthless. A dormant token is redeemed by the
- * holder (Dormant, under the key its point selects, or Backup for a
- * stranded token), by a recovery wallet (Recover), or by a payee whose entry
- * was dated before close and reaches the log after it (Record).
+ * One deadline: a token's value lasts until its redemption period ends,
+ * RedeemEnd; after it the token is worthless. Until then, a token left on
+ * the expired ticket stays movable to the swap service, as the first entry
+ * from its point, by the holder (Leftover), by a recovery wallet (Recover),
+ * or by a payee whose entry was dated before expiry and reaches the log
+ * late (Record). There is no ticket close.
  *
  * Ways a token leaves the ticket:
  *   Spend     a payment dated by expiry, under the token's transfer key.
- *   Leftover  a move to the swapper after expiry, under the same key.
- *   Backup    a token stranded on a key that already signed for another
- *             token (Stranded) moves with a backup key, at any time until
- *             the ticket closes, with its stranded proof: the token's
- *             selected key signed a root with no entry from its point. On
- *             a schema whose hardware signs each key once, that proof shows
- *             the token was never paid out from that point (BackupUnchecked
- *             skips it); on a default-schema ticket a dishonest holder can
- *             still make the key sign again and fork, as evidence.
- *   Recover   a recovery ticket moves tokens of a lost device's ticket, from
- *             each token's soft-expiry deadline; a schema ticket's tokens
- *             only if its schema allows recovery without its hardware
- *             (SchemaRecovery). It displaces only a payment whose payee
- *             didn't sync, which is no one's double spend.
- *   Dormant   after close, until RedeemEnd, the holder redeems a dormant
- *             token under the same key as any payment of it.
- * Backup and Recover also reach dormant tokens, until RedeemEnd.
+ *   Leftover  a move to the swap service after expiry, under the same key.
+ *   Recover   a recovery wallet the ticket names moves a token to the swap
+ *             service with a fresh recovery ticket, from the token's
+ *             soft-expiry deadline: any token of a lost device's ticket, or,
+ *             for a holder that isn't lost, a token stranded on a key that
+ *             already signed for another token (Stranded), by the holder's
+ *             own recovery wallet, which has the holder's record. A schema
+ *             ticket's tokens move this way only if its schema allows
+ *             recovery (SchemaRecovery). A recovery displaces only a
+ *             payment whose payee didn't sync, which is no one's double
+ *             spend.
  * A key that signs twice is evidence. On a ticket under a schema with
  * genuine hardware (SchemaTicket, ~BrokenHW), no key signs twice.
  *
@@ -50,14 +42,17 @@
  * first payee (FirstPayeeRule). A payee that won't sync may pay a token on,
  * offline, to a later payee who will (Relay). RefuseAtDeadline = FALSE is a
  * sanity variant in which payees refuse only a deadline strictly before
- * their sync deadline. DormantRedemption = FALSE is a sanity variant in which
- * nothing is recorded or moved after Close.
+ * their sync deadline. RecordEnd is the last epoch in which the tokenmap
+ * records an entry from a point on this ticket: RedeemEnd in the design,
+ * earlier in a sanity variant.
  *
  * Holders: "honest" keeps its record and never moves a token it paid out;
  * "lost" does so until it loses its device, after which only its recovery
- * tickets act; "dishonest" signs anything its hardware lets it.
+ * wallets act; "dishonest" signs anything its hardware lets it, and may
+ * claim recovery as if its device were lost.
  *
- * One global clock; partitions and the swapper's payout aren't modelled.
+ * One global clock; partitions and the swap service's payout aren't
+ * modelled.
  *)
 EXTENDS Naturals, FiniteSets
 
@@ -66,14 +61,12 @@ CONSTANTS
     Stranded,        \* Tokens whose key already signed for another token
     SchemaTicket,    \* Whether the ticket is under a schema other than the default
     BrokenHW,        \* Whether that schema's hardware signs anything
-    BackupUnchecked, \* Sanity variant: backup keys move tokens without a stranded proof
     HolderKind,      \* "honest", "lost" or "dishonest"
-    Expiry,          \* Last epoch in which the ticket may receive or pay anyone but the swapper
+    Expiry,          \* Last epoch in which the ticket may receive or pay anyone but the swap service
     Sync,            \* Payee sync deadline, in scheduled epochs
     RollBudget,      \* Early epoch rolls allowed per scheduled epoch (a policy knob)
     CountBudget,     \* Whether payees count the roll budget into their sync deadline
     SoftExpiry,      \* Soft-expiry epochs, counted from EarlierExpiry
-    Close,           \* The ticket closes then
     SoftExpiryRule,  \* Whether later payees apply the soft-expiry rule
     FirstPayeeRule,  \* Whether the first payee applies the soft-expiry rule
     RefuseAtDeadline, \* Whether payees also refuse a soft-expiry deadline equal to their sync deadline
@@ -81,14 +74,14 @@ CONSTANTS
     Stale,           \* Epochs a seen root may lag: a payment dated by Expiry is made by Expiry + Stale
     SchemaRecovery,  \* Whether the schema allows recovery without its hardware
     RedeemEnd,       \* The tokens' redemption period ends then; after it they are worthless
-    DormantRedemption, \* Whether tokens still on the ticket at close stay redeemable until RedeemEnd
+    RecordEnd,       \* Last epoch in which an entry from a point on this ticket is recorded
     MaxTime          \* Bound on time
 
 ASSUME Stranded \subseteq Toks
 ASSUME HolderKind \in {"honest", "lost", "dishonest"}
 ASSUME EarlierExpiry <= Expiry
-ASSUME Close <= RedeemEnd
-ASSUME DormantRedemption \in BOOLEAN
+ASSUME RecordEnd <= RedeemEnd
+ASSUME EarlierExpiry + SoftExpiry <= RedeemEnd
 
 VARIABLES
     now,        \* Current epoch, scheduled and early rolls together
@@ -96,7 +89,7 @@ VARIABLES
     rolls,      \* Early rolls in the current scheduled epoch
     spends,     \* Payments: set of [o, made, syncs]
     recorded,   \* Tokens whose payment is recorded
-    moved,      \* Moves to the swapper: set of [o, how] with how in {"leftover", "backup", "recovery", "dormant"}
+    moved,      \* Moves to the swap service: set of [o, how] with how in {"leftover", "recovery"}
     relays,     \* Later payees of unrecorded payments: set of [o, at]
     lost        \* Whether the holder's device is lost
 
@@ -112,9 +105,6 @@ MaySignAgain(o) == ~HasRecord /\ ~Enforced
 
 \* The tokens' soft-expiry deadline; recovery opens at it.
 SoftDeadline == EarlierExpiry + SoftExpiry
-
-\* The last epoch in which an entry from a point on this ticket is recorded.
-LastEntry == IF DormantRedemption THEN RedeemEnd ELSE Close
 
 \* A payee's sync deadline in epochs: its sync span, plus the early rolls the
 \* budget allows within it, if it counts them. A span of Sync scheduled epochs
@@ -179,11 +169,10 @@ Relay(o) ==
 
 \* The payee or a later payee syncs, in time or late, or the holder
 \* submits; the tokenmap records it if the token has no recorded entry from
-\* that point. After close this is a dormant redemption by a payee whose
-\* entry was dated before close, until RedeemEnd.
+\* that point, until RecordEnd.
 Record(s) ==
     /\ s \in spends
-    /\ now <= LastEntry
+    /\ now <= RecordEnd
     /\ s.o \notin Gone
     /\ recorded' = recorded \cup {s.o}
     /\ UNCHANGED <<now, sched, rolls, spends, moved, relays, lost>>
@@ -194,10 +183,11 @@ LoseDevice ==
     /\ lost' = TRUE
     /\ UNCHANGED <<now, sched, rolls, spends, recorded, moved, relays>>
 
-\* After expiry the holder moves a leftover to the swapper under the same
-\* transfer key as any payment of it.
+\* After expiry, until RecordEnd, the holder moves a leftover to the swap
+\* service under the same transfer key as any payment of it. A stranded
+\* token leaves by Recover instead.
 Leftover(o) ==
-    /\ now > Expiry /\ now <= Close
+    /\ now > Expiry /\ now <= RecordEnd
     /\ ~lost
     /\ o \notin Stranded
     /\ o \notin Gone
@@ -205,51 +195,24 @@ Leftover(o) ==
     /\ moved' = moved \cup {[o |-> o, how |-> "leftover"]}
     /\ UNCHANGED <<now, sched, rolls, spends, recorded, relays, lost>>
 
-\* A stranded token moves with a backup key, at any time until the ticket
-\* closes, and after it as a dormant token until RedeemEnd, with its
-\* stranded proof, which on hardware that signs each key once shows the
-\* token was never paid out from that point. An honest holder moves only
-\* tokens it never paid out.
-Backup(o) ==
-    /\ now <= LastEntry
-    /\ ~lost
-    /\ o \in Stranded
-    /\ o \notin Gone
-    /\ (Enforced /\ ~BackupUnchecked) => o \notin Paid
-    /\ HasRecord => o \notin Paid
-    /\ moved' = moved \cup {[o |-> o, how |-> "backup"]}
-    /\ UNCHANGED <<now, sched, rolls, spends, recorded, relays, lost>>
-
-\* A recovery ticket moves a lost device's ticket's tokens (or a dishonest
-\* holder claims to be one), from the soft-expiry deadline, and after close
-\* as dormant tokens until RedeemEnd; a schema ticket's only if its schema
-\* allows recovery.
+\* From the soft-expiry deadline, until RecordEnd, a recovery wallet moves
+\* a token to the swap service with a fresh recovery ticket: any token of a
+\* lost device's ticket (or a dishonest holder claims to be one), or a
+\* stranded token the holder never paid out, by the holder's own recovery
+\* wallet; a schema ticket's only if its schema allows recovery.
 Recover(o) ==
     /\ SchemaTicket => SchemaRecovery
-    /\ now >= SoftDeadline /\ now <= LastEntry
-    /\ lost \/ HolderKind = "dishonest"
+    /\ now >= SoftDeadline /\ now <= RecordEnd
+    /\ \/ lost \/ HolderKind = "dishonest"
+       \/ HasRecord /\ o \in Stranded /\ o \notin Paid
     /\ o \notin Gone
     /\ moved' = moved \cup {[o |-> o, how |-> "recovery"]}
-    /\ UNCHANGED <<now, sched, rolls, spends, recorded, relays, lost>>
-
-\* After close, until RedeemEnd, the holder redeems a dormant token through
-\* the swapper under the same transfer key as any payment of it, as the
-\* first entry from its point. A stranded token is redeemed by Backup.
-Dormant(o) ==
-    /\ DormantRedemption
-    /\ now > Close /\ now <= RedeemEnd
-    /\ ~lost
-    /\ o \notin Stranded
-    /\ o \notin Gone
-    /\ o \in Paid => MaySignAgain(o)
-    /\ moved' = moved \cup {[o |-> o, how |-> "dormant"]}
     /\ UNCHANGED <<now, sched, rolls, spends, recorded, relays, lost>>
 
 Next ==
     \/ Tick \/ Roll
     \/ LoseDevice
-    \/ \E o \in Toks :
-         Spend(o) \/ Relay(o) \/ Leftover(o) \/ Backup(o) \/ Recover(o) \/ Dormant(o)
+    \/ \E o \in Toks : Spend(o) \/ Relay(o) \/ Leftover(o) \/ Recover(o)
     \/ \E s \in spends : Record(s)
 
 Spec == Init /\ [][Next]_vars
@@ -258,23 +221,16 @@ Spec == Init /\ [][Next]_vars
 \* Properties
 \* -----------------------------------------------------------------------
 
-\* Moving leftovers, or redeeming dormant tokens, never pays twice without
-\* evidence: a token both paid out and moved by its holder under its
-\* transfer key is that key signing twice, by a dishonest holder of a ticket
-\* whose hardware doesn't stop it.
+\* Moving leftovers never pays twice without evidence: a token both paid out
+\* and moved by its holder under its transfer key is that key signing twice,
+\* by a dishonest holder of a ticket whose hardware doesn't stop it.
 LeftoverForkIsDoubleSpend ==
-    \A m \in moved : (m.how \in {"leftover", "dormant"} /\ m.o \in Paid)
+    \A m \in moved : (m.how = "leftover" /\ m.o \in Paid)
         => (HolderKind = "dishonest" /\ ~Enforced)
-
-\* A backup key never moves a token that was paid out, unless a dishonest
-\* holder of a default-schema ticket does it, as evidence.
-BackupNeverForks ==
-    (HolderKind # "dishonest" \/ Enforced) =>
-        \A m \in moved : m.how = "backup" => m.o \notin Paid
 
 \* No free money from schema tickets: on genuine hardware no token is both
 \* paid out and moved by its holder, so even a payee who never syncs keeps
-\* its token. Expected to FAIL with BackupUnchecked or BrokenHW.
+\* its token. Expected to FAIL with BrokenHW.
 NoFreeMoney ==
     SchemaTicket =>
         \A m \in moved : m.how # "recovery" => m.o \notin Paid
@@ -325,21 +281,23 @@ PayeeDisplacedOnlyByFault ==
 
 \* Nothing is lost before RedeemEnd. Until then:
 \*   - a payee whose token hasn't moved elsewhere can still have its entry
-\*     recorded, after close as a dormant redemption;
+\*     recorded;
 \*   - after expiry, a holder with its record can still move every token it
-\*     never paid out (as a leftover, by a backup key, or as a dormant token);
-\*   - from the soft-expiry deadline, a lost holder's recovery wallet can
-\*     still move every token not yet moved or recorded, unless the ticket's
+\*     never paid out as a leftover, unless the token is stranded;
+\*   - from the soft-expiry deadline, a recovery wallet can still move every
+\*     token not yet moved or recorded of a lost holder, and every stranded
+\*     token a holder with its record never paid out, unless the ticket's
 \*     schema doesn't allow recovery.
-\* Expected to FAIL with DormantRedemption = FALSE.
+\* Expected to FAIL with RecordEnd < RedeemEnd.
 NoLossBeforeRedeemEnd ==
     now <= RedeemEnd =>
         /\ \A s \in spends : s.o \notin Gone => ENABLED Record(s)
-        /\ \A o \in Toks \ (Paid \cup Gone) :
-             (HasRecord /\ now > Expiry) =>
-                 ENABLED (Leftover(o) \/ Backup(o) \/ Dormant(o))
+        /\ \A o \in Toks \ (Stranded \cup Paid \cup Gone) :
+             (HasRecord /\ now > Expiry) => ENABLED Leftover(o)
         /\ \A o \in Toks \ Gone :
-             (lost /\ now >= SoftDeadline /\ (SchemaTicket => SchemaRecovery)) =>
+             (/\ now >= SoftDeadline
+              /\ SchemaTicket => SchemaRecovery
+              /\ lost \/ (HasRecord /\ o \in Stranded \ Paid)) =>
                  ENABLED Recover(o)
 
 =============================================================================
