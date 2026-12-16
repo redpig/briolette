@@ -218,8 +218,18 @@ Fair ==
 \* No agreement ends half completed and half unwound.
 OneOutcome == ~(\E t, u \in Toks : log[t] = "other" /\ log[u] = "back")
 
-\* A later payee that accepted a claimed token offline keeps it.
+\* A later payee that accepted a claimed token offline is never displaced
+\* by an unwind. It says nothing of a claim from a lock over a spent token,
+\* which can never be recorded: its payee holds a token that lost to the
+\* earlier entry, absorbing a double spend with evidence against the locker.
 OnwardSafe == \A t \in onward : log[t] # "back"
+
+\* A later payee that accepted a claimed token offline keeps it: the lock
+\* it was claimed from is sound, and the agreement doesn't unwind it. Holds
+\* while a dishonest party's lock is claimed only by an honest party that
+\* saw it recorded (CheckLock); expected to FAIL when both parties are
+\* dishonest, or with CheckLock = FALSE.
+OnwardKeeps == \A t \in onward : Owner(t) \notin bad /\ log[t] # "back"
 
 \* Who can be stuck: only a party that handed over its lock and never
 \* received the other's. NoClaimWithoutRelease, LockHolderCanSettle and

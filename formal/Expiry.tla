@@ -28,20 +28,22 @@
  *             soft-expiry deadline: any token of a lost device's ticket, or,
  *             for a holder that isn't lost, a token stranded on a key that
  *             already signed for another token (Stranded), by the holder's
- *             own recovery wallet, which has the holder's record. A schema's
- *             recovery rule governs only the recovery after a loss of tokens
+ *             own recovery wallet, which has the holder's record. Recovery
+ *             wallets are the holder's own ("own") and the others the ticket
+ *             names ("other"). A schema's recovery rule governs only tokens
  *             whose tags name the schema (Tagged: the ticket's tokens carry
- *             its schema's tag): those move after a loss only if the schema
- *             allows recovery (SchemaRecovery). Every other token, even on a
- *             schema ticket, recovers after a loss like any token, and a
- *             stranded token always leaves by the holder's own recovery
- *             wallet, whatever the schema. A token whose tag names a schema
- *             that forbids recovery can leave only that way, so a shard
- *             accepts its recovery entry from the holder's own recovery nym;
- *             it can't tell whether the token is stranded, so a dishonest
- *             holder's own recovery wallet may move any such token. A
- *             recovery displaces only a payment whose payee didn't sync,
- *             which is no one's double spend.
+ *             its schema's tag), and binds only the other recovery wallets:
+ *             they move such a token after a loss only if the schema allows
+ *             recovery (SchemaRecovery). Every other token, even on a schema
+ *             ticket, recovers after a loss like any token. The holder's own
+ *             recovery wallet can always move a tagged token, since a shard
+ *             accepts its recovery entry from the holder's own recovery nym
+ *             and can't tell whether the token is stranded: after a loss,
+ *             once the member restores its TTC secret, or for a dishonest
+ *             holder, stranded or not. So for a token whose tag names a
+ *             schema that forbids recovery, as for any token, only payees
+ *             that sync are protected. A recovery displaces only a payment
+ *             whose payee didn't sync, which is no one's double spend.
  * A key that signs twice is evidence. On a ticket under a schema with
  * genuine hardware (SchemaTicket, ~BrokenHW), no key signs twice.
  *
@@ -71,10 +73,9 @@
  *
  * Holders: "honest" keeps its record and never moves a token it paid out;
  * "lost" does so until it loses its device, after which only its recovery
- * wallets act; "dishonest" signs anything its hardware lets it, and may
- * claim recovery as if its device were lost, or, for a token whose tag
- * names a schema that forbids recovery, have its own recovery wallet move
- * it from the holder's own recovery nym, stranded or not.
+ * wallets act, its own among them once it restores its TTC secret;
+ * "dishonest" signs anything its hardware lets it, and may claim recovery
+ * as if its device were lost, through any of its recovery wallets.
  *
  * One epoch count for everyone; partitions and the swap service's payout
  * aren't modelled.
@@ -114,11 +115,16 @@ VARIABLES
     now,        \* Current epoch
     spends,     \* Payments: set of [o, te, syncs], te the payee's sync deadline
     recorded,   \* Tokens whose payment is recorded
-    moved,      \* Moves to the swap service: set of [o, how] with how in {"leftover", "recovery"}
+    moved,      \* Moves to the swap service: set of [o, how, by], how in {"leftover", "recovery"},
+                \* by the recovery wallet in Wallets, or "holder" for a leftover
     relays,     \* Later payees of unrecorded payments: set of [o, te], te as in spends
     lost        \* Whether the holder's device is lost
 
 vars == <<now, spends, recorded, moved, relays, lost>>
+
+\* The holder's own recovery wallet, and the other recovery wallets its
+\* ticket names.
+Wallets == {"own", "other"}
 
 Paid == {s.o : s \in spends}
 MovedToks == {m.o : m \in moved}
@@ -181,10 +187,11 @@ Spend(o) ==
          /\ spends' = spends \cup {[o |-> o, te |-> te, syncs |-> syncs]}
     /\ UNCHANGED <<now, recorded, moved, relays, lost>>
 
-\* A payee that won't sync pays o on, offline, to a later payee who will,
-\* under the soft-expiry rule if it applies.
+\* A payee that won't sync pays o on, offline, before its receiving ticket
+\* expires, to a later payee who will, under the soft-expiry rule if it
+\* applies.
 Relay(o) ==
-    /\ \E s \in spends : s.o = o /\ ~s.syncs
+    /\ \E s \in spends : s.o = o /\ ~s.syncs /\ now <= s.te
     /\ ~\E r \in relays : r.o = o
     /\ o \notin Gone
     /\ \E te \in Deadlines :
@@ -217,30 +224,31 @@ Leftover(o) ==
     /\ o \notin Stranded
     /\ o \notin Gone
     /\ o \in Paid => MaySignAgain(o)
-    /\ moved' = moved \cup {[o |-> o, how |-> "leftover"]}
+    /\ moved' = moved \cup {[o |-> o, how |-> "leftover", by |-> "holder"]}
     /\ UNCHANGED <<now, spends, recorded, relays, lost>>
 
-\* From the soft-expiry deadline, until RecordEnd, a recovery wallet moves
-\* a token to the swap service with a fresh recovery ticket: any token of a
-\* lost device's ticket (or a dishonest holder claims to be one), unless its
-\* tag names a schema that doesn't allow recovery; or, whatever the schema,
-\* a stranded token the holder never paid out, by the holder's own recovery
-\* wallet; or a token whose tag names a schema that forbids recovery, by a
-\* dishonest holder's own recovery wallet, which the shard accepts from the
-\* holder's own recovery nym without knowing whether the token is stranded.
-Recover(o) ==
+\* From the soft-expiry deadline, until RecordEnd, recovery wallet w moves
+\* a token to the swap service with a fresh recovery ticket. Without the
+\* holder's record (a lost device, or a dishonest holder claiming to be
+\* one), the holder's own recovery wallet moves any token, whatever its
+\* tags, since the shard accepts it from the holder's own recovery nym
+\* without knowing whether the token is stranded; another recovery wallet
+\* moves any token unless its tag names a schema that doesn't allow
+\* recovery. With the record, the holder's own recovery wallet moves a
+\* stranded token the holder never paid out, whatever the schema.
+Recover(o, w) ==
     /\ now >= SoftDeadline /\ now <= RecordEnd
-    /\ \/ (lost \/ HolderKind = "dishonest") /\ (Tagged => SchemaRecovery)
-       \/ HasRecord /\ o \in Stranded /\ o \notin Paid
-       \/ HolderKind = "dishonest" /\ Tagged /\ ~SchemaRecovery
+    /\ \/ w = "own" /\ ~HasRecord
+       \/ w = "own" /\ HasRecord /\ o \in Stranded /\ o \notin Paid
+       \/ w = "other" /\ ~HasRecord /\ (Tagged => SchemaRecovery)
     /\ o \notin Gone
-    /\ moved' = moved \cup {[o |-> o, how |-> "recovery"]}
+    /\ moved' = moved \cup {[o |-> o, how |-> "recovery", by |-> w]}
     /\ UNCHANGED <<now, spends, recorded, relays, lost>>
 
 Next ==
     \/ Tick
     \/ LoseDevice
-    \/ \E o \in Toks : Spend(o) \/ Relay(o) \/ Leftover(o) \/ Recover(o)
+    \/ \E o \in Toks : Spend(o) \/ Relay(o) \/ Leftover(o) \/ \E w \in Wallets : Recover(o, w)
     \/ \E s \in spends : Record(s)
 
 Spec == Init /\ [][Next]_vars
@@ -260,8 +268,8 @@ LeftoverForkIsDoubleSpend ==
 \* paid out and moved by its holder under its transfer key, so no payee loses
 \* to a double spend. A recovery may still displace a payee that didn't
 \* sync, also of a token whose tag names a schema that forbids recovery,
-\* which the holder's own recovery wallet can move: for such a token only
-\* payees that sync are protected. Expected to FAIL with BrokenHW.
+\* which the holder's own recovery wallet can always move (SchemaPayeeKeeps).
+\* Expected to FAIL with BrokenHW.
 NoFreeMoney ==
     SchemaTicket =>
         \A m \in moved : m.how # "recovery" => m.o \notin Paid
@@ -289,17 +297,28 @@ RecoveryNeverDisplacesSynced ==
 ForkIsDoubleSpendOrRecovery ==
     \A m \in moved : m.o \in Paid => (HolderKind = "dishonest" \/ m.how = "recovery")
 
-\* On a schema ticket with genuine hardware no payee, synced or not, is
-\* displaced, when its tokens carry a tag naming a schema that doesn't allow
-\* recovery and its holder isn't dishonest. Expected to FAIL with
-\* SchemaRecovery: a schema that allows recovery gives detection, not
-\* prevention; and with a dishonest holder, whose own recovery wallet moves
-\* a token whose payee didn't sync.
+\* On a schema ticket with genuine hardware, whatever the holder and whatever
+\* the tokens' tags, a payee is displaced only by a recovery entry, and then
+\* only if neither it nor a later payee in an offline chain synced by its
+\* sync deadline: prevention holds for every payee that syncs.
 SchemaPayeeKeeps ==
-    Enforced => Paid \cap MovedToks = {}
+    Enforced =>
+        \A s \in spends : s.o \in MovedToks =>
+            /\ \A m \in moved : m.o = s.o => m.how = "recovery"
+            /\ ~s.syncs
+            /\ \A r \in relays : r.o # s.o
 
-\* Sanity, expected to FAIL with HolderKind = "lost": a recovery forks a
-\* token whose payee didn't sync by its sync deadline, a late payee.
+\* A schema's recovery rule binds the holder's other recovery wallets: a
+\* token whose tag names a schema that doesn't allow recovery is recovered
+\* only by the holder's own recovery wallet.
+SchemaRuleBindsOthers ==
+    \A m \in moved : (m.how = "recovery" /\ Tagged /\ ~SchemaRecovery) => m.by = "own"
+
+\* Sanity, expected to FAIL wherever a recovery may act after a loss: a
+\* recovery forks a token whose payee didn't sync by its sync deadline, a
+\* late payee; also on a schema ticket with genuine hardware for a token
+\* whose tag names a schema that forbids recovery, which the holder's own
+\* recovery wallet moves once the member restores its TTC secret.
 NoForkEver ==
     Paid \cap MovedToks = {}
 
@@ -320,9 +339,8 @@ PayeeDisplacedOnlyByFault ==
 \*   - after expiry, a holder with its record can still move every token it
 \*     never paid out as a leftover, unless the token is stranded;
 \*   - from the soft-expiry deadline, a recovery wallet can still move every
-\*     token not yet moved or recorded of a lost holder, unless its tag
-\*     names a schema that doesn't allow recovery, and every stranded token
-\*     a holder with its record never paid out.
+\*     token not yet moved or recorded of a lost holder, whatever its tags,
+\*     and every stranded token a holder with its record never paid out.
 \* Expected to FAIL with RecordEnd < RedeemEnd.
 NoLossBeforeRedeemEnd ==
     now <= RedeemEnd =>
@@ -331,15 +349,15 @@ NoLossBeforeRedeemEnd ==
              (HasRecord /\ now > Expiry) => ENABLED Leftover(o)
         /\ \A o \in Toks \ Gone :
              (/\ now >= SoftDeadline
-              /\ \/ lost /\ (Tagged => SchemaRecovery)
+              /\ \/ lost
                  \/ HasRecord /\ o \in Stranded \ Paid) =>
-                 ENABLED Recover(o)
+                 ENABLED (\E w \in Wallets : Recover(o, w))
 
 \* A stranded token always has an exit: from its soft-expiry deadline until
 \* RedeemEnd, the holder's own recovery wallet can move every stranded token
 \* a holder with its record never paid out, whatever the ticket's schema.
 StrandedHasExit ==
     \A o \in Stranded \ (Paid \cup Gone) :
-        (HasRecord /\ now >= SoftDeadline /\ now <= RedeemEnd) => ENABLED Recover(o)
+        (HasRecord /\ now >= SoftDeadline /\ now <= RedeemEnd) => ENABLED Recover(o, "own")
 
 =============================================================================
