@@ -19,12 +19,12 @@ Or use the VS Code TLA+ extension for an integrated experience.
 | Token Lifecycle | `TokenLifecycle.tla` | `src/mint/src/server.rs`, `src/wallet/src/lib.rs` | Value conservation, split correctness, unique ownership, history bounds |
 | Gossip Convergence | `GossipConvergence.tla` | `src/simulation/briolettesim/src/main.rs`, `src/receiver/src/server.rs` | Epoch monotonicity, bounded convergence (diameter), eventual convergence |
 | P2P Transaction | `P2PTransaction.tla` | `src/receiver/src/server.rs` | Valid state transitions, amount matching, peer binding, at-most-once completion, every transaction completes or times out |
-| Expiry (v2) | `Expiry.tla` | the v2 core design (not yet in code) | Ticket expiry, leftovers and recovery, with one deadline, the end of the tokens' redemption period: leftovers move under the same key as any payment, so a fork is a double spend by a dishonest holder; a stranded token always has an exit, by the holder's own recovery wallet from its soft-expiry deadline whatever the ticket's schema, so an honest holder never forks; a schema ticket with genuine hardware never has a token both paid out and moved by its holder under its transfer key; a schema's recovery rule governs only the recovery after a loss of the tokens it tags, so untagged tokens on a schema ticket, cash, recover like any token, and a token whose tag names a schema that forbids recovery leaves by recovery only from the holder's own recovery nym, whose wallet may move it whether or not it is stranded, so for such a token, as for cash, only payees that sync are protected (with a holder that isn't dishonest, no payee of such a token is displaced); with an earlier-expiring ticket in the history, a token expiry that caps the soft-expiry deadline, and seen roots that lag, a payee who synced in time, or a later payee in an offline chain, is never displaced by recovery, under the soft-expiry rule applied by every payee to the capped deadline and refusing a deadline at or before the sync deadline; until the end of their redemption period, tokens left on an expired ticket stay movable to the swap service, by the holder, a recovery wallet or a late payee, so nothing is lost before it, and every displaced payee is displaced by a dishonest holder's double spend or by a recovery of an entry not synced in time; with early epoch rolls within a roll budget, which a payee counts into its sync deadline from the newest epoch update it has seen, a payee who syncs as it committed is still never displaced by recovery, also when offline parties' newest update lags the epoch by rolls they missed |
+| Expiry (v2) | `Expiry.tla` | the v2 core design (not yet in code) | Ticket expiry, leftovers and recovery, with one deadline, the end of the tokens' redemption period: leftovers move under the same key as any payment, so a fork is a double spend by a dishonest holder; a stranded token always has an exit, by the holder's own recovery wallet from its soft-expiry deadline whatever the ticket's schema, so an honest holder never forks; a schema ticket with genuine hardware never has a token both paid out and moved by its holder under its transfer key; a schema's recovery rule governs only the recovery after a loss of the tokens it tags, so untagged tokens on a schema ticket, cash, recover like any token, and a token whose tag names a schema that forbids recovery leaves by recovery only from the holder's own recovery nym, whose wallet may move it whether or not it is stranded, so for such a token, as for cash, only payees that sync are protected (with a holder that isn't dishonest, no payee of such a token is displaced); with an earlier-expiring ticket in the history, a token expiry that caps the soft-expiry deadline, and seen roots that lag, a payee who synced in time, or a later payee in an offline chain, is never displaced by recovery, under the soft-expiry rule applied by every payee to the capped deadline and refusing a deadline at or before its sync deadline, the expiry of the ticket it receives on; until the end of their redemption period, tokens left on an expired ticket stay movable to the swap service, by the holder, a recovery wallet or a late payee, so nothing is lost before it, and every displaced payee is displaced by a dishonest holder's double spend or by a recovery of an entry whose payee didn't sync by its receiving ticket's expiry; epochs advance one at a time, rolled on schedule or early, and no rule depends on which, so a payee that syncs by its receiving ticket's expiry is never displaced by recovery however fast they come |
 | Core transfers (v2) | `CoreSpend.tla` | the v2 core design (not yet in code) | Tokens with histories; each entry signed by the key its point selects, with one-level or multi-level key trees, on tickets under the default schema or a schema whose hardware signs each key once: every fork is a key, or an upper key, signing twice; no framing; nothing transferred under a key that signed once, outside an exposed subtree, becomes forgeable; supply conservation, also along the recorded history; schema tickets never forked on genuine hardware; a recorded entry never loses, and a run of schema hops from a minted token or checkpoint never loses; an honest interactive recipient, which re-salts until its key is free, never holds a token stranded on a key it used, also when paid by a dishonest default-schema holder, assuming a payer can't pay an interactive ticket without the salt the recipient gives it (an unsolicited payment, which nothing in an entry rules out, may land on a used key) |
 | Restricted tokens (v2) | `Restricted.tla` | the v2 core design (not yet in code) | Any entry proposed, the verifier's rules applied: value conserved, restricted value only enters through the issuer's issuing tickets and leaves through its enrolled payees (RestrictedAccounted), and splitting before unencumbering never lowers the fee (FeeFloor); the other invariants restate the rules |
 | Log shard (v2) | `Log.tla` | the v2 core design (not yet in code) | One tokenmap shard that may lie, with signed heads and an honest epoch signer: the sealed log holds one entry per point, an honest shard is never proven against and never displaces a payee that accepted, a payee that checks the sealed head never accepts an entry already lost in it, and every online payee a lying shard displaces holds proof from its own signed head |
-| Joint transfer (v2) | `JointLock.tla` | the v2 core design (not yet in code) | An offline exchange between two parties by locks, with no arbiter, each token in its own shard sealing its heads separately: each party locks its token under the agreement's tag, and its lock key signs only a release, the claim of its token; a dishonest party may lock a token it already spent; a shard takes claims until its first head sealed after the expiry; a token completes once the other token's claim is sealed; both unwind once both shards have closed with no claim sealed; an honest party releases only against a recorded lock; an onward payee accepts a claimed token only if it syncs by the expiry; with early epoch rolls within a roll budget, the onward payee's sync commitment is in scheduled epochs and it counts the budget into its sync deadline, from the newest epoch update it has seen, which may lag the epoch. With dishonest parties: an honest party never loses its token without the other's, no agreement ends half and half, onward payees keep their tokens, also under early rolls and with lagging views, an honest party whose claim is sealed can always complete, and only a party that never received the other's sound lock waits for the expiry: a token whose owner never released moves only by a completion, an honest party holding the other's lock can release and record its claim by the expiry, and once both shards have closed an honest party's token settles |
-| Hold (v2) | `Hold.tla` | the v2 core design (not yet in code) | A hold as a joint transfer whose merchant side is a zero-value lock, as at a fuel pump, with no arbiter, each token in its own shard sealing its heads separately: the payer locks the maximum under the merchant's terms; the merchant locks a zero-value split, delivers, and its lock key signs the bill, its release, and at most one on schema hardware (two are evidence against the merchant on a default ticket); the payer's lock has one successor, the claim entry fixed by the lock and the merchant's bill, appended the same whether recorded with the payer's release, which needs a bill the merchant's lock key signed, or, if the payer drove off, by a completion once the merchant's bill is sealed in its own shard, which records a bill only opened and checks it against the terms the payer's lock commits to, so a sealed bill is always one the terms allow; once both shards have closed with no bill sealed on the merchant's lock, the payer unwinds; a merchant that commits to a sync deadline in scheduled epochs delivers only if that deadline, counting the roll budget, falls by the expiry. With a dishonest payer or merchant: no evidence against an honest merchant, the merchant never receives more than the maximum, a capture charges the bill's quantity at the terms' price, no hold ends unwound while a bill that grounds a capture is sealed, an honest payer pays the bill it released unless it holds evidence against the merchant, a recorded claim is the entry the payer's lock key released unless the merchant's lock key signed two bills, so whatever was paid on from the release stays valid, an honest merchant is paid for what it delivered unless, not committed to a sync deadline, its shard closed without its bill (with that commitment, also under early epoch rolls within the budget, it is paid), and nothing is stuck; an honest payer pays only for what was delivered only while the merchant is honest, since the quantity delivered stays the merchant's claim |
+| Joint transfer (v2) | `JointLock.tla` | the v2 core design (not yet in code) | An offline exchange between two parties by locks, with no arbiter, each token in its own shard sealing its heads separately: each party locks its token under the agreement's tag, and its lock key signs only a release, the claim of its token; a dishonest party may lock a token it already spent; a shard takes claims until its first head sealed after the expiry; a token completes once the other token's claim is sealed; both unwind once both shards have closed with no claim sealed; an honest party releases only against a recorded lock; an onward payee accepts a claimed token whose claim it can't see recorded only if the agreement's expiry falls after its sync deadline, the expiry of the ticket it receives on, and records the claim by that deadline; epochs advance one at a time, rolled on schedule or early, and no rule depends on which. With dishonest parties: an honest party never loses its token without the other's, no agreement ends half and half, onward payees that sync by their receiving ticket's expiry keep their tokens (a late payee may lose its token), an honest party whose claim is sealed can always complete, and only a party that never received the other's sound lock waits for the expiry: a token whose owner never released moves only by a completion, an honest party holding the other's lock can release and record its claim by the expiry, and once both shards have closed an honest party's token settles |
+| Hold (v2) | `Hold.tla` | the v2 core design (not yet in code) | A hold as a joint transfer whose merchant side is a zero-value lock, as at a fuel pump, with no arbiter, each token in its own shard sealing its heads separately: the payer locks the maximum under the merchant's terms; the merchant locks a zero-value split, delivers, and its lock key signs the bill, its release, and at most one on schema hardware (two are evidence against the merchant on a default ticket); the payer's lock has one successor, the claim entry fixed by the lock and the merchant's bill, appended the same whether recorded with the payer's release, which needs a bill the merchant's lock key signed, or, if the payer drove off, by a completion once the merchant's bill is sealed in its own shard, which records a bill only opened and checks it against the terms the payer's lock commits to, so a sealed bill is always one the terms allow; once both shards have closed with no bill sealed on the merchant's lock, the payer unwinds; the agreement's expiry is the parties' own deadline for recording, so a merchant records its bill by it. With a dishonest payer or merchant: no evidence against an honest merchant, the merchant never receives more than the maximum, a capture charges the bill's quantity at the terms' price, no hold ends unwound while a bill that grounds a capture is sealed, an honest payer pays the bill it released unless it holds evidence against the merchant, a recorded claim is the entry the payer's lock key released unless the merchant's lock key signed two bills, so whatever was paid on from the release stays valid, an honest merchant is paid for what it delivered unless it let its shard close without its bill (recording it by the expiry, it is paid), and nothing is stuck; an honest payer pays only for what was delivered only while the merchant is honest, since the quantity delivered stays the merchant's claim |
 
 ## Running TLC
 
@@ -54,7 +54,7 @@ java -jar tla2tools.jar -config P2PTransaction.cfg P2PTransaction.tla
 # re-salting and assumes a payer can't pay an interactive ticket without
 # its salt; in Expiry.tla, LeftoverForkIsDoubleSpend, NoFreeMoney,
 # SchemaPayeeKeeps, HonestNoFork, NoLossBeforeRedeemEnd and StrandedHasExit,
-# which follow from the move guards and the clock (SyncedPayeeSafe,
+# which follow from the move guards and the epoch (SyncedPayeeSafe,
 # RecoveryNeverDisplacesSynced and PayeeDisplacedOnlyByFault are derived);
 # in Log.tla, SealedSound, HonestNoProof and PayeeHoldsProof, and
 # NotLostAtAccept, which follows from the payee's check of the sealed head;
@@ -81,31 +81,36 @@ java -jar tla2tools.jar -config P2PTransaction.cfg P2PTransaction.tla
 # like any token (SchemaCash); with an earlier-expiring ticket in the tokens'
 # history; with a token expiry that caps the soft-expiry deadline
 # (TokenExpiry); with seen roots that lag an epoch, with the soft-expiry rule
-# on every payee, or without it on the first payee but a longer SoftExpiry;
-# with early epoch rolls, and with them offline views, newest epoch updates
-# that lag the epoch (RollsView). Each runs one epoch past the end of the
+# on every payee, or without it on the first payee but a SoftExpiry longer
+# than any receiving ticket's remaining lifetime (StaleLonger). A payee's
+# sync deadline is the expiry of the ticket it receives on, any within
+# TicketLife epochs of being paid; a payee that syncs records by it, and the
+# epoch otherwise advances freely. Each runs one epoch past the end of the
 # tokens' redemption period, the one deadline.
-for c in "" Lost Dishonest Schema SchemaLost SchemaStranded SchemaCash Earlier TokenExpiry Stale StaleLonger Rolls RollsView; do
+for c in "" Lost Dishonest Schema SchemaLost SchemaStranded SchemaCash Earlier TokenExpiry Stale StaleLonger; do
   java -jar tla2tools.jar -deadlock -config Expiry$c.cfg Expiry.tla
 done
 # Expected to fail:
 #   ExpirySchemaBroken: NoFreeMoney (broken schema hardware)
 #   ExpiryShortLost: SyncedPayeeSafe (without the soft-expiry rule on the
-#     first payee, a SoftExpiry no longer than the sync deadline lets
-#     recovery displace a payee who synced in time)
-#   ExpiryLostFork: NoForkEver (recovery forks a token whose payee never synced)
+#     first payee, a SoftExpiry no longer than a receiving ticket's
+#     remaining lifetime lets recovery displace a payee who synced by its
+#     ticket's expiry)
+#   ExpiryLostFork: NoForkEver (recovery forks a token whose payee didn't
+#     sync by its receiving ticket's expiry, a late payee)
 #   ExpiryLateChain: RecoveryNeverDisplacesSynced (without the soft-expiry rule
 #     on later payees, recovery beats a later payee in an offline chain that
-#     synced in time)
+#     synced by its ticket's expiry)
 #   ExpiryEarlierNoFirstRule: SyncedPayeeSafe (an earlier-expiring ticket in
 #     the history brings the soft-expiry deadline forward, and a first payee
-#     that doesn't apply the rule is displaced although it synced in time)
+#     that doesn't apply the rule is displaced although it synced by its
+#     ticket's expiry)
 #   ExpiryStaleNoFirstRule: SyncedPayeeSafe (a payment made after expiry on
 #     a stale seen root, to a first payee that doesn't apply the rule, is
-#     displaced although it synced in time)
+#     displaced although it synced by its ticket's expiry)
 #   ExpiryBoundary: RecoveryNeverDisplacesSynced (payees accepting a
-#     soft-expiry deadline equal to their sync deadline lose to recovery,
-#     which opens at the deadline)
+#     soft-expiry deadline equal to their receiving ticket's expiry lose to
+#     recovery, which opens at the deadline)
 #   ExpirySchemaRecovery: SchemaPayeeKeeps (a schema that allows recovery of
 #     the tokens it tags gives detection, not prevention)
 #   ExpirySchemaOwnNym: SchemaPayeeKeeps (a shard accepts a recovery of a
@@ -115,18 +120,11 @@ done
 #   ExpiryTokenExpiryUncapped: RecoveryNeverDisplacesSynced (payees that test
 #     only the soft-expiry deadline without the token expiry's cap accept a
 #     token shortly before its token expiry, and recovery, which opens there,
-#     displaces a payee that syncs as it committed)
+#     displaces a payee that syncs by its ticket's expiry)
 #   ExpiryEarlyEnd: NoLossBeforeRedeemEnd (if the tokenmap stops recording
 #     entries from a ticket's points before the tokens' redemption period
 #     ends, a token the holder never paid out is lost before it)
-#   ExpiryRollsUncounted: RecoveryNeverDisplacesSynced (early epoch rolls,
-#     within the roll budget, that a payee doesn't count into its sync
-#     deadline bring recovery forward before the payee can sync)
-#   ExpiryRollsViewFromAccept: RecoveryNeverDisplacesSynced (a later payee
-#     whose newest epoch update predates two early rolls reckons the epoch
-#     from it by its own clock but counts the roll budget only from
-#     acceptance, so it accepts, syncs as it committed, and loses to recovery)
-for c in RollsUncounted RollsViewFromAccept SchemaBroken SchemaOwnNym TokenExpiryUncapped ShortLost LostFork LateChain EarlierNoFirstRule StaleNoFirstRule Boundary SchemaRecovery EarlyEnd; do
+for c in SchemaBroken SchemaOwnNym TokenExpiryUncapped ShortLost LostFork LateChain EarlierNoFirstRule StaleNoFirstRule Boundary SchemaRecovery EarlyEnd; do
   java -jar tla2tools.jar -deadlock -config Expiry$c.cfg Expiry.tla
 done
 
@@ -162,42 +160,37 @@ for c in "" Lying BlindSeal NoSealedCheck; do
 done
 
 # Check a v2 joint transfer by locks: honest parties; a dishonest party, who
-# may lock a token it already spent; both dishonest; with early epoch rolls,
-# and with them offline views, newest epoch updates that lag the epoch,
-# with an expiry long enough that the onward payee accepts on an update from
-# an earlier scheduled epoch
-for c in "" Dishonest BothDishonest Rolls RollsView; do
+# may lock a token it already spent; both dishonest; a dishonest party with a
+# longer agreement and onward payees whose receiving tickets expire up to
+# three epochs after they are paid (Long). An onward payee's sync deadline is
+# the expiry of the ticket it receives on; it records the claim by it, and
+# the epoch otherwise advances freely.
+for c in "" Dishonest BothDishonest Long; do
   java -jar tla2tools.jar -deadlock -config JointLock$c.cfg JointLock.tla
 done
 # Expected to fail:
 #   JointLockNoTimingRule: OnwardSafe (a payee that accepts a claimed token
-#     whatever its sync deadline can't record before its shard closes, and the
+#     on a ticket expiring after the agreement's expiry can sync by its
+#     ticket's expiry and still not record before its shard closes, and the
 #     agreement unwinds)
+#   JointLockLate: OnwardSafe (an onward payee that lets its receiving ticket
+#     expire without recording the claim, a late payee, loses the token when
+#     the agreement unwinds)
 #   JointLockOwnGrounds: Fair (with a completion grounded by the requester's
 #     own release, a party locks a token it already spent, releases it and
 #     completes the other's token)
 #   JointLockNoLockCheck: Fair (an honest party that releases against a lock
 #     that isn't recorded loses its token if that lock is over a spent token)
-#   JointLockRollsUncounted: OnwardSafe (early epoch rolls, within the roll
-#     budget, that an onward payee doesn't count into its sync deadline bring
-#     its shard's cut-off forward before it records, and the agreement unwinds)
-#   JointLockNoStartEpoch: OnwardSafe (an onward payee that counts the budget
-#     for Sync scheduled epochs, not the Sync + 1 its span touches, misses
-#     the rolls left in the epoch it was paid in)
-#   JointLockRollsViewFromAccept: OnwardSafe (an onward payee whose newest
-#     epoch update predates early rolls reckons the epoch from it by its own
-#     clock but counts the roll budget only from acceptance, and the rolls it
-#     missed close its shard before it records)
-for c in NoTimingRule OwnGrounds NoLockCheck RollsUncounted NoStartEpoch RollsViewFromAccept; do
+for c in NoTimingRule Late OwnGrounds NoLockCheck; do
   java -jar tla2tools.jar -deadlock -config JointLock$c.cfg JointLock.tla
 done
 
 # Check a v2 hold: both honest; a dishonest payer; a dishonest merchant on a
 # default ticket, whose second bill is evidence; both dishonest; a dishonest
 # merchant whose lock ticket is under a schema, so it signs one bill; a
-# dishonest payer, with a merchant committed to a sync deadline and early
-# epoch rolls
-for c in "" DishonestPayer DishonestMerchant BothDishonest MerchSchema Rolls; do
+# dishonest payer, with a merchant that records its bill by the agreement's
+# expiry, its own deadline for recording (MerchSyncs)
+for c in "" DishonestPayer DishonestMerchant BothDishonest MerchSchema MerchSyncs; do
   java -jar tla2tools.jar -deadlock -config Hold$c.cfg Hold.tla
 done
 # Expected to fail:
@@ -216,10 +209,6 @@ done
 #   HoldUnbilled: MerchantPaid (if the payer's shard records a release that
 #     carries no bill the merchant's lock key signed, the payer pumps and
 #     releases nothing)
-#   HoldRollsUncounted: MerchantPaid (early epoch rolls, within the roll
-#     budget, that the merchant doesn't count into its sync deadline bring its
-#     shard's cut-off forward before it records its bill, and a payer that
-#     drove off takes its tokens back)
 #   HoldSeparate: ClaimIsCompletion (if the payer's release and a completion
 #     were separate successors of its lock, an honest merchant's capture of
 #     the very bill the payer released would be another entry, displacing
@@ -227,7 +216,10 @@ done
 #   HoldOvercharge: PaysForDelivered (a dishonest merchant bills more than it
 #     delivered, within the maximum, and captures it: the quantity delivered
 #     stays the merchant's claim)
-for c in Unchecked MerchUnchecked Early SpendLocked Unbilled RollsUncounted Separate Overcharge; do
+#   HoldLateMerchant: MerchantPaidEvenLate (a merchant that doesn't record its
+#     bill by the agreement's expiry, after a payer that drove off without
+#     releasing, loses to the unwind)
+for c in Unchecked MerchUnchecked Early SpendLocked Unbilled Separate Overcharge LateMerchant; do
   java -jar tla2tools.jar -deadlock -config Hold$c.cfg Hold.tla
 done
 

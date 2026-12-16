@@ -58,24 +58,17 @@
  * anything its hardware lets it: a dishonest merchant under MerchSchema
  * signs at most one bill.
  *
- * The merchant is online at the pump, so it sees the current epoch, but may
- * sync its records later. Under
- * MerchSyncs, an honest merchant commits to record its bill within Sync
- * scheduled epochs of delivering, and agrees only to an expiry it can
- * record by: it delivers only if its sync deadline falls by the expiry.
- * Without MerchSyncs it may sync at any time, or let its shard close without
- * its bill. Early epoch rolls, as in Expiry.tla: evidence may roll an epoch
- * early (Roll), up to RollBudget times per scheduled epoch, advancing the
- * epoch count, now, without advancing scheduled time, sched, the merchant's
- * own reckoning. The expiry and the shards' cut-off are in epochs; the
- * merchant's commitment is in scheduled epochs. Counting the roll budget
- * into its sync deadline, the merchant delivers only if now + SyncSpan falls
- * by the expiry.
+ * The agreement's expiry is the parties' own deadline for recording: under
+ * MerchSyncs, an honest merchant records its bill by the expiry. Without
+ * MerchSyncs it may record at any time, or let its shard close without its
+ * bill. Epochs are sequence numbers: Tick advances the epoch, now, by one,
+ * whether the epoch signer rolls it regularly or early on new evidence of
+ * a double spend; no rule depends on which.
  *
  * Sanity variants, each switching off one rule:
  *   SeparateSuccessors = TRUE a's lock has two successors, a release entry
  *                             and a different capture entry, even for the
- *                             same bill (the rule before review 8);
+ *                             same bill;
  *   BillChecked = FALSE       a's shard captures a bill at a price other
  *                             than the terms';
  *   MerchShardChecks = FALSE  m's shard records a bill at a price other than
@@ -85,9 +78,7 @@
  *   LockRespected = FALSE     payees accept a locked token, so the payer can
  *                             spend it elsewhere;
  *   ReleaseNeedsBill = FALSE  a's shard records the payer's release of any
- *                             amount, not only a bill m's lock key signed;
- *   CountBudget = FALSE       the merchant leaves the roll budget out of its
- *                             sync deadline.
+ *                             amount, not only a bill m's lock key signed.
  *)
 EXTENDS Integers, FiniteSets
 
@@ -96,11 +87,8 @@ CONSTANTS
     Price,            \* The unit price, from the merchant's terms
     DishonestPayer,   \* Whether the payer signs anything
     DishonestMerch,   \* Whether the merchant signs anything
-    Expiry,           \* The agreement's expiry, in epochs
-    Sync,             \* The merchant's sync deadline, in scheduled epochs after it delivers
-    MerchSyncs,       \* An honest merchant commits to that deadline, and to an expiry it can record by
-    RollBudget,       \* Early epoch rolls allowed per scheduled epoch (a policy knob)
-    CountBudget,      \* Whether the merchant counts the roll budget into its sync deadline
+    Expiry,           \* The agreement's expiry, in epochs: the parties' deadline for recording
+    MerchSyncs,       \* An honest merchant records its bill by the expiry
     MaxTime,          \* Bound on time
     BillChecked,      \* a's shard captures only bills at the terms' unit price
     ByExpiry,         \* An unwind waits for both shards to close after the expiry
@@ -123,12 +111,9 @@ NoOut == [kind |-> "none", bill |-> NoBill, by |-> "none"]
 ClaimOf(x, how) == [kind |-> "claim", bill |-> x, by |-> how]
 
 VARIABLES
-    now,       \* Current epoch, scheduled and early rolls together
-    sched,     \* Scheduled epochs elapsed: the merchant's own sense of time
-    rolls,     \* Early rolls in the current scheduled epoch
+    now,       \* Current epoch
     locked,    \* Parties that locked their token
     pumped,    \* Goods delivered (-1 before delivery)
-    pumpedAt,  \* When the goods were delivered, in scheduled epochs (0 unless MerchSyncs)
     bills,     \* Bills m's lock key signed
     rel,       \* The bill a's lock key released (NoBill if none)
     logA,      \* a's outcome in its shard: [kind, bill, by], kind "none" before settlement
@@ -136,11 +121,11 @@ VARIABLES
     sealed,    \* [a |-> logA, m |-> logM] as of each shard's last sealed head
     closed     \* closed[t]: t's shard has a head sealed after the expiry
 
-vars == <<now, sched, rolls, locked, pumped, pumpedAt, bills, rel, logA, logM, sealed, closed>>
+vars == <<now, locked, pumped, bills, rel, logA, logM, sealed, closed>>
 
 Init ==
-    /\ now = 0 /\ sched = 0 /\ rolls = 0
-    /\ locked = {} /\ pumped = -1 /\ pumpedAt = 0 /\ bills = {}
+    /\ now = 0
+    /\ locked = {} /\ pumped = -1 /\ bills = {}
     /\ rel = NoBill
     /\ logA = NoOut /\ logM = NoBill
     /\ sealed = [a |-> NoOut, m |-> NoBill]
@@ -155,29 +140,17 @@ ToM == IF logA.kind = "claim" THEN Amt(logA.bill) ELSE 0
 \* lock commits to (and Bills keeps it within the maximum).
 Grounds(x) == x # NoBill /\ (BillChecked => x.p = Price)
 
-\* The merchant's sync deadline in epochs: its sync span, plus the early
-\* rolls the budget allows within it, if it counts them. A span of Sync
-\* scheduled epochs that starts partway through one touches Sync + 1 of them.
-SyncSpan == IF CountBudget THEN Sync + (Sync + 1) * RollBudget ELSE Sync
-
-\* An honest merchant under MerchSyncs records its bill within Sync
-\* scheduled epochs of delivering: scheduled time doesn't pass its deadline
-\* unrecorded. Early rolls aren't held back.
+\* An honest merchant under MerchSyncs records its bill by the expiry: the
+\* epoch doesn't pass the expiry with its bill for a delivery unrecorded.
 Overdue ==
     /\ MerchSyncs /\ ~DishonestMerch
-    /\ pumped >= 0 /\ logM = NoBill /\ pumpedAt + Sync <= sched
+    /\ pumped >= 0 /\ logM = NoBill /\ Expiry <= now
 
+\* The next epoch, rolled regularly or early.
 Tick ==
     /\ now < MaxTime /\ ~Overdue
-    /\ now' = now + 1 /\ sched' = sched + 1 /\ rolls' = 0
-    /\ UNCHANGED <<locked, pumped, pumpedAt, bills, rel, logA, logM, sealed, closed>>
-
-\* Evidence rolls an epoch early, within the budget, whatever the merchant
-\* is doing.
-Roll ==
-    /\ now < MaxTime /\ rolls < RollBudget
-    /\ now' = now + 1 /\ rolls' = rolls + 1
-    /\ UNCHANGED <<sched, locked, pumped, pumpedAt, bills, rel, logA, logM, sealed, closed>>
+    /\ now' = now + 1
+    /\ UNCHANGED <<locked, pumped, bills, rel, logA, logM, sealed, closed>>
 
 \* t's shard seals a head; one sealed after the expiry closes it to claims.
 Seal(t) ==
@@ -185,24 +158,21 @@ Seal(t) ==
     /\ closed' = IF now > Expiry THEN [closed EXCEPT ![t] = TRUE] ELSE closed
     /\ \/ (t = "a" /\ sealed.a # logA) \/ (t = "m" /\ sealed.m # logM)
        \/ (now > Expiry /\ ~closed[t])
-    /\ UNCHANGED <<now, sched, rolls, locked, pumped, pumpedAt, bills, rel, logA, logM>>
+    /\ UNCHANGED <<now, locked, pumped, bills, rel, logA, logM>>
 
 \* Tap 1: the payer locks Max under the joint tag; the merchant locks a
 \* zero-value split under the same agreement.
 Lock(p) ==
     /\ p \notin locked /\ now <= Expiry
     /\ locked' = locked \cup {p}
-    /\ UNCHANGED <<now, sched, rolls, pumped, pumpedAt, bills, rel, logA, logM, sealed, closed>>
+    /\ UNCHANGED <<now, pumped, bills, rel, logA, logM, sealed, closed>>
 
-\* The merchant delivers. Under MerchSyncs, an honest merchant delivers only
-\* if its sync deadline falls by the expiry, so it can record its bill by it.
+\* The merchant delivers, by the expiry.
 Pump(q) ==
     /\ "P" \in locked /\ pumped = -1 /\ now <= Expiry /\ q \in 0..(Max \div Price)
     /\ ~DishonestMerch => ("M" \in locked /\ ~Settled)
-    /\ (MerchSyncs /\ ~DishonestMerch) => now + SyncSpan <= Expiry
     /\ pumped' = q
-    /\ pumpedAt' = IF MerchSyncs THEN sched ELSE 0
-    /\ UNCHANGED <<now, sched, rolls, locked, bills, rel, logA, logM, sealed, closed>>
+    /\ UNCHANGED <<now, locked, bills, rel, logA, logM, sealed, closed>>
 
 \* m's lock key signs a bill: the merchant's release. Schema hardware never
 \* lets it sign a second.
@@ -211,7 +181,7 @@ SignBill(x) ==
     /\ ~DishonestMerch => (pumped >= 0 /\ x = [q |-> pumped, p |-> Price] /\ bills = {})
     /\ MerchSchema => bills = {}
     /\ bills' = bills \cup {x}
-    /\ UNCHANGED <<now, sched, rolls, locked, pumped, pumpedAt, rel, logA, logM, sealed, closed>>
+    /\ UNCHANGED <<now, locked, pumped, rel, logA, logM, sealed, closed>>
 
 \* Tap 2: a's lock key signs one release, the claim of a bill to the
 \* merchant. An honest payer releases only the merchant's bill for what was
@@ -220,14 +190,14 @@ Release(x) ==
     /\ "P" \in locked /\ ~Released /\ now <= Expiry
     /\ ~DishonestPayer => (x \in bills /\ x = [q |-> pumped, p |-> Price])
     /\ rel' = x
-    /\ UNCHANGED <<now, sched, rolls, locked, pumped, pumpedAt, bills, logA, logM, sealed, closed>>
+    /\ UNCHANGED <<now, locked, pumped, bills, logA, logM, sealed, closed>>
 
 \* a dishonest payer spends a elsewhere, if payees accept a locked token:
 \* that entry is recorded first from a's point.
 SpendLocked ==
     /\ "P" \in locked /\ ~LockRespected /\ DishonestPayer /\ ~Released /\ ~Settled
     /\ logA' = [kind |-> "spent", bill |-> NoBill, by |-> "none"]
-    /\ UNCHANGED <<now, sched, rolls, locked, pumped, pumpedAt, bills, rel, logM, sealed, closed>>
+    /\ UNCHANGED <<now, locked, pumped, bills, rel, logM, sealed, closed>>
 
 \* The claim entry of the released bill, with the payer's release, until
 \* a's shard closes; the shard checks that it carries a bill m's lock key
@@ -236,7 +206,7 @@ RecordRelease ==
     /\ ~Settled /\ Released /\ ~closed.a
     /\ ReleaseNeedsBill => rel \in bills
     /\ logA' = ClaimOf(rel, "release")
-    /\ UNCHANGED <<now, sched, rolls, locked, pumped, pumpedAt, bills, rel, logM, sealed, closed>>
+    /\ UNCHANGED <<now, locked, pumped, bills, rel, logM, sealed, closed>>
 
 \* The merchant's bill, as m's claim, until m's shard closes. m's shard
 \* records it opened, with the terms, and checks it against them (Bills
@@ -245,7 +215,7 @@ RecordBill(x) ==
     /\ logM = NoBill /\ "M" \in locked /\ x \in bills /\ ~closed.m
     /\ MerchShardChecks => x.p = Price
     /\ logM' = x
-    /\ UNCHANGED <<now, sched, rolls, locked, pumped, pumpedAt, bills, rel, logA, sealed, closed>>
+    /\ UNCHANGED <<now, locked, pumped, bills, rel, logA, sealed, closed>>
 
 \* a completes to the merchant once the merchant's bill is sealed in m's
 \* shard, checked against the terms a's lock commits to: the claim entry of
@@ -254,7 +224,7 @@ Capture(x) ==
     /\ ~Settled /\ "P" \in locked
     /\ sealed.m = x /\ Grounds(x)
     /\ logA' = ClaimOf(x, "capture")
-    /\ UNCHANGED <<now, sched, rolls, locked, pumped, pumpedAt, bills, rel, logM, sealed, closed>>
+    /\ UNCHANGED <<now, locked, pumped, bills, rel, logM, sealed, closed>>
 
 \* a returns to the payer once both shards have closed with no bill sealed
 \* on m's lock (a's own sealed head holds no claim, as a is unsettled).
@@ -264,10 +234,10 @@ Unwind ==
     /\ ByExpiry => \A t \in Toks : closed[t]
     /\ sealed.m = NoBill
     /\ logA' = [kind |-> "unwind", bill |-> NoBill, by |-> "none"]
-    /\ UNCHANGED <<now, sched, rolls, locked, pumped, pumpedAt, bills, rel, logM, sealed, closed>>
+    /\ UNCHANGED <<now, locked, pumped, bills, rel, logM, sealed, closed>>
 
 Next ==
-    \/ Tick \/ Roll \/ SpendLocked \/ RecordRelease \/ Unwind
+    \/ Tick \/ SpendLocked \/ RecordRelease \/ Unwind
     \/ \E p \in Parties : Lock(p)
     \/ \E t \in Toks : Seal(t)
     \/ \E q \in 0..Max : Pump(q)
@@ -323,12 +293,18 @@ PaysForDelivered ==
     (~DishonestPayer /\ Settled) => ToM <= (IF pumped > 0 THEN pumped ELSE 0) * Price
 
 \* An honest merchant that delivered goods is paid for them, unless, not
-\* committed to a sync deadline, it let its shard close without recording
-\* its bill.
+\* recording its bill by the expiry (~MerchSyncs), it let its shard close
+\* without it.
 MerchantPaid ==
     (~DishonestMerch /\ pumped > 0 /\ Settled)
         => \/ ToM = pumped * Price
            \/ (~MerchSyncs /\ logA.kind = "unwind" /\ closed.m /\ logM = NoBill)
+
+\* Sanity, expected to FAIL without MerchSyncs: an honest merchant that
+\* delivered goods is paid for them even if it doesn't record its bill by
+\* the expiry.
+MerchantPaidEvenLate ==
+    (~DishonestMerch /\ pumped > 0 /\ Settled) => ToM = pumped * Price
 
 \* An honest merchant that delivered goods and signed its bill can record it
 \* until its shard closes, and capture with it once it is sealed.
