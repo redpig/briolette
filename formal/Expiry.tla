@@ -6,8 +6,9 @@
  * on, each under the key its point selects; after it, the ticket's transfer
  * keys still sign, but only to the swap service. An entry is dated by its
  * seen root, at most Expiry, which a payee accepts up to Stale epochs older
- * than its own newest learned epoch, so a payment dated by Expiry may be
- * made after it. A payee receives on a ticket of its own, unexpired in the
+ * than its own newest learned epoch; a payee refuses a payment signed by a
+ * ticket that has expired by its newest learned epoch, except an entry to
+ * the swap service. A payee receives on a ticket of its own, unexpired in the
  * payee's newest learned epoch and expiring within TicketLife epochs of it;
  * that ticket's expiry is the payee's sync deadline. A ticket receives only
  * in an entry dated at least G epochs before its expiry, the receiving
@@ -46,7 +47,12 @@
  *             holder, stranded or not. So for a token whose tag names a
  *             schema that forbids recovery, as for any token, only payees
  *             that sync are protected. A recovery displaces only a payment
- *             whose payee didn't sync, which is no one's double spend.
+ *             whose payee didn't sync, which is no one's double spend. A
+ *             recovery entry obeys the old ticket's policy as if that
+ *             ticket had signed it; of that policy the model has the
+ *             maximum per entry: a token above it (Big) is recovered by one
+ *             entry that splits it into children each within it
+ *             (SplitRecovery).
  * A key that signs twice is evidence. On a ticket under a schema with
  * genuine hardware (SchemaTicket, ~BrokenHW), no key signs twice.
  *
@@ -62,7 +68,9 @@
  * payee that won't sync may pay a token on, offline, to a later payee who
  * will (Relay). Sanity variants: RefuseAtDeadline = FALSE, payees refuse
  * only a deadline strictly before their sync deadline; RuleCapped = FALSE,
- * payees test the soft-expiry deadline without the token expiry's cap.
+ * payees test the soft-expiry deadline without the token expiry's cap;
+ * SplitRecovery = FALSE, a recovery entry moves a token whole, so a token
+ * above the old ticket's maximum per entry can't be recovered.
  *
  * Epochs are sequence numbers. The clerk advances the epoch, now, by one at
  * each regular update (Tick), and early on new evidence of a double spend
@@ -121,9 +129,12 @@ CONSTANTS
     RecordEnd,       \* Last epoch in which an entry from a point on this ticket is recorded
     MaxTime,         \* Bound on time
     TokenExpiry,     \* The tokens' own expiry; it caps their soft-expiry deadline
-    RuleCapped       \* Whether payees test the soft-expiry deadline with that cap
+    RuleCapped,      \* Whether payees test the soft-expiry deadline with that cap
+    Big,             \* Tokens whose amount exceeds the old ticket's maximum per entry
+    SplitRecovery    \* Whether a recovery entry may split a token into children each within it
 
 ASSUME Stranded \subseteq Toks
+ASSUME Big \subseteq Toks
 ASSUME HolderKind \in {"honest", "lost", "dishonest"}
 ASSUME EarlierExpiry <= Expiry
 ASSUME RecordEnd <= RedeemEnd
@@ -234,9 +245,10 @@ Roll ==
     /\ UNCHANGED <<spends, recorded, moved, relays, lost>>
 
 \* A payment under o's transfer key, dated d by expiry and by the token
-\* expiry, to a first payee whose newest learned epoch is v, which accepts
-\* the date, receives on a ticket with at least G epochs left after it, and
-\* applies the soft-expiry rule to its sync deadline if FirstPayeeRule. (A
+\* expiry, to a first payee whose newest learned epoch is v, by which the
+\* paying ticket hasn't expired, which accepts the date, receives on a
+\* ticket with at least G epochs left after it, and applies the soft-expiry
+\* rule to its sync deadline if FirstPayeeRule. (A
 \* stranded token may have been paid in the same transfer tree as the token
 \* that used its key.) An honest holder never pays a token it moved; schema
 \* hardware refuses a key that signed, as it did for a leftover move. A
@@ -252,22 +264,23 @@ Spend(o) ==
     /\ (\E m \in moved : m.o = o /\ m.how = "leftover") => MaySignAgain(o)
     /\ o \notin Gone \/ ~HasRecord
     /\ \E v \in Views : \E d \in Dates(v) :
-         /\ d <= Expiry /\ d <= TokenExpiry
+         /\ d <= Expiry /\ d <= TokenExpiry /\ v <= Expiry
          /\ \E te \in Deadlines(v, d), syncs \in BOOLEAN :
               /\ FirstPayeeRule => RuleAccepts(te)
               /\ spends' = spends \cup {[o |-> o, te |-> te, syncs |-> syncs, upd |-> 0]}
     /\ UNCHANGED <<now, rolls, recorded, moved, relays, lost>>
 
 \* A payee that won't sync pays o on, offline, in an entry dated by its
-\* receiving ticket's expiry, to a later payee who will, under the same
-\* checks as a first payee's, with the soft-expiry rule if it applies. (That
+\* receiving ticket's expiry, to a later payee who will, by whose newest
+\* learned epoch that ticket hasn't expired, under the same checks as a
+\* first payee's, with the soft-expiry rule if it applies. (That
 \* the entry's seen root is no earlier than the one it extends isn't
 \* modelled, which only widens the dates a payer may use.)
 Relay(o) ==
     /\ ~\E r \in relays : r.o = o
     /\ o \notin Gone
     /\ \E s \in spends : \E v \in Views : \E d \in Dates(v) :
-         /\ s.o = o /\ ~s.syncs /\ d <= s.te
+         /\ s.o = o /\ ~s.syncs /\ d <= s.te /\ v <= s.te
          /\ \E te \in Deadlines(v, d) :
               /\ SoftExpiryRule => RuleAccepts(te)
               /\ relays' = relays \cup {[o |-> o, te |-> te, upd |-> 0]}
@@ -309,12 +322,16 @@ Leftover(o) ==
 \* without knowing whether the token is stranded; another recovery wallet
 \* moves any token unless its tag names a schema that doesn't allow
 \* recovery. With the record, the holder's own recovery wallet moves a
-\* stranded token the holder never paid out, whatever the schema.
+\* stranded token the holder never paid out, whatever the schema. The entry
+\* obeys the old ticket's maximum per entry: a token above it moves only
+\* split into children each within it, all to the recovery wallet's
+\* destination.
 Recover(o, w) ==
     /\ now >= SoftDeadline /\ now <= RecordEnd
     /\ \/ w = "own" /\ ~HasRecord
        \/ w = "own" /\ HasRecord /\ o \in Stranded /\ o \notin Paid
        \/ w = "other" /\ ~HasRecord /\ (Tagged => SchemaRecovery)
+    /\ o \in Big => SplitRecovery
     /\ o \notin Gone
     /\ moved' = moved \cup {[o |-> o, how |-> "recovery", by |-> w]}
     /\ UNCHANGED <<now, rolls, spends, recorded, relays, lost>>
@@ -416,8 +433,10 @@ PayeeDisplacedOnlyByFault ==
 \*     never paid out as a leftover, unless the token is stranded;
 \*   - from the soft-expiry deadline, a recovery wallet can still move every
 \*     token not yet moved or recorded of a lost holder, whatever its tags,
-\*     and every stranded token a holder with its record never paid out.
-\* Expected to FAIL with RecordEnd < RedeemEnd.
+\*     and every stranded token a holder with its record never paid out,
+\*     also a token above the old ticket's maximum per entry.
+\* Expected to FAIL with RecordEnd < RedeemEnd, or with a token above the
+\* maximum per entry and SplitRecovery = FALSE.
 NoLossBeforeRedeemEnd ==
     now <= RedeemEnd =>
         /\ \A s \in spends : s.o \notin Gone => ENABLED Record(s)

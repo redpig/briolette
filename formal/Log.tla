@@ -149,9 +149,10 @@ HonestNoProof == Honest => ~Proof
 \* An online payee displaced, its entry's rival first from its point in a
 \* head some verifier or the auditors hold, has proof against the shard:
 \* its own verifier's head is inconsistent with that head, or one of them
-\* holds two entries from one point. (This follows from heads being
-\* sequences; what the model checks is that it holds for every behaviour of
-\* a lying shard.)
+\* holds two entries from one point. (This holds of any two heads, since
+\* heads are sequences, whatever the shard does: it states what the proof
+\* is, two heads held by two parties, found when they compare. The payee
+\* holds no proof of its own; its protection rests on A5.)
 PayeeHoldsProof ==
     \A a \in acc : \A g \in HeldHeads :
         RivalFirst(a.e, g) => (~Consistent(a.h, g) \/ ~OnePerPoint(a.h) \/ ~OnePerPoint(g))
