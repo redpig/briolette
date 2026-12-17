@@ -3,84 +3,107 @@
  * A joint transfer by locks, in the Briolette v2 core design: two parties
  * exchange tokens offline; if one withholds or walks away, each token's
  * shard settles it from the tokenmap's record, read by a verifier, with no
- * arbiter.
+ * arbiter. Nothing goes back: an exchange completes, or, if it never got
+ * both commitments, a locked token times out to the swap service.
  *
  * Party A holds token a, party B token b; each token lives in its own shard
  * of the tokenmap. Each party locks its own token by a self-transfer under
- * the agreement's joint tag (Lock), naming the counterparty's destination
- * and the expiry, and they hand each other their lock entries (SendLock). A
- * dishonest party may lock a token it already spent elsewhere (BadLock):
- * that lock loses to the earlier entry, so nothing from it can be recorded.
- * Each token's lock key signs only a release, the claim of the token to the
- * counterparty (Release).
+ * the agreement's joint tag (Lock), naming the counterparty's destination,
+ * the expiry and a payout tag for a timeout, and they hand each other their
+ * lock entries (SendLock). A dishonest party may lock a token it already
+ * spent elsewhere (Lock with isBad): that lock loses to the earlier entry,
+ * so it is never recorded. Each token's lock key signs only a release, the
+ * claim of the token to the counterparty (Release).
  *
  * Each shard starts each epoch when the clerk's epoch update reaches it
  * (StartEpoch); the clerk rolls no epoch forward while a shard hasn't
  * started the current one, so a shard is at most one epoch behind the
- * network. A shard's cut-off is the epoch after the expiry starting there:
- * it records claims under the agreement until then.
+ * network. A shard's cut-off is the epoch after the expiry starting there.
+ * A shard records a lock under the agreement until its cut-off
+ * (RecordLock), by anyone holding the lock entry. A lock is the token's
+ * commitment: the counterparty's claim needs it.
  *
  * Outcomes for each token, recorded in its own shard:
- *   "other"  moved to the counterparty: by its claim (RecordClaim,
- *            RecordOwn, RecordOnward), recorded until its shard's cut-off;
- *            or by a completion (Complete), whose ground is the other
- *            token's claim recorded in the other token's shard;
- *   "back"   returned to its owner (Unwind), whose grounds are both shards
- *            past the cut-off with no claim recorded in either.
- * A verifier reports truthfully what each shard recorded; shards check
- * every ground; no party or service decides anything.
+ *   "other"  moved to the counterparty: by its claim, the owner's release
+ *            (RecordClaim, RecordOwn, RecordOnward), or by a completion
+ *            (Complete), the same claim entry carrying as grounds the other
+ *            token's claim recorded in the other token's shard. Either is
+ *            recorded only once the counterparty's lock is recorded, and
+ *            then at any time: claims have no cut-off. Recording a claim
+ *            records its own lock with it, if that lock is still
+ *            recordable;
+ *   "swap"   moved to the swap service (Timeout), an unsigned entry whose
+ *            grounds are the counterparty's shard past its cut-off with no
+ *            lock under the agreement recorded there; the swap service pays
+ *            the owner fresh tokens of equal value under the lock's payout
+ *            tag.
+ * A claim needs the counterparty's lock recorded and a timeout needs it
+ * absent at the counterparty's cut-off, after which no lock is recorded
+ * there, so exactly one is ever possible. A verifier reports truthfully what
+ * each shard recorded; shards check every ground; no party or service
+ * decides anything.
+ *
+ * An honest party records its own lock by the expiry (PartiesSync). It
+ * releases while its token is unsettled, once it holds both locks (or sees
+ * the other's recorded, asking a verifier by the lock point the agreement
+ * names), even before the other's lock is recorded, since its claim isn't
+ * recorded until then; under CheckLock it releases, and pays on, only once
+ * the other's lock is recorded, which protects its onward payees from a
+ * lock over a spent token (OnwardKeeps). The counterparty may pay a claimed
+ * token on offline (Onward), carrying both locks, in an entry dated by its
+ * seen root, which the payee accepts up to Stale epochs older than its own
+ * newest learned epoch. The onward payee receives on a ticket of its own,
+ * unexpired in the payee's newest learned epoch and expiring within
+ * TicketLife epochs of it, and only in an entry dated at least G epochs
+ * before that ticket's expiry, its sync deadline (the receiving margin).
+ * Under TimingRule it accepts only if the agreement's expiry falls after
+ * its sync deadline; both are fixed epoch numbers, so the check needs no
+ * view of the current epoch. Under PayeesSync it records both locks by its
+ * sync deadline; the claim itself it may record at any time (RecordOnward).
  *
  * Each lock is dated by its seen root, and the agreement's expiry falls at
  * least G epochs after it: an honest party's seen root is its own newest
  * learned epoch, while a dishonest party may backdate its lock up to Stale
- * epochs older than that, as far as the counterparty accepts. The expiry
- * is the parties' own deadline for recording. An honest party releases
- * only while it holds both locks, by the expiry in its newest learned
- * epoch, and, under CheckLock, only once the other's lock is recorded
- * (valid). The counterparty may pay a claimed token on offline (Onward),
- * in an entry dated by its seen root, which the payee accepts up to Stale
- * epochs older than its own newest learned epoch. The onward payee
- * receives on a ticket of its own, unexpired in the payee's newest learned
- * epoch and expiring within TicketLife epochs of it, and only in an entry
- * dated at least G epochs before that ticket's expiry, its sync deadline
- * (the receiving margin). Under TimingRule it accepts a claimed token whose
- * claim it can't see recorded only if the agreement's expiry falls after
- * its sync deadline; both are fixed epoch numbers, so the check needs no
- * view of the current epoch. Under PayeesSync it records the claim by its
- * sync deadline (RecordOnward).
+ * epochs older than that, as far as the counterparty accepts.
  *
  * Epochs are sequence numbers. The clerk advances the epoch, now, by one at
  * each regular update (Tick), and early on new evidence of a double spend
  * (Roll), at most RollBudget times between two regular updates. No rule
- * depends on which: a payee sees neither now nor which updates were early,
- * only its newest learned epoch, up to PayeeLag behind now when it is paid.
- * An onward payee that syncs records by its sync deadline: the epoch
- * doesn't pass that deadline with the claim unrecorded (Overdue). The
- * timing rule alone keeps it safe, since its deadline falls before the
- * expiry, and its claim's shard records claims until the epoch after the
- * expiry starts there. The receiving margin gives it the time to do so:
- * its entry is dated at least G epochs before its sync deadline and at
- * most Stale + PayeeLag epochs before now, and two regular updates, with
- * the early rolls before each, bring at most 2 * (RollBudget + 1) epochs,
- * so with G >= 2 * (RollBudget + 1) + Stale + PayeeLag every onward payment
- * leaves its payee at least one whole regular interval, two regular
- * updates, before its sync deadline. An honest party's lock, dated by its
- * own newest learned epoch, likewise leaves it at least one whole regular
- * interval before the expiry whenever G >= 2 * (RollBudget + 1) + PayeeLag
+ * depends on which: a party or payee sees neither now nor which updates
+ * were early, only its newest learned epoch, up to PayeeLag behind now. A
+ * party or onward payee that syncs records by its deadline: the epoch
+ * doesn't pass that deadline with a lock it must record unrecorded while it
+ * can still be recorded (Overdue). The timing rule alone keeps the onward
+ * payee safe, since its deadline falls before the expiry, and a lock's shard
+ * records locks until the epoch after the expiry starts there. The
+ * receiving margin gives it the time to do so: its entry is dated at least
+ * G epochs before its sync deadline and at most Stale + PayeeLag epochs
+ * before now, and two regular updates, with the early rolls before each,
+ * bring at most 2 * (RollBudget + 1) epochs, so with
+ * G >= 2 * (RollBudget + 1) + Stale + PayeeLag every onward payment leaves
+ * its payee at least one whole regular interval, two regular updates,
+ * before its sync deadline. An honest party's lock, dated by its own newest
+ * learned epoch, likewise leaves it at least one whole regular interval
+ * before the expiry whenever G >= 2 * (RollBudget + 1) + PayeeLag
  * (HasInterval states both).
  *
  * Sanity variants, each switching off one rule:
- *   TimingRule = FALSE  a payee accepts a claimed token whatever its sync
- *                       deadline;
- *   PayeesSync = FALSE  a payee may let its receiving ticket expire without
- *                       recording the claim, a late payee;
- *   OwnGrounds = TRUE   a completion's ground is the requester's own
- *                       release, not a recorded claim;
- *   CheckLock = FALSE   an honest party releases against a lock that isn't
- *                       recorded;
- *   BothCutOff = FALSE  an unwind's grounds are its own shard past the
- *                       cut-off with no claim recorded in either shard,
- *                       while the other shard may still record a claim.
+ *   TimingRule = FALSE        a payee accepts a claimed token whatever its
+ *                             sync deadline;
+ *   PayeesSync = FALSE        a payee may let its receiving ticket expire
+ *                             without recording the locks, a late payee;
+ *   PartiesSync = FALSE       an honest party may let the cut-off pass
+ *                             without recording its own lock;
+ *   OwnGrounds = TRUE         a completion's ground is the requester's own
+ *                             release, not a recorded claim;
+ *   OtherCutOff = FALSE       a timeout's grounds are its own shard past the
+ *                             cut-off with no lock recorded in the other
+ *                             shard, which may still record one;
+ *   ClaimEarly = TRUE         a claim is recorded before the counterparty's
+ *                             lock is;
+ *   OwnerSignsTimeout = TRUE  a timeout is signed by the owner's lock key
+ *                             instead of being an unsigned entry checked
+ *                             against its grounds.
  *)
 EXTENDS Naturals, FiniteSets
 
@@ -95,10 +118,13 @@ CONSTANTS
                  \* and the agreement's expiry falls at least G epochs after each lock's date
     MaxTime,     \* Bound on time
     TimingRule,  \* Payees accept a claimed token only if the expiry falls after their sync deadline
-    PayeesSync,  \* Onward payees record the claim by their sync deadline
+    PayeesSync,  \* Onward payees record both locks by their sync deadline
+    PartiesSync, \* Honest parties record their own lock by the expiry
     OwnGrounds,  \* Sanity: a completion grounded by the requester's own release
-    CheckLock,   \* An honest party releases only against a valid (recorded) lock
-    BothCutOff   \* An unwind waits for both shards to pass the cut-off
+    CheckLock,   \* An honest party releases, and pays on, only against a recorded lock
+    OtherCutOff, \* A timeout waits for the counterparty's shard to pass the cut-off
+    ClaimEarly,  \* Sanity: a claim is recorded without the counterparty's lock recorded
+    OwnerSignsTimeout \* Sanity: the owner's lock key signs a timeout
 
 P == {"A", "B"}
 Toks == {"a", "b"}
@@ -115,15 +141,18 @@ VARIABLES
     bad,      \* Parties whose lock is over a token already spent elsewhere
     holds,    \* holds[p]: lock entries p holds
     rel,      \* Parties whose lock key signed a release
+    toSig,    \* Parties whose lock key signed a timeout (only under OwnerSignsTimeout)
     hasRel,   \* hasRel[p]: releases p holds, by party
-    log,      \* log[t]: in t's shard: "none", "other" or "back"
+    lockRec,  \* lockRec[t]: t's lock is recorded in t's shard
+    log,      \* log[t]: in t's shard: "none", "other" or "swap"
     ep,       \* ep[t]: the epoch t's shard has started, now or one behind it
     onward,   \* Tokens a later payee accepted offline from their claimant
     syncBy,   \* syncBy[t]: the sync deadline of t's onward payee, its receiving ticket's expiry
     onUpd,    \* onUpd[t]: regular updates since t's onward payee was paid, counted up to two
     lockUpd   \* lockUpd[p]: regular updates since p locked, counted up to two
 
-vars == <<now, rolls, locked, bad, holds, rel, hasRel, log, ep, onward, syncBy, onUpd, lockUpd>>
+vars == <<now, rolls, locked, bad, holds, rel, toSig, hasRel, lockRec, log, ep,
+          onward, syncBy, onUpd, lockUpd>>
 
 \* A lock and an onward payment are possible: dated by a fresh root, G
 \* epochs before the expiry, and to a payee with a fresh view on a ticket
@@ -137,7 +166,8 @@ ASSUME G >= Stale + PayeeLag
 Init ==
     /\ now = 0 /\ rolls = 0 /\ locked = {} /\ bad = {}
     /\ holds = [p \in P |-> {}]
-    /\ rel = {} /\ hasRel = [p \in P |-> {}]
+    /\ rel = {} /\ toSig = {} /\ hasRel = [p \in P |-> {}]
+    /\ lockRec = [t \in Toks |-> FALSE]
     /\ log = [t \in Toks |-> "none"] /\ ep = [t \in Toks |-> 0]
     /\ onward = {} /\ syncBy = [t \in Toks |-> 0] /\ onUpd = [t \in Toks |-> 0]
     /\ lockUpd = [p \in P |-> 0]
@@ -163,16 +193,32 @@ Deadlines(v, d) == {te \in (d + G)..(Max2(v, d) + TicketLife) : te >= v}
 \* there.
 PastCutOff(t) == ep[t] > Expiry
 
-\* A claim of t can be recorded only from a sound lock, with its owner's
-\* release, until t's shard's cut-off.
-Recordable(t) == Owner(t) \in locked /\ Owner(t) \notin bad /\ ~PastCutOff(t)
+\* t's lock can still be recorded: it is sound, unrecorded, and t's shard
+\* hasn't passed the cut-off.
+LockRecordable(t) ==
+    /\ Owner(t) \in locked /\ Owner(t) \notin bad
+    /\ ~lockRec[t] /\ log[t] = "none" /\ ~PastCutOff(t)
 
-\* Under PayeesSync, an onward payee records the claim by its sync deadline:
-\* the epoch doesn't pass that deadline with the claim unrecorded while it
-\* can still be recorded. (A payee of a claim from a lock over a spent
-\* token, which can never be recorded, doesn't hold the epoch back.)
+\* A claim of t, by release or completion, can be recorded: t's lock is
+\* recorded, or is recorded with it, and the counterparty's lock is recorded.
+ClaimGate(t) ==
+    /\ log[t] = "none"
+    /\ lockRec[t] \/ LockRecordable(t)
+    /\ ClaimEarly \/ lockRec[OtherTok(t)]
+
+\* Recording t's claim, with its lock if not yet recorded.
+Settle(t) ==
+    /\ log' = [log EXCEPT ![t] = "other"]
+    /\ lockRec' = [lockRec EXCEPT ![t] = TRUE]
+
+\* Under PartiesSync an honest party records its own lock by the expiry,
+\* and under PayeesSync an onward payee records both locks by its sync
+\* deadline: the epoch doesn't pass that deadline with such a lock
+\* unrecorded while it can still be recorded. (A lock over a spent token,
+\* which can never be recorded, doesn't hold the epoch back.)
 Overdue ==
-    PayeesSync /\ \E t \in onward : log[t] = "none" /\ now >= syncBy[t] /\ Recordable(t)
+    \/ PartiesSync /\ \E p \in P : Honest(p) /\ now >= Expiry /\ LockRecordable(Tok(p))
+    \/ PayeesSync /\ \E t \in onward : now >= syncBy[t] /\ \E u \in Toks : LockRecordable(u)
 
 \* The clerk rolls no epoch forward while a shard hasn't started the current
 \* one.
@@ -184,20 +230,20 @@ Tick ==
     /\ now' = now + 1 /\ rolls' = 0
     /\ onUpd' = [t \in Toks |-> IF t \in onward /\ onUpd[t] < 2 THEN onUpd[t] + 1 ELSE onUpd[t]]
     /\ lockUpd' = [p \in P |-> IF p \in locked /\ lockUpd[p] < 2 THEN lockUpd[p] + 1 ELSE lockUpd[p]]
-    /\ UNCHANGED <<locked, bad, holds, rel, hasRel, log, ep, onward, syncBy>>
+    /\ UNCHANGED <<locked, bad, holds, rel, toSig, hasRel, lockRec, log, ep, onward, syncBy>>
 
 \* The next epoch, rolled early, within the roll budget.
 Roll ==
     /\ now < MaxTime /\ ~Overdue /\ AllStarted /\ rolls < RollBudget
     /\ now' = now + 1 /\ rolls' = rolls + 1
-    /\ UNCHANGED <<locked, bad, holds, rel, hasRel, log, ep, onward, syncBy, onUpd, lockUpd>>
+    /\ UNCHANGED <<locked, bad, holds, rel, toSig, hasRel, lockRec, log, ep, onward, syncBy, onUpd, lockUpd>>
 
 \* The clerk's epoch update reaches t's shard, which starts the current
 \* epoch.
 StartEpoch(t) ==
     /\ ep[t] < now
     /\ ep' = [ep EXCEPT ![t] = now]
-    /\ UNCHANGED <<now, rolls, locked, bad, holds, rel, hasRel, log, onward, syncBy, onUpd, lockUpd>>
+    /\ UNCHANGED <<now, rolls, locked, bad, holds, rel, toSig, hasRel, lockRec, log, onward, syncBy, onUpd, lockUpd>>
 
 \* p locks its token, dated by a seen root at least G epochs before the
 \* agreement's expiry: an honest party's own newest learned epoch, or for a
@@ -210,89 +256,113 @@ Lock(p, isBad) ==
     /\ locked' = locked \cup {p}
     /\ bad' = IF isBad THEN bad \cup {p} ELSE bad
     /\ holds' = [holds EXCEPT ![p] = @ \cup {Tok(p)}]
-    /\ UNCHANGED <<now, rolls, rel, hasRel, log, ep, onward, syncBy, onUpd, lockUpd>>
+    /\ UNCHANGED <<now, rolls, rel, toSig, hasRel, lockRec, log, ep, onward, syncBy, onUpd, lockUpd>>
 
 SendLock(p) ==
     /\ p \in locked /\ Tok(p) \notin holds[Other(p)]
     /\ holds' = [holds EXCEPT ![Other(p)] = @ \cup {Tok(p)}]
-    /\ UNCHANGED <<now, rolls, locked, bad, rel, hasRel, log, ep, onward, syncBy, onUpd, lockUpd>>
+    /\ UNCHANGED <<now, rolls, locked, bad, rel, toSig, hasRel, lockRec, log, ep, onward, syncBy, onUpd, lockUpd>>
 
-\* p's lock key signs its release, by the expiry in p's newest learned epoch.
+\* t's lock is recorded in t's shard, through a verifier, until the cut-off.
+\* Its owner always holds it; so may the counterparty and an onward payee.
+RecordLock(t) ==
+    /\ LockRecordable(t)
+    /\ lockRec' = [lockRec EXCEPT ![t] = TRUE]
+    /\ UNCHANGED <<now, rolls, locked, bad, holds, rel, toSig, hasRel, log, ep, onward, syncBy, onUpd, lockUpd>>
+
+\* p's lock key signs its release. An honest party releases while its token
+\* is unsettled, once it holds both locks or sees the other's recorded, and
+\* under CheckLock only once the other's is recorded.
 Release(p) ==
-    /\ p \in locked /\ p \notin rel /\ now <= Expiry + PayeeLag
-    /\ Honest(p) => (holds[p] = Toks /\ (CheckLock => Other(p) \notin bad))
+    /\ p \in locked /\ p \notin rel
+    /\ Honest(p) => /\ log[Tok(p)] = "none"
+                    /\ holds[p] = Toks \/ lockRec[Tok(Other(p))]
+                    /\ CheckLock => lockRec[Tok(Other(p))]
     /\ rel' = rel \cup {p}
     /\ hasRel' = [hasRel EXCEPT ![p] = @ \cup {p}]
-    /\ UNCHANGED <<now, rolls, locked, bad, holds, log, ep, onward, syncBy, onUpd, lockUpd>>
+    /\ UNCHANGED <<now, rolls, locked, bad, holds, toSig, lockRec, log, ep, onward, syncBy, onUpd, lockUpd>>
 
 SendRel(p) ==
     /\ p \in rel /\ p \notin hasRel[Other(p)]
     /\ hasRel' = [hasRel EXCEPT ![Other(p)] = @ \cup {p}]
-    /\ UNCHANGED <<now, rolls, locked, bad, holds, rel, log, ep, onward, syncBy, onUpd, lockUpd>>
+    /\ UNCHANGED <<now, rolls, locked, bad, holds, rel, toSig, lockRec, log, ep, onward, syncBy, onUpd, lockUpd>>
 
+\* The counterparty holds t's lock and its owner's release; an honest one
+\* takes t only once it released its own token, or its own token is
+\* already claimed.
 CanClaim(t) ==
     LET q == Other(Owner(t)) IN
     /\ t \in holds[q] /\ Owner(t) \in hasRel[q]
     /\ Honest(q) => (q \in rel \/ log[Tok(q)] = "other")
 
 RecordClaim(t) ==
-    /\ log[t] = "none" /\ Recordable(t) /\ CanClaim(t)
-    /\ log' = [log EXCEPT ![t] = "other"]
-    /\ UNCHANGED <<now, rolls, locked, bad, holds, rel, hasRel, ep, onward, syncBy, onUpd, lockUpd>>
+    /\ ClaimGate(t) /\ CanClaim(t)
+    /\ Settle(t)
+    /\ UNCHANGED <<now, rolls, locked, bad, holds, rel, toSig, hasRel, ep, onward, syncBy, onUpd, lockUpd>>
 
 \* The owner of t can always record its own release itself.
 RecordOwn(t) ==
-    /\ log[t] = "none" /\ Recordable(t) /\ Owner(t) \in rel
-    /\ log' = [log EXCEPT ![t] = "other"]
-    /\ UNCHANGED <<now, rolls, locked, bad, holds, rel, hasRel, ep, onward, syncBy, onUpd, lockUpd>>
+    /\ ClaimGate(t) /\ Owner(t) \in rel
+    /\ Settle(t)
+    /\ UNCHANGED <<now, rolls, locked, bad, holds, rel, toSig, hasRel, ep, onward, syncBy, onUpd, lockUpd>>
 
-\* The claimant of t pays it on, offline, in an entry dated d, to a payee
-\* whose newest learned epoch is v and whose sync deadline is te; under
-\* TimingRule the payee accepts only if the agreement's expiry falls after
-\* te. (That the entry's seen root is no earlier than the claim's, the
-\* lock's, isn't modelled, which only widens the dates a payer may use.)
+\* The claimant of t pays it on, offline, with both locks, in an entry
+\* dated d, to a payee whose newest learned epoch is v and whose sync
+\* deadline is te; under TimingRule the payee accepts only if the
+\* agreement's expiry falls after te. Under CheckLock an honest claimant
+\* pays on only once both locks are recorded. (That the entry's seen root
+\* is no earlier than the claim's, the lock's, isn't modelled, which only
+\* widens the dates a payer may use.)
 Onward(t) ==
-    /\ t \notin onward /\ Owner(t) \in locked /\ CanClaim(t)
+    LET q == Other(Owner(t)) IN
+    /\ t \notin onward /\ Owner(t) \in locked /\ q \in locked /\ CanClaim(t)
+    /\ (Honest(q) /\ CheckLock) => (lockRec[t] /\ lockRec[Tok(q)])
     /\ \E v \in Views : \E d \in Dates(v) : \E te \in Deadlines(v, d) :
          /\ TimingRule => te < Expiry
          /\ syncBy' = [syncBy EXCEPT ![t] = te]
     /\ onward' = onward \cup {t}
     /\ onUpd' = [onUpd EXCEPT ![t] = 0]
-    /\ UNCHANGED <<now, rolls, locked, bad, holds, rel, hasRel, log, ep, lockUpd>>
+    /\ UNCHANGED <<now, rolls, locked, bad, holds, rel, toSig, hasRel, lockRec, log, ep, lockUpd>>
 
+\* The onward payee records the claim, at any time once it can be.
 RecordOnward(t) ==
-    /\ t \in onward /\ log[t] = "none" /\ Recordable(t)
-    /\ log' = [log EXCEPT ![t] = "other"]
-    /\ UNCHANGED <<now, rolls, locked, bad, holds, rel, hasRel, ep, onward, syncBy, onUpd, lockUpd>>
+    /\ t \in onward /\ ClaimGate(t)
+    /\ Settle(t)
+    /\ UNCHANGED <<now, rolls, locked, bad, holds, rel, toSig, hasRel, ep, onward, syncBy, onUpd, lockUpd>>
 
 \* t completes to its counterparty once a verifier finds the other token's
-\* claim recorded in the other token's shard. Under OwnGrounds, the
+\* claim recorded in the other token's shard: t's claim entry, carrying
+\* those grounds instead of the owner's signature. Under OwnGrounds, the
 \* requester's own release suffices.
 Complete(t) ==
     LET q == Other(Owner(t)) IN
-    /\ log[t] = "none" /\ Owner(t) \in locked /\ Owner(t) \notin bad
-    /\ IF OwnGrounds THEN (q \in hasRel[q] /\ t \in holds[q] /\ ~PastCutOff(t))
-                     ELSE log[OtherTok(t)] = "other"
-    /\ log' = [log EXCEPT ![t] = "other"]
-    /\ UNCHANGED <<now, rolls, locked, bad, holds, rel, hasRel, ep, onward, syncBy, onUpd, lockUpd>>
+    /\ ClaimGate(t)
+    /\ IF OwnGrounds THEN q \in rel ELSE log[OtherTok(t)] = "other"
+    /\ Settle(t)
+    /\ UNCHANGED <<now, rolls, locked, bad, holds, rel, toSig, hasRel, ep, onward, syncBy, onUpd, lockUpd>>
 
-\* t returns to its owner once both shards are past the cut-off with no claim
-\* recorded in either. (A completion recorded in one needs a claim recorded
-\* in the other, so neither holding "other" is neither holding a claim.)
-\* Under BothCutOff = FALSE, once its own shard is past the cut-off.
-Unwind(t) ==
+\* t goes to the swap service, online, once a verifier finds the
+\* counterparty's shard past its cut-off with no lock under the agreement
+\* recorded there: an unsigned entry, carrying t's lock if it isn't
+\* recorded, checked against those grounds; the swap service pays the owner
+\* under the lock's payout tag. A lock first recorded with its timeout is no
+\* commitment: lockRec stays as it was. Under OtherCutOff = FALSE, once t's own
+\* shard is past the cut-off. Under OwnerSignsTimeout, t's lock key signs
+\* it.
+Timeout(t) ==
     /\ log[t] = "none" /\ Owner(t) \in locked /\ Owner(t) \notin bad
-    /\ IF BothCutOff THEN \A u \in Toks : PastCutOff(u) ELSE PastCutOff(t)
-    /\ \A u \in Toks : log[u] # "other"
-    /\ log' = [log EXCEPT ![t] = "back"]
-    /\ UNCHANGED <<now, rolls, locked, bad, holds, rel, hasRel, ep, onward, syncBy, onUpd, lockUpd>>
+    /\ IF OtherCutOff THEN PastCutOff(OtherTok(t)) ELSE PastCutOff(t)
+    /\ ~lockRec[OtherTok(t)]
+    /\ log' = [log EXCEPT ![t] = "swap"]
+    /\ toSig' = IF OwnerSignsTimeout THEN toSig \cup {Owner(t)} ELSE toSig
+    /\ UNCHANGED <<now, rolls, locked, bad, holds, rel, hasRel, lockRec, ep, onward, syncBy, onUpd, lockUpd>>
 
 Next ==
     \/ Tick \/ Roll
     \/ \E p \in P : SendLock(p) \/ Release(p) \/ SendRel(p) \/ \E x \in BOOLEAN : Lock(p, x)
     \/ \E t \in Toks :
-         \/ StartEpoch(t) \/ RecordClaim(t) \/ RecordOwn(t) \/ Onward(t) \/ RecordOnward(t)
-         \/ Complete(t) \/ Unwind(t)
+         \/ StartEpoch(t) \/ RecordLock(t) \/ RecordClaim(t) \/ RecordOwn(t)
+         \/ Onward(t) \/ RecordOnward(t) \/ Complete(t) \/ Timeout(t)
 
 Spec == Init /\ [][Next]_vars
 
@@ -301,30 +371,56 @@ Spec == Init /\ [][Next]_vars
 \* -----------------------------------------------------------------------
 
 \* An honest party never loses its token without getting, or still being
-\* able to get, the other's: it never ends with its token gone and the
-\* other's returned, nor with its token gone and the other's lock unsound.
+\* able to get, the other's: it never ends with its token gone to the
+\* counterparty and the other's gone to the swap service, nor with its token
+\* gone and the other's lock unsound. A timeout pays the owner fresh tokens
+\* of equal value, so a token gone to the swap service is no loss.
 Fair ==
     \A p \in P : Honest(p) =>
-        ~(log[Tok(p)] = "other" /\ (log[Tok(Other(p))] = "back" \/ Other(p) \in bad))
+        ~(log[Tok(p)] = "other" /\ (log[Tok(Other(p))] = "swap" \/ Other(p) \in bad))
 
-\* No agreement ends half completed and half unwound.
-OneOutcome == ~(\E t, u \in Toks : log[t] = "other" /\ log[u] = "back")
+\* No agreement ends half claimed and half timed out.
+OneOutcome == ~(\E t, u \in Toks : log[t] = "other" /\ log[u] = "swap")
 
-\* A later payee that accepted a claimed token offline is never displaced
-\* by an unwind. It says nothing of a claim from a lock over a spent token,
-\* which can never be recorded: its payee holds a token that lost to the
-\* earlier entry, absorbing a double spend with evidence against the locker.
-OnwardSafe == \A t \in onward : log[t] # "back"
+\* Exactly one of claim and timeout is ever possible for a token: never both
+\* a claim or completion and a timeout enabled.
+ClaimExit(t) == RecordClaim(t) \/ RecordOwn(t) \/ RecordOnward(t) \/ Complete(t)
+OneExit == \A t \in Toks : ~(ENABLED ClaimExit(t) /\ ENABLED Timeout(t))
 
-\* A later payee that accepted a claimed token offline keeps it: the lock
-\* it was claimed from is sound, and the agreement doesn't unwind it. Holds
-\* while a dishonest party's lock is claimed only by an honest party that
-\* saw it recorded (CheckLock); expected to FAIL when both parties are
+\* An honest party's lock key signs one entry: never both a release and a
+\* timeout, which would be two entries from the lock point under one key,
+\* evidence against it. Has content only under OwnerSignsTimeout.
+LockKeyOnce == \A p \in P : Honest(p) => ~(p \in rel /\ p \in toSig)
+
+\* A later payee that accepted a claimed token offline is displaced by a
+\* timeout only when the claimant's own lock, the counterparty commitment
+\* the claim needs, is over a spent token: the payee absorbs a double spend
+\* with evidence against the claimant, as with any offline payment. A claim
+\* from a lock over a spent token is never recorded at all: its payee holds
+\* a token that lost to the earlier entry, with evidence against the
+\* locker.
+OnwardSafe == \A t \in onward : log[t] = "swap" => Other(Owner(t)) \in bad
+
+\* A later payee that accepted a claimed token offline keeps it: both locks
+\* the claim rests on are sound, and the token doesn't time out. Holds while
+\* a dishonest party's lock is claimed or relied on only by an honest party
+\* that saw it recorded (CheckLock); expected to FAIL when both parties are
 \* dishonest, or with CheckLock = FALSE.
-OnwardKeeps == \A t \in onward : Owner(t) \notin bad /\ log[t] # "back"
+OnwardKeeps ==
+    \A t \in onward : Owner(t) \notin bad /\ Other(Owner(t)) \notin bad /\ log[t] # "swap"
+
+\* A later payee that accepted a claimed token offline, both locks its claim
+\* rests on sound, can record the claim once both shards are past the
+\* cut-off, if it isn't recorded already: the claim's own lock, not only the
+\* counterparty's, is recorded by then.
+OnwardRecordable ==
+    \A t \in onward :
+        (/\ \A u \in Toks : PastCutOff(u)
+         /\ Owner(t) \notin bad /\ Other(Owner(t)) \notin bad)
+            => (log[t] = "other" \/ ENABLED RecordOnward(t))
 
 \* Every onward payment leaves its payee at least one whole regular interval
-\* to record the claim: by the time the epoch reaches its sync deadline, two
+\* to record the locks: by the time the epoch reaches its sync deadline, two
 \* regular updates have come since it was paid. Every honest party's lock
 \* leaves it the same before the expiry. Expected to FAIL with a margin
 \* below 2 * (RollBudget + 1) + Stale + PayeeLag, the onward payee's need.
@@ -332,30 +428,28 @@ HasInterval ==
     /\ \A t \in onward : now >= syncBy[t] => onUpd[t] >= 2
     /\ \A p \in locked : (Honest(p) /\ now >= Expiry) => lockUpd[p] >= 2
 
-\* Who can be stuck: only a party that handed over its lock and never
-\* received the other's. NoClaimWithoutRelease, LockHolderCanSettle and
-\* HonestNotStuck below, with CanComplete, state it.
-
-\* A party that never released has its token moved only by a completion,
-\* once the other token's claim is recorded: nobody can claim it.
+\* A party that never released has its token moved to the counterparty only
+\* by a completion, once the other token's claim is recorded: nobody can
+\* claim it.
 NoClaimWithoutRelease ==
     \A t \in Toks : (log[t] = "other" /\ Owner(t) \notin rel) => log[OtherTok(t)] = "other"
 
-\* An honest party that holds the other's sound lock isn't stuck: by the
-\* expiry it can release, and once it has, record its own claim, after which
-\* the other token completes to it (CanComplete).
+\* Once both locks are recorded, an honest party with its token unsettled
+\* finishes alone, at any time: it can release, and once it has, record its
+\* own claim, after which the other token completes to it (CanComplete).
 LockHolderCanSettle ==
     \A p \in P :
-        (/\ Honest(p) /\ p \in locked /\ log[Tok(p)] = "none" /\ now <= Expiry
-         /\ Tok(Other(p)) \in holds[p] /\ Other(p) \notin bad)
+        (/\ Honest(p) /\ p \in locked /\ log[Tok(p)] = "none"
+         /\ lockRec[Tok(p)] /\ lockRec[Tok(Other(p))])
             => ENABLED (Release(p) \/ RecordOwn(Tok(p)))
 
-\* Once both shards are past the cut-off, an honest party's unsettled token
-\* goes back, or completes to it.
-HonestNotStuck ==
+\* Nobody is stuck: once both shards are past the cut-off, an honest party's
+\* unsettled token has an exit enabled, its release and claim, a completion,
+\* or a timeout.
+NotStuck ==
     \A p \in P :
         (Honest(p) /\ p \in locked /\ log[Tok(p)] = "none" /\ \A u \in Toks : PastCutOff(u))
-            => ENABLED (Unwind(Tok(p)) \/ Complete(Tok(p)))
+            => ENABLED (Release(p) \/ RecordOwn(Tok(p)) \/ Complete(Tok(p)) \/ Timeout(Tok(p)))
 
 \* An honest party whose token went to the counterparty can get the other's,
 \* once its own claim is recorded.
