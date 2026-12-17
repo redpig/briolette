@@ -495,8 +495,9 @@ The v2 models are bounded, and leave out some of the design on purpose:
   auditors compare. Histories run from their token's minting, with no
   checkpoints; a swap payout is a fresh token, so it starts a history as a
   minted token does. Maximum transfers (Claim 7) aren't modelled: each
-  model bounds its histories by its own constants. Rolling a lost shard
-  back to its last good head isn't modelled.
+  model bounds its histories by its own constants. Shards never lose what they
+  recorded (the page requires redundant shards; a rollback would be an
+  operator failure, not a protocol path), and the models assume it.
 - **Payees that sync.** A payee that syncs records by its sync deadline:
   the epoch doesn't pass that deadline with its entry unrecorded (Overdue).
   When, before then, it records is left open. Safety invariants are stated
