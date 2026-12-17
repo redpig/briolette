@@ -43,8 +43,9 @@
  * The log. The tokenmap records an entry only together with its history:
  * the entry that made its point must be recorded already (or the point is a
  * minted token), and no entry from the same point may be recorded (first
- * from each point). It checkpoints only points whose every entry back to the
- * mint is recorded.
+ * from each point). A token's history runs from its minting; a swap payout
+ * is a fresh token from the mint's pool, so it starts a history as a minted
+ * token does here.
  *
  * Evidence is computed from what anyone can see: two entries from one point
  * (a fork), or one key, or upper key, that signed two different roots.
@@ -74,7 +75,7 @@ CONSTANTS
     AllowSplits,    \* Whether entries may split
     MaxEntries,     \* Bound on entries
     MaxBatch,       \* Bound on tokens per transfer tree
-    UseLog,         \* Whether the tokenmap records entries and checkpoints
+    UseLog,         \* Whether the tokenmap records entries
     HolderSelects,  \* Sanity variant: the holder chooses the signing key
     KeyedTree,      \* Transfer trees hold at most one entry from each point
     UpperLevels,    \* Whether key indices sit under upper keys that can sign twice
@@ -97,11 +98,10 @@ VARIABLES
     entries,    \* Set of entries [eid, pt, key, root, forged]
     sigs,       \* Set of signatures [key, root, forged]
     recorded,   \* Entry ids the tokenmap has recorded
-    cps,        \* Checkpointed points
     nextId,     \* Next entry id; a tree's root id is its first entry's id
     upper       \* Upper keys <<t, u>> that have signed two lower roots
 
-vars == <<points, entries, sigs, recorded, cps, nextId, upper>>
+vars == <<points, entries, sigs, recorded, nextId, upper>>
 
 AllPts == {q.p : q \in points}
 Info(p) == CHOOSE q \in points : q.p = p
@@ -157,7 +157,6 @@ Init ==
     /\ entries = {}
     /\ sigs = {}
     /\ recorded = {}
-    /\ cps = {}
     /\ nextId = 1
     /\ upper = {}
 
@@ -185,7 +184,7 @@ MakeTree(t, P, keyOf, spec, forged, alt) ==
     /\ entries' = entries \cup newEntries
     /\ sigs' = sigs \cup {[key |-> KeyT(t, keyOf[p], alt), root |-> root, forged |-> forged] : p \in P}
     /\ nextId' = nextId + n
-    /\ UNCHANGED <<recorded, cps, upper>>
+    /\ UNCHANGED <<recorded, upper>>
 
 \* Points a transfer tree may extend together: one entry from each point.
 Batches(S) == {P \in SUBSET S : P # {} /\ Cardinality(P) <= MaxBatch}
@@ -227,7 +226,7 @@ ExposeUpper(t) ==
     /\ \E u \in 0..Up(NKeys) :
        /\ <<t, u>> \notin upper
        /\ upper' = upper \cup {<<t, u>>}
-    /\ UNCHANGED <<points, entries, sigs, recorded, cps, nextId>>
+    /\ UNCHANGED <<points, entries, sigs, recorded, nextId>>
 
 \* Sanity variant (KeyedTree = FALSE): a dishonest holder puts two entries
 \* from one point in one tree not keyed by point. One signature covers the root, so
@@ -250,7 +249,7 @@ DupTransfer(t) ==
                 [eid |-> nextId + 1, pt |-> p, key |-> key, root |-> nextId, forged |-> FALSE]}
           /\ sigs' = sigs \cup {[key |-> key, root |-> nextId, forged |-> FALSE]}
           /\ nextId' = nextId + 2
-          /\ UNCHANGED <<recorded, cps, upper>>
+          /\ UNCHANGED <<recorded, upper>>
 
 \* The tokenmap records an entry together with its history: the entry that
 \* made its point is recorded (or the point is a minted token), and no entry
@@ -261,25 +260,14 @@ Record(e) ==
     /\ Info(e.pt).parent = None \/ e.pt[2] \in recorded
     /\ \A r \in Rivals(e.pt) : r.eid \notin recorded
     /\ recorded' = recorded \cup {e.eid}
-    /\ UNCHANGED <<points, entries, sigs, cps, nextId, upper>>
+    /\ UNCHANGED <<points, entries, sigs, nextId, upper>>
 
 \* The point p is reached by recorded entries only (x[2] is the entry that made x).
 RecChain(p) == \A x \in AncOrSelf(p) : Info(x).parent # None => x[2] \in recorded
 
-\* The tokenmap checkpoints a point reached by recorded entries only; the
-\* epoch signer re-verifies it.
-Checkpoint(p) ==
-    /\ UseLog
-    /\ p \notin cps
-    /\ Info(p).parent # None
-    /\ RecChain(p)
-    /\ cps' = cps \cup {p}
-    /\ UNCHANGED <<points, entries, sigs, recorded, nextId, upper>>
-
 Next ==
     \/ \E t \in Tickets : Transfer(t) \/ Forge(t) \/ DupTransfer(t) \/ ExposeUpper(t)
     \/ \E e \in entries : Record(e)
-    \/ \E p \in AllPts : Checkpoint(p)
 
 Spec == Init /\ [][Next]_vars
 
@@ -362,11 +350,11 @@ Loses(q) ==
         \E r \in Rivals(x) :
             r.eid \in recorded /\ ~\E y \in AncOrSelf(q) : y[2] = r.eid
 
-Starts == {q.p : q \in MintPoints} \cup cps
+Starts == {q.p : q \in MintPoints}
 
-\* Claim 9: a payee holding q, whose every hop since a minted token or
-\* checkpoint was signed by a ticket under a schema with genuine hardware,
-\* never loses.
+\* Claim 9: a payee holding q, whose every hop since its token's minting
+\* was signed by a ticket under a schema with genuine hardware, never
+\* loses.
 RunSafe ==
     \A q \in AllPts : \A c \in Starts \cap AncOrSelf(q) :
         (\A x \in Run(c, q) : Enforced(Holder(x)))
@@ -386,9 +374,6 @@ RecordedSafe ==
 \* At most one recorded entry from each point.
 OneRecordedPerPoint ==
     \A p \in AllPts : Cardinality({e \in Rivals(p) : e.eid \in recorded}) <= 1
-
-\* No checkpoint is on a losing branch.
-CheckpointSound == \A c \in cps : ~Loses(c)
 
 \* The value at the tips of the recorded history equals what was minted,
 \* forks or not.

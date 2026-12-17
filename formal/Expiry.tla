@@ -64,9 +64,9 @@
  * only a deadline strictly before their sync deadline; RuleCapped = FALSE,
  * payees test the soft-expiry deadline without the token expiry's cap.
  *
- * Epochs are sequence numbers. The epoch signer advances the epoch, now, by
- * one at each regular update (Tick), and early on new evidence of a double
- * spend (Roll), at most RollBudget times between two regular updates. No
+ * Epochs are sequence numbers. The clerk advances the epoch, now, by one at
+ * each regular update (Tick), and early on new evidence of a double spend
+ * (Roll), at most RollBudget times between two regular updates. No
  * rule depends on which: a payee sees neither now nor which updates were
  * early, only its newest learned epoch, up to PayeeLag behind now when it
  * is paid, since a payer can withhold newer updates from it. A payee that
