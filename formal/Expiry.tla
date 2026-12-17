@@ -27,6 +27,10 @@
  * Ways a token leaves the ticket:
  *   Spend     a payment dated by expiry, under the token's transfer key.
  *   Leftover  a move to the swap service after expiry, under the same key.
+ *             An entry to the swap service obeys the ticket's maximum per
+ *             entry per payout token, not as a whole, so a token above it
+ *             (Big) moves as a leftover too, paid out in payout tokens each
+ *             within it (CapPerPayout).
  *   Recover   a recovery wallet the ticket names moves a token to the swap
  *             service with a fresh recovery ticket, from the token's
  *             soft-expiry deadline: any token of a lost device's ticket, or,
@@ -70,7 +74,9 @@
  * only a deadline strictly before their sync deadline; RuleCapped = FALSE,
  * payees test the soft-expiry deadline without the token expiry's cap;
  * SplitRecovery = FALSE, a recovery entry moves a token whole, so a token
- * above the old ticket's maximum per entry can't be recovered.
+ * above the old ticket's maximum per entry can't be recovered;
+ * CapPerPayout = FALSE, the maximum per entry caps an entry to the swap
+ * service as a whole, so a token above it can't move as a leftover.
  *
  * Epochs are sequence numbers. The clerk advances the epoch, now, by one at
  * each regular update (Tick), and early on new evidence of a double spend
@@ -102,7 +108,8 @@
  * as if its device were lost, through any of its recovery wallets.
  *
  * One epoch count for the network; partitions and the swap service's payout
- * aren't modelled.
+ * aren't modelled: a payout token within the maximum per entry is taken to
+ * exist, as the pool's denominations go down to the smallest unit.
  *)
 EXTENDS Naturals, FiniteSets
 
@@ -131,7 +138,8 @@ CONSTANTS
     TokenExpiry,     \* The tokens' own expiry; it caps their soft-expiry deadline
     RuleCapped,      \* Whether payees test the soft-expiry deadline with that cap
     Big,             \* Tokens whose amount exceeds the old ticket's maximum per entry
-    SplitRecovery    \* Whether a recovery entry may split a token into children each within it
+    SplitRecovery,   \* Whether a recovery entry may split a token into children each within it
+    CapPerPayout     \* Whether an entry to the swap service is capped per payout token, not as a whole
 
 ASSUME Stranded \subseteq Toks
 ASSUME Big \subseteq Toks
@@ -303,12 +311,15 @@ LoseDevice ==
     /\ UNCHANGED <<now, rolls, spends, recorded, moved, relays>>
 
 \* After expiry, until RecordEnd, the holder moves a leftover to the swap
-\* service under the same transfer key as any payment of it. A stranded
-\* token leaves by Recover instead.
+\* service under the same transfer key as any payment of it. The entry obeys
+\* the ticket's maximum per entry per payout token, so a token above it
+\* moves whole, paid out in payout tokens each within it. A stranded token
+\* leaves by Recover instead.
 Leftover(o) ==
     /\ now > Expiry /\ now <= RecordEnd
     /\ ~lost
     /\ o \notin Stranded
+    /\ o \in Big => CapPerPayout
     /\ o \notin Gone
     /\ o \in Paid => MaySignAgain(o)
     /\ moved' = moved \cup {[o |-> o, how |-> "leftover", by |-> "holder"]}
@@ -430,13 +441,14 @@ PayeeDisplacedOnlyByFault ==
 \*   - a payee whose token hasn't moved elsewhere can still have its entry
 \*     recorded;
 \*   - after expiry, a holder with its record can still move every token it
-\*     never paid out as a leftover, unless the token is stranded;
+\*     never paid out as a leftover, unless the token is stranded, also a
+\*     token above the ticket's maximum per entry;
 \*   - from the soft-expiry deadline, a recovery wallet can still move every
 \*     token not yet moved or recorded of a lost holder, whatever its tags,
 \*     and every stranded token a holder with its record never paid out,
 \*     also a token above the old ticket's maximum per entry.
 \* Expected to FAIL with RecordEnd < RedeemEnd, or with a token above the
-\* maximum per entry and SplitRecovery = FALSE.
+\* maximum per entry and SplitRecovery = FALSE or CapPerPayout = FALSE.
 NoLossBeforeRedeemEnd ==
     now <= RedeemEnd =>
         /\ \A s \in spends : s.o \notin Gone => ENABLED Record(s)

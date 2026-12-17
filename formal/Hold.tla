@@ -27,21 +27,22 @@
  * refused by the hardware when the merchant's ticket is under a schema with
  * genuine hardware (MerchSchema), whose lock key signs at most one bill. A
  * bill is paid only from the locked tokens, so it never exceeds Max; it
- * lists the amount it takes from each lock point, here taking from the
- * locks in order, each up to what it holds. Tap 2 (Release): each lock's
- * key signs that lock's claim of a bill: the claim entry fixed by the lock
- * and that bill alone, the amount the bill takes from that lock to the
- * merchant and the rest to the remainder destination and key index the lock
- * names.
+ * lists every payer lock under the agreement with the amount it takes from
+ * that lock point, zero included, here taking from the locks in order, each
+ * up to what it holds. Tap 2 (Release): each lock's key signs that lock's
+ * claim of a bill: the claim entry fixed by the lock and that bill alone,
+ * the amount the bill takes from that lock to the merchant and the rest to
+ * the remainder destination and key index the lock names.
  *
  * The bill is the merchant's commitment, the counterparty commitment each
  * payer lock's claim needs. It is recorded in m's shard (RecordBill),
- * through a verifier, by either side, once every payer lock it lists is
- * recorded (AllLocks) and until m's shard's cut-off; the log keeps only a
- * commitment to it, and the verifier records it only after checking it
- * against the terms the payer's locks commit to (BillChecked), so a
- * recorded bill is always one the terms allow. Outcomes for each payer
- * lock, recorded in its shard, the first recorded winning:
+ * through a verifier, by either side, once every payer lock it lists, which
+ * is every payer lock under the agreement, is recorded (AllLocks), and
+ * until m's shard's cut-off; the log keeps only a commitment to it, and the
+ * verifier records it only after checking it against the terms the payer's
+ * locks commit to (BillChecked), so a recorded bill is always one the terms
+ * allow. Outcomes for each payer lock, recorded in its shard, the first
+ * recorded winning:
  *   "claim"    the claim entry of the recorded bill, recorded either with
  *              the payer's release of that bill (RecordRelease, by
  *              "release"), or by a completion (Capture, by "capture"),
@@ -57,16 +58,19 @@
  *              its claim pays everything to the remainder destination;
  *   "swap"     the lock's token goes to the swap service (Timeout),
  *              online, an unsigned entry whose grounds are m's shard past
- *              its cut-off with no bill recorded; the swap service pays the
- *              payer fresh tokens of equal value under the lock's payout
- *              tag. A lock not recorded by its shard's cut-off is recorded
- *              only together with its timeout.
+ *              its cut-off with no bill recorded, or the lock not recorded
+ *              by its own shard's cut-off, whatever m's shard holds; the
+ *              swap service pays the payer fresh tokens of equal value under
+ *              the lock's payout tag. A lock not recorded by its shard's
+ *              cut-off is recorded only together with its timeout, and a
+ *              lock recorded that way grounds no claim.
  * A claim needs the bill recorded and a timeout needs it absent at m's
- * cut-off, after which no bill is recorded, so exactly one is ever
- * possible. Since the bill waits for every lock it lists, each of them can
- * then be claimed, at any time. m is worth nothing, so its own settlement
- * moves no value and isn't modelled beyond its bill; m's lock is recorded
- * with the bill. A lock over a token already spent elsewhere is
+ * cut-off, after which no bill is recorded, or the lock absent at its own
+ * cut-off, after which no bill listing it is recorded, so exactly one is
+ * ever possible. Since the bill waits for every lock it lists, each of them
+ * can then be claimed, at any time. m is worth nothing, so its own
+ * settlement moves no value and isn't modelled beyond its bill; m's lock is
+ * recorded with the bill. A lock over a token already spent elsewhere is
  * JointLock.tla's case, and isn't modelled here. Disputes about the
  * quantity delivered, and a network's refunds, happen after settlement and
  * aren't modelled.
@@ -103,10 +107,13 @@
  * updates, with the early rolls before each, bring at most
  * 2 * (RollBudget + 1) epochs, so with G >= 2 * (RollBudget + 1) + PayeeLag
  * every honest lock leaves its party at least one whole regular interval,
- * two regular updates, before the expiry (HasInterval), within which a
- * merchant delivers and bills. A hold needs no Stale term: the page's
- * single G, which adds it for payees of others' entries, is conservative
- * here.
+ * two regular updates, before the expiry (HasInterval), counted from its
+ * own lock. A merchant delivers and bills only once it holds the payer's
+ * lock, which a dishonest payer may date up to Stale epochs before the
+ * merchant's newest learned epoch, so that bound leaves the merchant its
+ * interval only if it locks after the payer, as at tap 1, which the model
+ * doesn't enforce; otherwise the page's single G, which adds the age limit,
+ * covers it.
  *
  * Sanity variants, each switching off one rule:
  *   SeparateSuccessors = TRUE a payer lock has two successors, a release entry
@@ -151,7 +158,7 @@ CONSTANTS
     SeparateSuccessors, \* Sanity: a release and a capture are different entries
     BillChecked,      \* A bill is recorded only after a verifier checks it against the terms
     ClaimEarly,       \* Sanity: claims are recorded without the counterparty's commitment recorded
-    AllLocks          \* A bill is recorded only once every payer lock it lists is recorded
+    AllLocks          \* A bill, which lists every payer lock under the agreement, is recorded only once all are
 
 Parties == {"P", "M"}
 \* The payer's locks, each on its own token in its own shard, and the
@@ -219,7 +226,9 @@ PastCutOff(s) == ep[s] > Expiry
 LockOK(i) == lockA[i] \/ ~PastCutOff(i)
 
 \* The payer's locks a bill needs recorded before it is: every lock it
-\* lists; under AllLocks = FALSE, any one.
+\* lists, which is every payer lock under the agreement, zero shares
+\* included (Take lists one amount for each lock); under AllLocks = FALSE,
+\* any one.
 BillGate ==
     IF AllLocks THEN \A i \in Locks : lockA[i] ELSE \E i \in Locks : lockA[i]
 
@@ -345,11 +354,11 @@ RecordRelease(i) ==
     /\ UNCHANGED <<now, rolls, upd, locked, pumped, bills, rel, logM, ep>>
 
 \* The merchant's bill, as m's claim, recorded through a verifier, by either
-\* side, once every payer lock it lists is recorded (BillGate) and until m's
-\* shard's cut-off. Under BillChecked the verifier records it only after
-\* checking it against the terms (Bills keeps it within the maximum); the
-\* log keeps a commitment to it, and the opening stays with the operator
-\* for auditors.
+\* side, once every payer lock under the agreement, each of which it lists,
+\* is recorded (BillGate) and until m's shard's cut-off. Under BillChecked
+\* the verifier records it only after checking it against the terms (Bills
+\* keeps it within the maximum); the log keeps a commitment to it, and the
+\* opening stays with the operator for auditors.
 RecordBill(x) ==
     /\ logM = NoBill /\ "M" \in locked /\ x \in bills /\ ~PastCutOff(MS)
     /\ ClaimEarly \/ BillGate
@@ -369,20 +378,19 @@ Capture(i, x) ==
     /\ UNCHANGED <<now, rolls, upd, locked, pumped, bills, rel, logM, ep>>
 
 \* Lock i's token goes to the swap service, online, once a verifier finds
-\* m's shard past its cut-off with no bill recorded: an unsigned entry,
-\* checked against those grounds; the swap service pays the payer fresh
-\* tokens of equal value under the lock's payout tag. If the lock isn't
-\* recorded, the timeout carries it: before its shard's cut-off that
-\* records it as any lock; after it, the lock is recorded only together with
-\* its timeout, so lockA stays as it was. Under ByExpiry = FALSE, without
-\* waiting for the cut-off.
+\* m's shard past its cut-off with no bill recorded, or lock i's own shard
+\* past its cut-off with the lock unrecorded: an unsigned entry, checked
+\* against those grounds; the swap service pays the payer fresh tokens of
+\* equal value under the lock's payout tag. If the lock isn't recorded, the
+\* timeout carries it, and a lock recorded that way grounds no claim, so
+\* lockA stays as it was. Under ByExpiry = FALSE, without waiting for m's
+\* shard's cut-off.
 Timeout(i) ==
     /\ ~Settled(i) /\ "P" \in locked
-    /\ ByExpiry => PastCutOff(MS)
-    /\ logM = NoBill
+    /\ \/ (ByExpiry => PastCutOff(MS)) /\ logM = NoBill
+       \/ PastCutOff(i) /\ ~lockA[i]
     /\ logA' = [logA EXCEPT ![i] = [kind |-> "swap", bill |-> NoBill, by |-> "none"]]
-    /\ lockA' = [lockA EXCEPT ![i] = @ \/ ~PastCutOff(i)]
-    /\ UNCHANGED <<now, rolls, upd, locked, pumped, bills, rel, logM, ep>>
+    /\ UNCHANGED <<now, rolls, upd, locked, pumped, bills, rel, lockA, logM, ep>>
 
 Next ==
     \/ Tick \/ Roll
@@ -426,6 +434,7 @@ PriceAudited ==
 
 \* A hold never ends with a payer's token gone to the swap service while a
 \* bill is recorded on m's lock, or while another of its locks is claimed.
+\* Expected to FAIL with AllLocks = FALSE and two payer locks.
 OneOutcome ==
     \A i \in Locks : logA[i].kind = "swap" =>
         (logM = NoBill /\ \A j \in Locks : logA[j].kind # "claim")
@@ -466,14 +475,15 @@ PaysForDelivered ==
     (~DishonestPayer /\ ~NoneSettled) => ToM <= (IF pumped > 0 THEN pumped ELSE 0) * Price
 
 \* An honest merchant that delivered goods is paid for them once the hold is
-\* settled, unless, not recording its bill by the expiry (~MerchSyncs), it
-\* let m's shard pass the cut-off without it, and the payer's tokens went to
-\* the swap service. It rests on m's shard's cut-off coming after the
-\* expiry, not on the margin.
+\* settled, unless, not recording the payer's locks and its bill by the
+\* expiry (~MerchSyncs), it let a cut-off pass without them, and the payer's
+\* tokens went to the swap service. It rests on each shard's cut-off coming
+\* after the expiry, not on the margin.
 MerchantPaid ==
     (~DishonestMerch /\ pumped > 0 /\ AllSettled)
         => \/ ToM = pumped * Price
-           \/ /\ ~MerchSyncs /\ PastCutOff(MS) /\ logM = NoBill
+           \/ /\ ~MerchSyncs /\ logM = NoBill
+              /\ PastCutOff(MS) \/ \E i \in Locks : PastCutOff(i) /\ ~lockA[i]
               /\ \A i \in Locks : logA[i].kind = "swap"
 
 \* Sanity, expected to FAIL without MerchSyncs: an honest merchant that
@@ -501,8 +511,7 @@ HasInterval ==
     \A p \in locked : (Honest(p) /\ now >= Expiry) => upd[p] >= 2
 
 \* Nobody is stuck: once m's shard is past the cut-off, each unsettled
-\* payer lock can be captured or times out. Expected to FAIL with
-\* AllLocks = FALSE and two payer locks.
+\* payer lock can be captured or times out.
 NotStuck ==
     \A i \in Locks :
         ("P" \in locked /\ ~Settled(i) /\ PastCutOff(MS))
