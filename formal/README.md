@@ -23,8 +23,8 @@ Or use the VS Code TLA+ extension for an integrated experience.
 | Core transfers (v2) | `CoreSpend.tla` | the v2 core design (not yet in code) | Claims 1 and 3 to 6 (EvidenceComplete, EarlierTransfersSafe, NoFraming, SupplyConserved), Claim 8 (RecordedSafe) and Claim 9 (RunSafe). Tokens with histories, each running from its minting; each entry signed by the key its point selects, with one-level or multi-level key trees, on tickets under the default schema or a schema whose hardware signs each key once: every fork is a key, or an upper key, signing twice; no framing; nothing transferred under a key that signed once, outside an exposed subtree, becomes forgeable; supply conservation, also along the recorded history; schema tickets never forked on genuine hardware; a recorded entry never loses, and a run of schema hops from its token's minting never loses (a swap payout is a fresh token, so it starts a run as a minted token does); an honest interactive recipient, which re-salts until its key is free, never holds a token stranded on a key it used, also when paid by a dishonest default-schema holder, assuming a payer can't pay an interactive ticket without the salt the recipient gives it (an unsolicited payment, which nothing in an entry rules out, may land on a used key) |
 | Restricted tokens (v2) | `Restricted.tla` | the v2 core design (not yet in code) | Claim 6 and "Restricted tokens" on the page. Any entry proposed, the verifier's rules applied: value conserved, restricted value only enters through the issuer's issuing tickets (swap payouts, which aren't modelled, aside) and leaves through its enrolled payees (RestrictedAccounted), by an unencumbering split of fixed shape: a fee child paying the rate, rounded up, on the unencumbered child to the issuer's fee ticket, the unencumbered child, and at most one child left restricted, which pays nothing yet; unencumbering in stages, or splitting before unencumbering, never lowers the fee (FeeFloor, checked across two unencumberings that each free value in RestrictedStages); the other invariants restate the rules |
 | Log shard (v2) | `Log.tla` | the v2 core design (not yet in code) | Claim 8 and A5, and "The tokenmap" on the page. One tokenmap shard that may lie, read by honest verifiers and auditors that compare its signed heads; wallets never see heads, and an online payee accepts on its verifier's report that its entry is recorded first from its point: the log as the auditors replayed it holds one entry per point, an honest shard (which records only the first entry from a point and never removes or reorders) is never proven against and never displaces a payee that accepted, a verifier, which keeps the newest head each shard showed it, that checks each head it is shown extends the one it holds never reports recorded an entry whose rival a head it was shown earlier has first, and every online payee a lying shard displaces, in a head another verifier or the auditors hold, has proof against the shard in its verifier's head and that one (PayeeHoldsProof, which holds of any two heads whatever the shard does: the proof is the two heads, held by two parties and found when they compare; the payee holds none of its own, and its protection rests on A5) |
-| Joint transfer (v2) | `JointLock.tla` | the v2 core design (not yet in code) | "Joint transfers" and "How value leaves a ticket" on the page, and Claim 9's timeout. An offline exchange between two parties by locks, with no arbiter, each token in its own shard, which starts each epoch when the clerk's update reaches it, at most one behind the network: each party locks its token under the agreement's tag, and its lock key signs only a release, the claim of its token; a dishonest party may lock a token it already spent; a shard records locks until its cut-off, the epoch after the expiry starting there, by anyone holding the lock entry, which is all recording one needs, and an honest party records its own by the expiry; a lock not recorded by its shard's cut-off is recorded only together with its timeout, on that ground alone, whatever the counterparty's shard holds, and a lock recorded with its timeout grounds no claim; a claim, by the owner's release or by a completion grounded on the other token's recorded claim, is recorded only once the counterparty's lock is, and then at any time; if the counterparty's shard passes the cut-off with no lock recorded, the token goes to the swap service by an unsigned entry checked against those grounds, which the owner presents with the openings, and the owner is paid fresh tokens of equal value; nothing goes back; an honest party releases once it holds both locks, or, to protect its onward payees, once the other's lock is recorded; each lock is dated at least G epochs before the agreement's expiry, an honest party's by its own newest learned epoch, a dishonest party's up to an age limit older; an onward payee carries both locks and accepts a claimed token only in an entry dated at least G epochs before its sync deadline, the expiry of the ticket it receives on, and only if the agreement's expiry falls after that deadline, and records both locks by that deadline and its claim before the soft-expiry deadline; epochs advance one at a time, at regular updates or rolled early, at most a roll budget between two regular updates, and no rule depends on which; payees see only their newest learned epoch, which may lag, and accept seen roots up to an age limit older than it. With dishonest parties: an honest party never loses its token without the other's, even releasing before the other's lock is recorded; no agreement ends half claimed and half timed out, and no token ever has both a claim and a timeout enabled; an honest party's lock key never signs twice (LockKeyOnce, which has content only where a timeout is signed: JointLockSignedTimeout); an onward payee that syncs by its sync deadline is displaced by a timeout or a recovery only when the claimant's own lock is over a spent token, by the timing rule alone, whatever G (given that G covers the age limit and the lag; a late payee may lose its token), and, both locks sound, can always record its claim once both shards are past the cut-off, until the soft-expiry deadline, since it records the claimed token's own lock as well as the claimant's; with G at least 2 * (RollBudget + 1) plus the age limit and the payee's lag every onward payment leaves at least one whole regular interval before its deadline (HasIntervalOnward), and with 2 * (RollBudget + 1) plus the lag every honest party's lock does before the expiry (HasIntervalLock); the payee keeps its token when both locks its claim rests on are sound, as they are whenever a dishonest party's lock is relied on only by an honest party that saw it recorded, while a payee relying on a lock over a spent token holds a token that lost to the earlier entry, a double spend with evidence against the locker, as with any offline payment; an honest party whose claim is recorded can always complete; once both locks are recorded both tokens are terminal, neither going to the swap service (Terminal), and an honest party finishes alone, until the soft-expiry deadline; nobody is stuck: once both shards are past the cut-off an honest party's unsettled token can time out, or both locks are recorded, also for an honest party that doesn't record its own lock by the expiry, whose lock times out late; and a locked token whose owner's wallet is lost, which can't time out, since a timeout needs the owner's openings, has an exit: it is claimed, or from its soft-expiry deadline, with no claim of it recorded, its owner's recovery wallet recovers it, from the lock point, or from the point before a lock never recorded, needing no openings (LostOwnerHasExit), so an honest counterparty that records the claims it holds before that deadline gets the lost owner's token (Fair), as does an onward payee (OnwardSafe). A timeout grounded on its own shard's cut-off could meet a lock the other shard, an epoch behind, still records, from a party that records its own lock after the expiry; a claim recorded before the counterparty's lock breaks fairness; a timeout signed by the lock key makes an honest party that released sign twice; without the late timeout, an honest party that doesn't record its own lock by the cut-off can be stuck; without recovery, a lost owner's token is stuck against a counterparty that never releases; and a counterparty that leaves its claims unrecorded past the soft-expiry deadline loses the lost owner's token, while its own can go only to that owner |
-| Hold (v2) | `Hold.tla` | the v2 core design (not yet in code) | "Holds" on the page. A hold as a joint transfer whose billing side, the merchant (any member), is a zero-value lock, as at a fuel pump, with no arbiter, each token in its own shard, with its own cut-off as in JointLock.tla: the payer locks the maximum under the merchant's terms, over one token or several, one lock each in its own token's shard; the merchant locks a zero-value split, delivers, and its lock key signs the bill, its release, and at most one on schema hardware (two are evidence against the merchant on a default ticket); the bill is the merchant's commitment, listing what it takes from each lock point, zero included, for every payer lock under the agreement, recorded once every one of those locks is recorded and until the merchant's shard's cut-off, only after a verifier checks it against the terms the payer's locks commit to, so a recorded bill is always one the terms allow; each payer lock has one successor besides a timeout, the claim entry fixed by the lock and the recorded bill, paying what the bill takes from it to the merchant and the rest to the remainder destination the lock names (a zero bill cancels), appended the same whether recorded with the payer's release or, if the payer drove off, by a completion grounded on the recorded bill, at any time once the bill is recorded, and the payer's shard completes from it without checking it again; with no bill recorded by the merchant's shard's cut-off, the payer's tokens go to the swap service, which pays the payer fresh tokens, and a lock not recorded by its own shard's cut-off is recorded only together with its timeout, on that ground alone; nothing goes back; the agreement's expiry falls at least G epochs after each lock's date, an honest party's own newest learned epoch, itself lagging the network's, or a dishonest party's, up to an age limit older, and is the parties' own deadline for recording, by which a merchant delivers and records the payer's locks and its bill; epochs advance at regular updates or rolled early, at most a roll budget between two regular updates. With a dishonest payer or merchant: no evidence against an honest merchant, the merchant never receives more than the maximum, a capture charges the bill's quantity at the terms' price, and if the verifier skipped its check, the capture is grounded on a recorded bill the terms don't allow, which auditors replaying the log with the openings find (PriceAudited), no hold ends with the payer's tokens at the swap service while a bill is recorded, and a claim and a timeout are never both enabled, an honest payer pays the bill it released unless it holds evidence against the merchant, a recorded claim is the entry the payer's lock key released unless the merchant's lock key signed two bills, so whatever was paid on from the release stays valid, an honest merchant is paid for what it delivered unless it let its shard pass the cut-off without its bill (recording it by the expiry, it is paid, whatever G), the payer's locks being over tokens not already spent (a lock over a spent token is JointLock.tla's case and isn't modelled here, nor is an onward payee of the release), with G at least 2 * (RollBudget + 1) plus a party's lag every honest lock leaves at least one whole regular interval before the expiry, counted from its own lock (HasInterval), which leaves the merchant that interval with the payer's lock in hand only if it locks after the payer, as at tap 1 (the model doesn't enforce the order), and otherwise the page's single G, which adds the age limit, covers it, and with a margin one smaller, or a merchant whose lag is one more than it leaves room for, that interval is lost, and nothing is stuck: once the merchant's shard is past the cut-off, each unsettled payer lock is captured or times out; with two payer locks the bill waits for both (a bill recorded once any one lock is lets the other time out, once its shard passes the cut-off with it unrecorded, under a recorded bill that lists it); an honest payer pays only for what was delivered only while the merchant is honest, since the quantity delivered stays the merchant's claim |
+| Joint transfer (v2) | `JointLock.tla` | the v2 core design (not yet in code) | "Joint transfers" and "How value leaves a ticket" on the page, and Claim 9's timeout. An offline exchange between two parties by locks, with no arbiter, each token in its own shard, which starts each epoch when the clerk's update reaches it, at most one behind the network: each party locks its token under the agreement's tag, and its lock key signs only a release, the claim of its token; a dishonest party may lock a token it already spent; a shard records locks until its cut-off, the epoch after the expiry starting there, by anyone holding the lock entry, which is all recording one needs, and an honest party records both locks it holds by the expiry; after the cut-off a lock is recorded only late, with its own timeout or with a completion to a releaser, never both, and a late lock is no commitment; a claim, the owner's release, is recorded once its own lock is recorded by its cut-off, and then at any time, with no check of the counterparty's lock, unless a timeout of the counterparty's token has barred it, so in a mutual release each side records the release it received; a releaser whose counterparty didn't release shows the agreement, its released token and the counterparty's lock, and the verifier records that lock, late if need be, and its completion to the releaser; a token times out only through its owner, online, showing the agreement, while no claim is recorded on the counterparty's lock, on the counterparty's lock not recorded by its shard's cut-off or its own lock missing its own, by an unsigned entry checked against those grounds, and the owner is paid fresh tokens of equal value; the timeout bars the counterparty's claim; nothing goes back; an honest party releases at the exchange once it holds both locks, or, to guard itself and its onward payees against a lock over a spent token, once the other's lock is recorded; each lock is dated at least G epochs before the agreement's expiry, an honest party's by its own newest learned epoch, a dishonest party's up to an age limit older; an onward payee carries both locks and accepts a claimed token only in an entry dated at least G epochs before its sync deadline, the expiry of the ticket it receives on, and only if the agreement's expiry falls after that deadline, and records both locks, and the claim with them, by that deadline; epochs advance one at a time, at regular updates or rolled early, at most a roll budget between two regular updates, and no rule depends on which; payees see only their newest learned epoch, which may lag, and accept seen roots up to an age limit older than it. With dishonest parties: an honest party never loses its token without the other's (Fair), whether or not it records the counterparty's lock by the expiry, except to a double spend when it releases against a lock over a spent token before seeing it recorded (NoDoubleSpendLoss holds when it waits); its release against a sound lock completes the exchange when it records both locks it holds by the expiry, and otherwise the counterparty may record its own lock late with its timeout, which bars the release and leaves the releaser its own token's timeout (ReleaseCompletes); no agreement ends half claimed and half timed out, and once either token is claimed neither can time out, and once either has timed out neither can be claimed (OneExit); an honest party's lock key never signs twice (LockKeyOnce, which has content only where a timeout is signed: JointLockSignedTimeout); an onward payee that syncs by its sync deadline is never displaced by a timeout or a recovery, by the timing rule alone, whatever G (given that G covers the age limit and the lag; a late payee may lose its token), and, the lock its claim rests on sound, has its claim recorded once both shards are past the cut-off; with G at least 2 * (RollBudget + 1) plus the age limit and the payee's lag every onward payment leaves at least one whole regular interval before its deadline (HasIntervalOnward), and with 2 * (RollBudget + 1) plus the lag every honest party's lock does before the expiry (HasIntervalLock); the payee keeps its token when the lock its claim rests on is sound, as it is whenever a dishonest party's lock is relied on only by an honest party that saw it recorded, while a payee relying on a lock over a spent token holds a token that lost to the earlier entry, a double spend with evidence against the locker, as with any offline payment; an honest party whose claim is recorded, against a sound lock, can always complete; once both locks are recorded by the cut-off both tokens are terminal, neither going to the swap service (Terminal), and an honest party finishes alone, until the soft-expiry deadline; nobody is stuck: once both shards are past the cut-off an honest party's unsettled token can time out, or it has the other token, or it records its own release and completes, or both locks are recorded, also for an honest party that doesn't record its own lock by the expiry, whose lock times out late; and a locked token whose owner's wallet is lost, which can't time out, since a timeout needs its owner online, has an exit: it is claimed, or from its soft-expiry deadline, with no claim of it recorded, its owner's recovery wallet recovers it, from the lock point, or from the point before a lock never recorded, needing no agreement (LostOwnerHasExit; a dishonest owner may recover its own token the same way), so an honest counterparty that finishes before that deadline gets the lost owner's token (Fair), as does an onward payee (OnwardSafe), and a lost releaser whose backup holds the agreement, its lock and its release records its claim and completes the counterparty's token before that deadline (LostReleaserCompletes). A timeout grounded on its own shard's cut-off could meet a lock the other shard, an epoch behind, still records, so both locks are recorded by the cut-off and one token has timed out; a timeout that doesn't bar the counterparty's claim lets a party time out its own token and then take the other's; a timeout signed by the lock key makes an honest party that released sign twice; without the late timeout, an honest party that doesn't record its own lock by the cut-off can be stuck; without recovery, a lost owner's token is stuck against a counterparty that never releases; a counterparty that leaves its claims unrecorded past the soft-expiry deadline loses the lost owner's token, while its own can go only to that owner; and a lost releaser whose backup doesn't hold its release depends on the counterparty recording that release, which it can delay until after recovering its own token |
+| Hold (v2) | `Hold.tla` | the v2 core design (not yet in code) | "Holds" on the page. A hold as a joint transfer whose billing side, the merchant (any member), is a zero-value lock, as at a fuel pump, with no arbiter, each token in its own shard, with its own cut-off as in JointLock.tla: the payer locks the maximum under the merchant's terms, over one token or several, one lock each in its own token's shard; the merchant locks a zero-value split, delivers, and its lock key signs the bill, its release, and at most one on schema hardware (two are evidence against the merchant on a default ticket); the bill is the merchant's commitment, listing what it takes from each lock point, zero included, for every payer lock under the agreement, recorded once every one of those locks is recorded and until the merchant's shard's cut-off, only after a verifier checks it against the terms the payer's locks commit to, so a recorded bill is always one the terms allow; each payer lock has one successor besides a timeout, the claim entry fixed by the lock and the recorded bill, paying what the bill takes from it to the merchant and the rest to the remainder destination the lock names (a zero bill cancels), appended the same whether recorded with the payer's release or, if the payer drove off, by a completion grounded on the recorded bill, at any time once the bill is recorded, and the payer's shard completes from it without checking it again; with no bill recorded by the merchant's shard's cut-off, the payer's tokens go to the swap service, which pays the payer fresh tokens, and a lock not recorded by its own shard's cut-off is recorded only together with its timeout, on that ground alone; a timeout needs no bill recorded, and bars the bill; nothing goes back; the agreement's expiry falls at least G epochs after each lock's date, an honest party's own newest learned epoch, itself lagging the network's, or a dishonest party's, up to an age limit older, and is the parties' own deadline for recording, by which a merchant delivers and records the payer's locks and its bill; epochs advance at regular updates or rolled early, at most a roll budget between two regular updates. With a dishonest payer or merchant: no evidence against an honest merchant, the merchant never receives more than the maximum, a capture charges the bill's quantity at the terms' price, and if the verifier skipped its check, the capture is grounded on a recorded bill the terms don't allow, which auditors replaying the log with the openings find (PriceAudited), no hold ends with the payer's tokens at the swap service while a bill is recorded, and a claim and a timeout are never both enabled, an honest payer pays the bill it released unless it holds evidence against the merchant, a recorded claim is the entry the payer's lock key released unless the merchant's lock key signed two bills, so whatever was paid on from the release stays valid, an honest merchant is paid for what it delivered unless it let its shard pass the cut-off without its bill (recording it by the expiry, it is paid, whatever G), the payer's locks being over tokens not already spent (a lock over a spent token is JointLock.tla's case and isn't modelled here, nor is an onward payee of the release), with G at least 2 * (RollBudget + 1) plus a party's lag every honest lock leaves at least one whole regular interval before the expiry, counted from its own lock (HasInterval), which leaves the merchant that interval with the payer's lock in hand only if it locks after the payer, as at tap 1 (the model doesn't enforce the order), and otherwise the page's single G, which adds the age limit, covers it, and with a margin one smaller, or a merchant whose lag is one more than it leaves room for, that interval is lost, and nothing is stuck: once the merchant's shard is past the cut-off, each unsettled payer lock is captured or times out; with two payer locks the bill waits for both (a bill recorded once any one lock is leaves the other, once its shard passes the cut-off with it unrecorded, with neither a claim nor a timeout); an honest payer pays only for what was delivered only while the merchant is honest, since the quantity delivered stays the merchant's claim |
 | Group clearing (v2) | `GroupClear.tla` | the v2 core design (not yet in code) | "Revocation and gossip" on the page. A revoked group's bit clears once every ticket issued into it has expired; a payee refuses a payment from a ticket whose group's bit is set in its epoch update, and one signed by a ticket that has expired by its newest learned epoch: no payee that has learned an epoch at or after the revocation accepts a payment the revoked ticket signs, whatever its lag and however the payment is dated (NoRevokedSigner); without the expired-signer check, once the bit is clear, a payee accepts a payment the revoked ticket signs, dated by its expiry. A token whose history passed through the group earlier is left to the payee's policy for offline hops, and isn't modelled |
 
 ## Running TLC
@@ -64,31 +64,39 @@ java -jar tla2tools.jar -config P2PTransaction.cfg P2PTransaction.tla
 # HonestNoProof, PayeeHoldsProof, which holds of any two heads whatever the
 # shard does, and NotLostAtAccept, which follows from the verifier's check
 # that each head it is shown extends the one it holds; in JointLock.tla,
-# OneExit, which restates the claim's and the timeout's grounds
-# (JointLockClaimEarly shows it has content), LockKeyOnce, which restates
-# the timeout being unsigned (JointLockSignedTimeout shows it has content),
-# LockHolderCanSettle, which follows from the guards on releasing and
-# recording, Terminal, which follows from the timeout's grounds,
+# OneExit and OneOutcome, which follow from the timeout needing no claim
+# recorded on the counterparty's lock and barring the counterparty's claim
+# (JointLockNoBar shows OneExit and Fair have content), NoDoubleSpendLoss,
+# which follows from the release's lock check (JointLockClaimEarly shows it
+# has content), LockKeyOnce, which restates the timeout being unsigned
+# (JointLockSignedTimeout shows it has content), LockHolderCanSettle and
+# CanComplete, which follow from the guards on releasing and recording and
+# the completion recording a late lock, Terminal, which follows from the
+# timeout's grounds (JointLockOneCutOff shows it has content),
 # LostOwnerHasExit, which restates the lost owner's recovery
-# (JointLockLostNoRecovery shows it has content), and OnwardSafe,
-# OnwardRecordable and OnwardKeeps, which follow from the payee's timing
-# rule and the release's lock check, given that the payee records both locks
-# by its sync deadline and its claim before the soft-expiry deadline
-# (Overdue), and don't depend on the margin (NoClaimWithoutRelease and
-# NotStuck are derived, NotStuck from the late timeout or given that an
+# (JointLockLostNoRecovery shows it has content), LostReleaserCompletes,
+# which restates the backup's completion, OnwardSafe, OnwardRecordable and
+# OnwardKeeps, which follow from the payee's timing rule and the release's
+# lock check, given that the payee records both locks and the claim by its
+# sync deadline (Overdue), and don't depend on the margin, and
+# ReleaseCompletes, given that an honest party records both locks it holds
+# by the expiry (JointLockExposed shows it has content) (NoClaimWithoutRelease
+# and NotStuck are derived, NotStuck from the late timeout or given that an
 # honest party records its own lock by the expiry: JointLockLateLock, with
 # neither, shows it has content, and JointLockLateTimeout holds it with the
 # late timeout alone; Fair, beside a lost party, given that an honest party
-# records the claims it holds before the soft-expiry deadline:
-# JointLockLostLate shows it has content); in Hold.tla, MerchantBounded, which follows from paying
+# finishes what it can before the soft-expiry deadline, and that a lost
+# releaser's backup holds its release: JointLockLostLate and
+# JointLockLostNoBackup show it has content); in Hold.tla, MerchantBounded, which follows from paying
 # bills from the locked tokens, PriceHonored, which restates the verifier's
 # check of the bill against the terms when it records it (HoldMerchUnchecked
 # shows it has content), PriceAudited, which follows from a completion being
 # grounded on the recorded bill, OneOutcome and OneExit, which follow from
-# the claim's and the timeout's grounds, with two payer locks also from the
-# bill waiting for every payer lock under the agreement (HoldClaimEarly
-# shows OneExit has content, HoldTwoLocksAnyLock OneOutcome), NotStuck,
-# which follows from them, and ClaimIsCompletion, which follows from the claim entry
+# the claim's and the timeout's grounds and the timeout barring the bill
+# (HoldClaimEarly shows OneExit has content), NotStuck, which follows from
+# them, with two payer locks also from the bill waiting for every payer
+# lock under the agreement (HoldTwoLocksAnyLock shows it has content), and
+# ClaimIsCompletion, which follows from the claim entry
 # being fixed by the lock and the bill (HoldSeparate shows it has content),
 # and MerchantPaid, whose MerchSyncs case follows from each shard's
 # cut-off coming only after the expiry, given that the merchant
@@ -270,41 +278,55 @@ done
 # learned epochs up to one behind the network's and a margin one larger
 # (LagMargin), and with two early rolls at most between two regular updates
 # (RollBudget2); an honest party that may lose its wallet, against a
-# dishonest party (Lost) and an honest one (LostHonest); and honest parties
+# dishonest party (Lost) and an honest one (LostHonest); honest parties
 # that may leave their own lock unrecorded past the cut-off, against a
-# dishonest party (LateTimeout). The others have honest parties release, and
-# pay on, only once the other's lock is recorded (CheckLock), which keeps an
-# onward payee's token from resting on a lock over a spent token
-# (OnwardKeeps); a release before then costs the releaser nothing, since
-# its claim is recorded only once the other's lock is, and otherwise its
-# token times out to the swap service. Each lock is recorded until its
-# shard's cut-off, the epoch after the expiry starting there, by anyone
-# holding the lock entry; an honest party records its own lock by the
-# expiry. The page has each party record both locks it holds, its own
-# first; every invariant here holds with each recording only its own. A
-# lock not recorded by its shard's cut-off is recorded only together with
-# its timeout, on that ground alone, and grounds no claim. A claim, by
-# release or by a completion grounded on the other token's recorded claim,
-# is recorded only once the counterparty's lock is, and then at any time; a
-# timeout, an unsigned entry to the swap service the owner presents with
-# the openings, is recorded only once the counterparty's shard is past the
-# cut-off with no lock recorded there, or the token's own shard is past it
-# with its lock unrecorded. Once both locks are recorded, both tokens are
+# dishonest party (LateTimeout); and honest parties that release once they
+# hold both locks and may leave the counterparty's lock unrecorded past the
+# cut-off, against a dishonest party, checking Fair and the rest but not
+# ReleaseCompletes (ExposedFair). The others have honest parties release,
+# and pay on, only once the other's lock is recorded (CheckLock), which
+# keeps them from losing their token to a lock over a spent token
+# (NoDoubleSpendLoss) and an onward payee's token from resting on one
+# (OnwardKeeps); a release before then costs the releaser its token only
+# when the other's lock is over a spent token, a double spend with evidence
+# against the locker, since its claim records on its own lock alone. Each
+# lock is recorded until its shard's cut-off, the epoch after the expiry
+# starting there, by anyone holding the lock entry; an honest party records
+# both locks it holds by the expiry, and releases at the exchange, by the
+# expiry, unless the other's lock is recorded. After the cut-off a lock is
+# recorded only late, with its own timeout or with a completion to a
+# releaser, and a late lock is no commitment. A claim, the owner's release,
+# is recorded once its own lock is recorded by its cut-off, and then at any
+# time, unless a timeout of the counterparty's token has barred it; a
+# completion, the same entry, is recorded when the releaser shows the
+# agreement, its claim recorded, and the counterparty's lock, which the
+# verifier records with it, late if need be; a timeout, an unsigned entry
+# to the swap service the owner presents, online, with the agreement, is
+# recorded only while no claim is recorded on the counterparty's lock, once
+# the counterparty's shard is past the cut-off with no lock recorded there,
+# or the token's own shard is past it with its lock unrecorded, and bars
+# the counterparty's claim. An honest party that released records its own
+# release only to finish the exchange, and times out only when it can't
+# finish. Once both locks are recorded by the cut-off, both tokens are
 # terminal (Terminal). An honest party whose wallet is lost does nothing
-# more, and its token can't time out; from its token's soft-expiry deadline,
-# which falls after the agreement's expiry, its recovery wallet recovers the
-# token if no claim of it is recorded by then, from the lock point, or from
-# the point before a lock never recorded, needing no openings
-# (LostOwnerHasExit); an honest party and an onward payee record the claims
-# they hold before that deadline, so an honest counterparty still gets the
-# lost owner's token (Fair). An onward payee's sync deadline is the expiry
-# of the ticket it receives on, and it receives only in entries dated at
-# least G epochs before it, only if the agreement's expiry falls after it;
-# it records both locks by that deadline, and may record a lost claimant's
-# lock. An honest party dates its lock by its own newest learned epoch; a
-# dishonest one may backdate it up to Stale. Epochs advance at regular
-# updates or rolled early, one early roll at most between two regular
-# updates unless stated; the passing configs take
+# more but, from its backup, which holds the agreement, its lock and its
+# release, record its own release and complete the counterparty's token,
+# once that lock is recorded (LostReleaserCompletes), and its token can't
+# time out; from its token's soft-expiry deadline, which falls after the
+# agreement's expiry, its recovery wallet recovers the token if no claim of
+# it is recorded by then, from the lock point, or from the point before a
+# lock never recorded, needing no agreement (LostOwnerHasExit); a dishonest
+# owner may recover its own token the same way. An honest party, a lost
+# releaser from its backup, and an onward payee finish what they can
+# before that deadline, so an honest counterparty still gets the lost
+# owner's token (Fair). An onward payee's sync deadline is the expiry of
+# the ticket it receives on, and it receives only in entries dated at least
+# G epochs before it, only if the agreement's expiry falls after it; it
+# records both locks, and the claim with them, by that deadline, and may
+# record a lost claimant's lock. An honest party dates its lock by its own
+# newest learned epoch; a dishonest one may backdate it up to Stale. Epochs
+# advance at regular updates or rolled early, one early roll at most
+# between two regular updates unless stated; the passing configs take
 # G = 2 * (RollBudget + 1) + Stale + PayeeLag, the onward payee's exact
 # bound for HasIntervalOnward (one less fails: SmallMargin,
 # RollBudget2Small; so does one more epoch of lag: LaggingPayee). An honest
@@ -316,41 +338,54 @@ done
 # cut-off may come an epoch after the other's. The soft-expiry deadline is
 # two epochs after the agreement's expiry, so claims recorded after both
 # cut-offs are reached before it.
-for c in "" Dishonest BothDishonest Long NoLockCheck Rolls LagMargin RollBudget2 Lost LostHonest LateTimeout; do
+for c in "" Dishonest BothDishonest Long NoLockCheck Rolls LagMargin RollBudget2 Lost LostHonest LateTimeout ExposedFair; do
   java -jar tla2tools.jar -deadlock -config JointLock$c.cfg JointLock.tla
 done
 # Expected to fail:
 #   JointLockNoTimingRule: OnwardSafe (a payee that accepts a claimed token
-#     on a ticket expiring after the agreement's expiry can't record
-#     the claimant's lock before its shard passes the cut-off, and the token
-#     it was paid times out to the swap service; a payee whose sync deadline
-#     equals the agreement's expiry records by it, before the cut-off, and
-#     every passing config's invariants hold with the rule relaxed to that
-#     boundary, so the strict rule is a margin)
+#     on a ticket expiring after the agreement's expiry needn't record the
+#     claim before the cut-off: B locks a token it already spent, A releases
+#     before B's lock is recorded, B pays A's token on, and A's token times
+#     out to the swap service, B's lock never recorded; a payee whose sync
+#     deadline equals the agreement's expiry records by it, before the
+#     cut-off, and every passing config's invariants hold with the rule
+#     relaxed to that boundary, so the strict rule is a margin)
 #   JointLockLate: OnwardSafe (an onward payee that lets its receiving ticket
-#     expire without recording the claimant's lock, a late payee, loses the
-#     token when it times out)
+#     expire without recording the locks and the claim, a late payee, loses
+#     the token when it times out, against a lock over a spent token)
 #   JointLockOwnGrounds: CanComplete (with a completion grounded by the
 #     requester's own release, a party releases and completes the other's
 #     token before any claim is recorded, and the other, which never
 #     released, can't complete)
-#   JointLockOneCutOff: OneOutcome (a timeout grounded on its own shard past
+#   JointLockOneCutOff: Terminal (a timeout grounded on its own shard past
 #     the cut-off, with no lock recorded in the other shard, while the other
 #     shard, an epoch behind, still records locks: one token goes to the swap
 #     service, and its counterparty, recording its lock after the expiry,
-#     then records its claim of the other; Fair fails with it. The config
-#     lets honest parties record after the expiry: with honest parties that
-#     record their own locks by it, the rule protects no honest party, and
-#     against a dishonest one only OneOutcome fails, for the dishonest party
-#     that records its own lock and release after the other shard's cut-off)
-#   JointLockClaimEarly: Fair (a claim recorded before the counterparty's
-#     lock is: an honest party releases against a lock over a spent token,
-#     its claim is recorded, and nothing comes back; OneExit fails too, once
-#     a token's claim and its timeout are both enabled)
+#     records it by its own shard's cut-off, so both locks are recorded and
+#     one token has timed out; the timeout bars the counterparty's claim, so
+#     OneOutcome and Fair hold. The config lets honest parties record after
+#     the expiry: with honest parties that record both locks by it, every
+#     invariant JointLock checks holds, and against a dishonest one only
+#     Terminal fails, for the dishonest party that records its own lock
+#     after the other shard's cut-off)
+#   JointLockClaimEarly: NoDoubleSpendLoss (a claim records on its own lock
+#     alone: an honest party releases against a lock over a spent token,
+#     before it is recorded, its claim is recorded, and that lock never is;
+#     Fair, which leaves that case to NoDoubleSpendLoss, holds)
+#   JointLockNoBar: Fair (a timeout that doesn't bar the counterparty's
+#     claim: A releases once it holds both locks and doesn't record B's
+#     lock, B records its own lock late with its timeout, and then records
+#     A's release; OneOutcome fails with it, and OneExit before it, once B's
+#     token has timed out with A's claim still recordable)
+#   JointLockExposed: ReleaseCompletes (an honest party that releases once
+#     it holds both locks and doesn't record the counterparty's lock by the
+#     expiry: the counterparty records its own lock late with its timeout,
+#     which bars the release, and the releaser keeps only its own token's
+#     timeout; it loses the exchange, not value: Fair holds, ExposedFair)
 #   JointLockSignedTimeout: LockKeyOnce (a timeout signed by the owner's
-#     lock key: an honest party that released, whose counterparty never
-#     recorded its lock, signs its timeout, two entries from its lock point
-#     under one key, evidence against it)
+#     lock key: an honest party that released against a lock over a spent
+#     token, which never records, signs its timeout, two entries from its
+#     lock point under one key, evidence against it)
 #   JointLockLateLock: NotStuck (without the late timeout, an honest party
 #     that lets the cut-off pass without recording its own lock, while the
 #     other's is recorded, can neither claim nor time out)
@@ -368,6 +403,12 @@ done
 #     are recorded, A loses its wallet before releasing, B waits, A's
 #     recovery wallet recovers A's token from the lock point, and B's token
 #     can go only to A)
+#   JointLockLostNoBackup: Fair (JointLockLost with a backup that holds the
+#     agreement and the lock, not the release: A releases and loses its
+#     wallet, B records A's release only once the epoch has reached the
+#     soft-expiry deadline, while A's shard hasn't started it, and B's
+#     recovery wallet recovers B's token from its lock point before A, from
+#     its backup, can complete it)
 #   JointLockSmallMargin: HasIntervalOnward (JointLockRolls with G one below
 #     2 * (RollBudget + 1) + Stale: an onward payee paid on a root an epoch
 #     old, on a ticket expiring G epochs after it, sees an early roll before
@@ -383,7 +424,7 @@ done
 #     2 * (RollBudget + 1) + PayeeLag: an honest party locks G epochs before
 #     the expiry, and early rolls carry the epoch to the expiry before the
 #     second regular update after its lock; HasIntervalOnward fails too)
-for c in NoTimingRule Late OwnGrounds OneCutOff ClaimEarly SignedTimeout LateLock OnwardBadLock LostNoRecovery LostLate SmallMargin RollBudget2Small LaggingPayee LockMargin; do
+for c in NoTimingRule Late OwnGrounds OneCutOff ClaimEarly NoBar Exposed SignedTimeout LateLock OnwardBadLock LostNoRecovery LostLate LostNoBackup SmallMargin RollBudget2Small LaggingPayee LockMargin; do
   java -jar tla2tools.jar -deadlock -config JointLock$c.cfg JointLock.tla
 done
 
@@ -408,7 +449,7 @@ done
 # is, and then at any time; with no bill recorded by the cut-off, the
 # payer's tokens go to the swap service, and a lock not recorded by its own
 # shard's cut-off is recorded only together with its timeout, on that
-# ground alone. Each lock is dated at
+# ground alone; a timeout needs no bill recorded, and bars the bill. Each lock is dated at
 # least G epochs before the agreement's expiry, an honest party's by its
 # own newest learned epoch; epochs advance at regular updates or rolled
 # early, one early roll at most between two regular updates unless stated.
@@ -439,7 +480,8 @@ done
 #     twice the price)
 #   HoldEarly: MerchantPaid (if the payer's tokens could go to the swap
 #     service before the merchant's shard's cut-off, the payer pumps and
-#     they go at once, before the merchant records its bill)
+#     they go at once, before the merchant records its bill, which the
+#     timeout then bars)
 #   HoldSpendLocked: MerchantPaid (if payees accept a locked token, the payer
 #     spends it elsewhere after pumping)
 #   HoldUnbilled: MerchantPaid (if the payer's shard records a release that
@@ -468,10 +510,12 @@ done
 #   HoldLaggingMerchant: HasInterval (HoldMerchSyncs with a merchant whose
 #     newest learned epoch is two behind the network's, one more than G
 #     leaves room for in a hold)
-#   HoldTwoLocksAnyLock: OneOutcome (HoldTwoLocks with a bill recorded once
-#     any one of the payer's locks is: one lock's shard passes the cut-off
-#     with that lock unrecorded and it times out, while the other lock and
-#     then the bill, which lists both, are recorded)
+#   HoldTwoLocksAnyLock: NotStuck (HoldTwoLocks with a bill recorded once
+#     any one of the payer's locks is: one lock and then the bill, which
+#     lists both, are recorded, and the other lock's shard passes the
+#     cut-off with that lock unrecorded, so it can be neither claimed, its
+#     lock late, nor timed out, the bill recorded; with the timeout barring
+#     the bill, OneOutcome holds there)
 for c in MerchUnchecked Early SpendLocked Unbilled ClaimEarly Separate Overcharge LateMerchant SmallMargin RollBudget2Small LaggingMerchant TwoLocksAnyLock; do
   java -jar tla2tools.jar -deadlock -config Hold$c.cfg Hold.tla
 done
