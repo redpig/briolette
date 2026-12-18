@@ -68,21 +68,20 @@
  *              service pays the payer fresh tokens of equal value under the
  *              lock's payout tag. A lock not recorded by its shard's cut-off
  *              is recorded only together with its timeout, and a lock
- *              recorded that way grounds no claim. Since the agreement is
- *              shown, the timeout bars the claim of m's lock: no bill is
- *              recorded after it;
+ *              recorded that way grounds no claim. A hold's timeout
+ *              writes no bar: no bill can be recorded after it;
  *   "rec"      recovered by the payer's recovery wallet (Recover), from the
  *              lock's token's soft-expiry deadline, if no claim of it is
  *              recorded by then: from the lock point, or from the point
  *              before a lock never recorded, needing no agreement. Any
  *              payer's recovery wallet may, honest or not.
- * A claim needs the bill recorded and a timeout needs it absent, and bars
- * it, so exactly one is ever possible. Since the bill waits for every lock
- * it lists, each of them is completed with it. (The bar removes no
- * reachable state in the passing configs: a timeout needs m's shard past
- * its cut-off, after which no bill records, or its own lock missing its
- * own cut-off, after which the bill, waiting for every lock, never
- * records.) m is worth nothing, so its own
+ * A claim needs the bill recorded and a timeout needs it absent, so exactly
+ * one is ever possible. Since the bill waits for every lock it lists, each
+ * of them is completed with it. (No bill follows a timeout: a timeout needs
+ * m's shard past its cut-off, after which no bill records, or its own lock
+ * missing its own cut-off, after which the bill, waiting for every lock,
+ * never records. So a hold needs no bar, unlike JointLock.tla's timeout.)
+ * m is worth nothing, so its own
  * settlement moves no value and isn't modelled beyond its bill; m's lock is
  * recorded with the bill. A lock over a token already spent elsewhere is
  * JointLock.tla's case, and isn't modelled here. Disputes about the
@@ -137,8 +136,8 @@
  *                             than the terms', which the payer's shards
  *                             then capture;
  *   ByExpiry = FALSE          the payer's tokens may time out before m's
- *                             shard's cut-off, barring the bill the merchant
- *                             could still record;
+ *                             shard's cut-off, while the merchant could
+ *                             still record its bill;
  *   LockRespected = FALSE     payees accept a locked token, so the payer can
  *                             spend it elsewhere;
  *   ReleaseNeedsBill = FALSE  a lock's shard records the payer's release of
@@ -382,8 +381,7 @@ RecordRelease(i) ==
 
 \* The merchant's bill, as m's claim, recorded through a verifier, by either
 \* side, once every payer lock under the agreement, each of which it lists,
-\* is recorded (BillGate), until m's shard's cut-off, and unless a payer
-\* lock's timeout has barred it. Under BillChecked
+\* is recorded (BillGate), until m's shard's cut-off. Under BillChecked
 \* the verifier records it only after checking it against the terms (Bills
 \* keeps it within the maximum); the log keeps a commitment to it, and the
 \* opening stays with the operator for auditors. Under BillCompletes the
@@ -392,7 +390,6 @@ RecordRelease(i) ==
 \* settled.
 RecordBill(x) ==
     /\ logM = NoBill /\ "M" \in locked /\ x \in bills /\ ~PastCutOff(MS)
-    /\ \A i \in Locks : logA[i].kind # "swap"
     /\ ClaimEarly \/ BillGate
     /\ BillChecked => x.p = Price
     /\ logM' = x
@@ -421,9 +418,8 @@ Capture(i, x) ==
 \* lock unrecorded: an unsigned entry, checked against those grounds; the
 \* swap service pays the payer fresh tokens of equal value under the lock's
 \* payout tag. If the lock isn't recorded, the timeout carries it, and a
-\* lock recorded that way grounds no claim, so lockA stays as it was. The
-\* timeout bars the bill (RecordBill). Under ByExpiry = FALSE, without
-\* waiting for m's shard's cut-off.
+\* lock recorded that way grounds no claim, so lockA stays as it was. Under
+\* ByExpiry = FALSE, without waiting for m's shard's cut-off.
 Timeout(i) ==
     /\ ~Settled(i) /\ "P" \in locked /\ logM = NoBill
     /\ \/ ByExpiry => PastCutOff(MS)
@@ -546,8 +542,8 @@ MerchantPaidEvenLate ==
 
 \* An honest merchant that delivered goods and signed its bill can record
 \* each unsettled payer lock until its shard's cut-off, its bill once the
-\* locks it lists are recorded, until m's cut-off and unless a payer lock's
-\* timeout has barred it, and capture each lock with it once it is
+\* locks it lists are recorded, until m's cut-off, and capture each lock
+\* with it once it is
 \* recorded: under BillCompletes in the same step, and otherwise any time
 \* before the lock's token's soft-expiry deadline, which is expected to
 \* FAIL for a merchant that waits past it.
@@ -555,8 +551,7 @@ CanCapture ==
     LET b == [q |-> pumped, p |-> Price] IN
     (~DishonestMerch /\ pumped > 0 /\ bills # {}) =>
         /\ \A i \in Locks : (~Settled(i) /\ ~lockA[i] /\ ~PastCutOff(i)) => ENABLED RecordLock(i)
-        /\ (/\ logM = NoBill /\ BillGate /\ ~PastCutOff(MS)
-            /\ \A i \in Locks : logA[i].kind # "swap") => ENABLED RecordBill(b)
+        /\ (logM = NoBill /\ BillGate /\ ~PastCutOff(MS)) => ENABLED RecordBill(b)
         /\ \A i \in Locks : (~Settled(i) /\ logM = b) => ENABLED Capture(i, b)
 
 \* Every honest party's lock leaves it at least one whole regular interval
