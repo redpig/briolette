@@ -53,9 +53,16 @@
  * old ticket's policy as if that ticket had signed it; of that policy the
  * model has the maximum per entry and the return destination. The maximum
  * per entry bounds what one signature sends to anyone but the return
- * destination. A ticket that names a return destination (ReturnDest) has
- * every exit paid out to it, whole, whoever signs the exit, so a token above
- * the maximum (Big) leaves whole, and no payout is capped or split. A
+ * destination. An exit's signer, the holder for a leftover and a recovery
+ * wallet for a recovery, names where the exit is paid out: a holder with
+ * its record, and its own recovery wallet acting on that record, name the
+ * return destination of a ticket that has one (ReturnDest); a dishonest
+ * holder, and any recovery wallet acting without the record, name what
+ * they like. The shard refuses an exit of a ticket that names a return
+ * destination paid out anywhere else (ReturnEnforced), and holds such an
+ * exit to no maximum, so every exit of that ticket pays the return
+ * destination, whole, whoever signs it (ExitsToReturn), a token above the
+ * maximum (Big) leaves whole, and no payout is capped or split. A
  * ticket with a maximum per entry always names one, so its leftovers always
  * have an exit (CappedHasExit) and no exit carries more than the maximum
  * anywhere else (MaxBounds). A ticket that names none has each exit paid out
@@ -76,6 +83,8 @@
  * will (Relay). Sanity variants: RefuseAtDeadline = FALSE, payees refuse
  * only a deadline strictly before their sync deadline; RuleCapped = FALSE,
  * payees test the soft-expiry deadline without the token expiry's cap;
+ * ReturnEnforced = FALSE, a shard records an exit of a ticket that names a
+ * return destination wherever its signer had it paid out;
  * ReturnDest = FALSE with a token above the maximum per entry, a ticket
  * with a maximum that names no return destination: the maximum caps its
  * exits, which pay where their signer chose, so that token can't leave
@@ -142,8 +151,9 @@ CONSTANTS
     TokenExpiry,     \* The tokens' own expiry; it caps their soft-expiry deadline
     RuleCapped,      \* Whether payees test the soft-expiry deadline with that cap
     Big,             \* Tokens whose amount exceeds the ticket's maximum per entry
-    ReturnDest,      \* Whether the ticket names a return destination, which its exits pay, whole
-    CapExits         \* Whether the maximum per entry caps an exit that pays anywhere but a return destination
+    ReturnDest,      \* Whether the ticket names a return destination, the one place a shard lets its exits pay, whole
+    CapExits,        \* Whether the maximum per entry caps an exit that pays anywhere but a return destination
+    ReturnEnforced   \* Whether a shard refuses an exit of a ticket that names a return destination paid out anywhere else
 
 ASSUME Stranded \subseteq Toks
 ASSUME Big \subseteq Toks
@@ -160,9 +170,9 @@ VARIABLES
                 \* the regular updates since it was paid, counted up to two (HasInterval)
     recorded,   \* Tokens whose payment is recorded
     moved,      \* Moves to the swap service: set of [o, how, by, to], how in {"leftover", "recovery"},
-                \* by the recovery wallet in Wallets, or "holder" for a leftover, to where the
-                \* swap service pays it out: "return", the ticket's return destination, or
-                \* "tag", the entry's own payout tag
+                \* by the recovery wallet in Wallets, or "holder" for a leftover, to where its
+                \* signer had the swap service pay it out: "return", the ticket's return
+                \* destination, or "tag", a payout tag of the signer's own choosing
     relays,     \* Later payees of unrecorded payments: set of [o, te, upd], as in spends
     lost        \* Whether the holder's device is lost
 
@@ -180,15 +190,25 @@ Enforced == SchemaTicket /\ ~BrokenHW
 \* The holder may make o's transfer key sign again: only if nobody stops it.
 MaySignAgain(o) == ~HasRecord /\ ~Enforced
 
-\* Where an exit, a leftover or a recovery entry, is paid out: the ticket's
-\* return destination if it names one, and otherwise the entry's own payout
-\* tag, which its signer chose.
-ExitTo == IF ReturnDest THEN "return" ELSE "tag"
+\* Where the signer of an exit, a leftover or a recovery entry, may have it
+\* paid out: under a payout tag of its own choosing, or, if the ticket
+\* names one, to its return destination.
+Dests == IF ReturnDest THEN {"return", "tag"} ELSE {"tag"}
 
-\* The ticket's policy allows o's exit: one paid out to the return
-\* destination moves any token whole; one paid out anywhere else is held to
-\* the maximum per entry.
-ExitAllowed(o) == ReturnDest \/ (o \in Big => ~CapExits)
+\* A signer acting on the holder's record, the holder or its own recovery
+\* wallet, names the return destination of a ticket that has one. Any other
+\* signer, a dishonest holder or a recovery wallet after a loss, names
+\* either.
+SignerNames(to) == (HasRecord /\ ReturnDest) => to = "return"
+
+\* The shard records o's exit paid out to `to`: under ReturnEnforced it
+\* refuses an exit of a ticket that names a return destination paid out
+\* anywhere else; an exit paid out to the return destination moves any
+\* token whole; one paid out anywhere else is held to the maximum per entry
+\* under CapExits.
+ExitAllowed(o, to) ==
+    /\ (ReturnDest /\ ReturnEnforced) => to = "return"
+    /\ to = "return" \/ (o \in Big => ~CapExits)
 
 \* The tokens' soft-expiry deadline, capped by their token expiry; recovery
 \* opens at it. Under RuleCapped = FALSE payees test only the uncapped one.
@@ -328,16 +348,17 @@ LoseDevice ==
 
 \* After expiry, until RecordEnd, the holder moves a leftover to the swap
 \* service under the same transfer key as any payment of it, whole, paid
-\* out to the ticket's return destination if it names one (ExitAllowed). A
-\* stranded token leaves by Recover instead.
+\* out where the holder names (SignerNames), if the shard records an exit
+\* paid out there (ExitAllowed). A stranded token leaves by Recover instead.
 Leftover(o) ==
     /\ now > Expiry /\ now <= RecordEnd
     /\ ~lost
     /\ o \notin Stranded
-    /\ ExitAllowed(o)
     /\ o \notin Gone
     /\ o \in Paid => MaySignAgain(o)
-    /\ moved' = moved \cup {[o |-> o, how |-> "leftover", by |-> "holder", to |-> ExitTo]}
+    /\ \E to \in Dests :
+         /\ SignerNames(to) /\ ExitAllowed(o, to)
+         /\ moved' = moved \cup {[o |-> o, how |-> "leftover", by |-> "holder", to |-> to]}
     /\ UNCHANGED <<now, rolls, spends, recorded, relays, lost>>
 
 \* From the soft-expiry deadline, until RecordEnd, recovery wallet w moves
@@ -349,17 +370,19 @@ Leftover(o) ==
 \* moves any token unless its tag names a schema that doesn't allow
 \* recovery. With the record, the holder's own recovery wallet moves a
 \* stranded token the holder never paid out, whatever the schema. The entry
-\* obeys the old ticket's policy: it moves the token whole, paid out to the
-\* old ticket's return destination if it names one, whichever recovery
+\* obeys the old ticket's policy: it moves the token whole, paid out where
+\* the recovery wallet names (SignerNames), and the shard records it only
+\* if the old ticket's policy lets an exit pay there, whichever recovery
 \* wallet signs (ExitAllowed).
 Recover(o, w) ==
     /\ now >= SoftDeadline /\ now <= RecordEnd
     /\ \/ w = "own" /\ ~HasRecord
        \/ w = "own" /\ HasRecord /\ o \in Stranded /\ o \notin Paid
        \/ w = "other" /\ ~HasRecord /\ (Tagged => SchemaRecovery)
-    /\ ExitAllowed(o)
     /\ o \notin Gone
-    /\ moved' = moved \cup {[o |-> o, how |-> "recovery", by |-> w, to |-> ExitTo]}
+    /\ \E to \in Dests :
+         /\ SignerNames(to) /\ ExitAllowed(o, to)
+         /\ moved' = moved \cup {[o |-> o, how |-> "recovery", by |-> w, to |-> to]}
     /\ UNCHANGED <<now, rolls, spends, recorded, relays, lost>>
 
 Next ==
@@ -502,11 +525,21 @@ CappedHasExit ==
 
 \* The maximum per entry bounds what one signature sends to anyone but the
 \* return destination: no exit carries a token above it anywhere else,
-\* whoever signs, a dishonest holder or a recovery wallet included. Expected
-\* to FAIL on a ticket with a maximum per entry that names no return
-\* destination, whose maximum doesn't cap its exits.
+\* whoever signs and whatever destination the signer names, a dishonest
+\* holder or a recovery wallet included. Expected to FAIL on a ticket with
+\* a maximum per entry that names no return destination, whose maximum
+\* doesn't cap its exits, and on one that names a return destination whose
+\* shard records an exit paid out anywhere else (ReturnEnforced = FALSE,
+\* with no cap on exits).
 MaxBounds ==
     \A m \in moved : m.o \in Big => m.to = "return"
+
+\* Every exit of a ticket that names a return destination is paid out to
+\* it, a token within the maximum per entry included, whoever signs and
+\* whatever destination the signer names: the shard refuses any other.
+\* Expected to FAIL with ReturnEnforced = FALSE.
+ExitsToReturn ==
+    ReturnDest => \A m \in moved : m.to = "return"
 
 \* Every payment leaves its payee, and every later payee in an offline chain,
 \* at least one whole regular interval to sync: by the time the epoch
