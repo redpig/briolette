@@ -17,7 +17,10 @@
  * owner supplies nothing that picks the lock. A lock is a party's
  * commitment only if its tag and amount match the agreement's fields. A
  * dishonest party may lock a token it already spent elsewhere (Lock with
- * "spent"): that lock loses to the earlier entry, so it is never recorded.
+ * "spent"), or spend it elsewhere from the point its lock extends at any
+ * time afterwards while that lock is unrecorded and nothing else is
+ * recorded there (Spend): the lock loses to that entry, so it is never
+ * recorded.
  * Under Malformed it may instead lock under a tag whose fields don't match
  * the agreement (Lock with "malformed"), for instance naming its own ticket
  * as destination: the shard, which records a lock without the agreement,
@@ -83,10 +86,11 @@
  *            and the bar void once one is, the timeout having lost its race;
  *   "rec"    recovered by its owner's recovery wallet (Recover), from the
  *            token's soft-expiry deadline, SoftDeadline for a and SoftB for
- *            b, if no claim of it is recorded by then: from the lock point
- *            if the lock is recorded, or else from the point before it, one
- *            hop to the recovery wallet, needing no agreement. From that
- *            deadline no claim of the token by release records. A recovery
+ *            b, until its redemption period ends, RedeemA for a and RedeemB
+ *            for b, if no claim of it is recorded by then: from the lock
+ *            point if the lock is recorded, or else from the point before
+ *            it, one hop to the recovery wallet, needing no agreement. From
+ *            that deadline no claim of the token by release records. A recovery
  *            that meets a completion mark is settled by the releaser's lock
  *            point, the counterparty token's, which the mark names:
  *            refused if the release is recorded there, the completion then
@@ -141,37 +145,53 @@
  *
  * A one-sided finish is three writes by the verifier, in two shards that
  * don't coordinate (MarkFinish, RecordOwn, Complete). Given a release not
- * recorded yet, the counterparty's token unsettled, the verifier reads the
- * counterparty token's shard and refuses unless the counterparty's lock is
- * the agreed one, recorded or shown and not over a spent token, nothing
- * else is recorded from its point, and that token's soft-expiry deadline
- * hasn't started there. It then has that shard write a completion mark at
- * the counterparty's lock point (mark): a backend record like a bar, not
- * an entry of the token, keyed by the named point and the agreement's
- * commitment, so written whether or not the lock is recorded yet, and
- * naming the releaser's lock point; the shard writes it only while nothing
- * but the lock is recorded from that point and the token's soft-expiry
- * deadline hasn't started there (MarkGate). Only then does it record the
- * release in the releaser's token's shard, under the ordinary claim rule,
- * and last the completion in the counterparty token's shard. Any number
- * of epoch updates arrive between the three writes, and each shard starts
- * each epoch on its own: nothing holds the epoch once the first is made
- * (visit). If the release can't be recorded, the mark stays, void once
- * the releaser's token's own deadline has started at its shard. A
- * dishonest party asks for marks too (MarkAsk): anyone holding the
- * agreement and a lock entry has a verifier write the mark at that lock's
- * point, its own or the counterparty's, each party at the other's if it
- * likes, with no release to follow, or before it times its own token out
- * or lets it be recovered. A releaser the verifier refuses times out, if
- * its timeout's grounds stand, and otherwise times out only when it can't
- * finish. Under FinishBySoft an honest party that released by the expiry
- * goes to a verifier within one whole regular interval, two regular
- * updates, of its release: by then its verifier has made the first write
- * of its one-sided finish, or, its release recorded by the counterparty,
- * has recorded the completion, which no mark covers; a lost releaser
- * restoring from its backup does so before the earlier soft-expiry
- * deadline. The counterparty may pay a claimed
- * token on offline (Onward), carrying that token's own lock, not its own:
+ * recorded yet, the counterparty's token unsettled, the verifier first
+ * checks the releaser's own lock point: it asks for a mark only for a
+ * releaser whose own lock is recorded by its cut-off, is its commitment
+ * under the agreement and is not barred, and whose token's own
+ * soft-expiry deadline hasn't started, from which the mark would be void
+ * at once (ReleaserHeld), and only under a valid agreement, each token's
+ * soft-expiry deadline falling before the other token's redemption
+ * period ends (GapOK). It then reads the counterparty token's shard and
+ * refuses unless the counterparty's lock is the agreed one, recorded or
+ * shown, nothing else is recorded from its point, a spend to elsewhere
+ * included, and that token's soft-expiry deadline hasn't started there.
+ * It then has that shard write a completion mark at the counterparty's
+ * lock point (mark): a backend record like a bar, not an entry of the
+ * token, keyed by the named point and the agreement's commitment, so
+ * written whether or not the lock is recorded yet, and naming the
+ * releaser's lock point; the shard writes it only while nothing but the
+ * lock is recorded from that point and the token's soft-expiry deadline
+ * hasn't started there (MarkGate). A mark reserves its point: while it
+ * stands, written and not void, the shard records from the point only
+ * the agreed lock and what may follow that lock, its claim or
+ * completion, its timeout, or its owner's recovery under the mark's
+ * rule, and refuses a spend signed from the point (Spend). Only with the
+ * mark written does the verifier record the release in the releaser's
+ * token's shard, under the ordinary claim rule, and last the completion
+ * in the counterparty token's shard. Any number of epoch updates arrive
+ * between the three writes, and each shard starts each epoch on its own:
+ * nothing holds the epoch once the first is made (visit). If the release
+ * can't be recorded, the mark stays, void once the releaser's token's
+ * own deadline has started at its shard. A dishonest party asks for
+ * marks too (MarkAsk), on the same conditions: with the agreement and a
+ * lock, its entry in hand or the lock recorded, it has a verifier write
+ * the mark at that lock's point, its own or the counterparty's, each
+ * party at the other's if it likes, with no release to follow, or before
+ * it times its own token out or lets it be recovered; the party the mark
+ * is written for, the owner of the other token, is held by its own
+ * recorded lock for as long as the mark stands (MarkerHeld, MarkerMoves).
+ * A releaser the verifier refuses times out, if its timeout's grounds
+ * stand, and otherwise times out only when it can't finish. Under
+ * FinishBySoft an honest party that released by the expiry is with a
+ * verifier, and that verifier's first write is made, within one whole
+ * regular interval, two regular updates, of its release: by then the
+ * verifier has written the mark, or, a mark already standing, recorded
+ * the release, or, the release recorded by the counterparty, has
+ * recorded the completion, which no mark covers; a lost releaser
+ * restoring from its backup has that first write made before the
+ * earlier soft-expiry deadline. The counterparty may pay a claimed token
+ * on offline (Onward), carrying that token's own lock, not its own:
  * the payee's claim needs only that lock recorded by its cut-off, and once
  * the claim is recorded no timeout can bar it. The entry is dated by the
  * payer's seen root, which the payee accepts up to Stale epochs older than
@@ -188,9 +208,11 @@
  * least G epochs after it: an honest party's seen root is its own newest
  * learned epoch, while a dishonest party may backdate its lock up to Stale
  * epochs older than that, as far as the counterparty accepts. Each token
- * has its own soft-expiry deadline, after the expiry, and the passing
- * configs take the earlier one 2 * (RollBudget + 1) + 2 epochs after the
- * expiry, so the cut-off, the epoch after the expiry, leaves a party one
+ * has its own soft-expiry deadline, after the expiry, and its own
+ * redemption period, which ends after that deadline; the passing configs
+ * end both tokens' in the epoch after the later deadline, the earliest
+ * the agreement's rule allows, and take the earlier deadline
+ * 2 * (RollBudget + 1) + 2 epochs after the expiry, so the cut-off, the epoch after the expiry, leaves a party one
  * whole regular interval before the last epoch in which a one-sided
  * finish can surely begin, the one before that deadline
  * (HasIntervalCutOff), and an honest release, by the expiry, one epoch
@@ -204,15 +226,17 @@
  * party or onward payee that syncs records by its deadline: the epoch
  * doesn't pass that deadline with a lock or claim it must record unrecorded
  * while it can still be recorded (Overdue). An honest party that released
- * by the expiry goes to a verifier by the second regular update after its
- * release: the epoch doesn't move past it with an exchange the party can
- * finish and no first write made (Overdue); nothing ties that to a
- * soft-expiry deadline, so Fair rests on the deadline's margin after the
- * expiry. A lost releaser restoring from its backup goes to a verifier
- * before the earlier soft-expiry deadline: the epoch doesn't reach it
- * while it can. Nothing holds the epoch between a verifier's writes, nor
- * for a party that releases online after the expiry, so there Fair rests
- * on the completion mark alone. The timing rule alone keeps
+ * by the expiry has its verifier's first write made by the second regular
+ * update after its release: the epoch doesn't move past it with an
+ * exchange the party can finish and no first write made (Overdue);
+ * nothing ties that to a soft-expiry deadline, so Fair rests on the
+ * deadline's margin after the expiry. A lost releaser restoring from its
+ * backup has it made before the earlier soft-expiry deadline: the epoch
+ * doesn't reach it while it can. Nothing holds the epoch between a
+ * verifier's writes, nor for a party that releases online after the
+ * expiry, so there Fair rests on the completion mark alone, and a
+ * completion left until its token's redemption period has ended still
+ * records, of a token worth nothing. The timing rule alone keeps
  * the onward payee safe, since its deadline falls before the expiry, and a
  * lock's shard records locks until the epoch after the expiry starts there.
  * The receiving margin gives it the time to do so: its entry is dated at
@@ -297,6 +321,17 @@
  *   MarkRule = "anyclaim"     a recovery that meets a mark takes any claim
  *                             recorded at the releaser's lock point for the
  *                             release, a malformed lock's included;
+ *   MarkReserves = FALSE      a mark doesn't reserve its point: a spend
+ *                             signed from the named point of a lock not
+ *                             recorded yet records while the mark stands;
+ *   MarkAsker = "recorded"    a mark is written for a releaser whose own
+ *                             lock is recorded by its cut-off, whatever
+ *                             its fields;
+ *   MarkAsker = "any"         a mark is written for any releaser, with no
+ *                             check of its own lock point;
+ *   RedeemRule = FALSE        an agreement is taken as valid, and a mark
+ *                             written, whatever the tokens' redemption
+ *                             periods;
  *   LagGuard = FALSE          an honest party releases offline by the expiry
  *                             in its own newest learned epoch, with no
  *                             allowance for its lag.
@@ -327,8 +362,9 @@ CONSTANTS
     SoftDeadline, \* Token a's soft-expiry deadline, after the agreement's expiry
     SoftB,        \* Token b's soft-expiry deadline, after the agreement's expiry
     RecoverFromLock, \* An owner's recovery wallet recovers its locked token from the soft-expiry deadline
-    FinishBySoft, \* Honest parties begin a one-sided finish, or complete against a release the counterparty recorded,
-                  \* within an interval of releasing, a lost releaser before the earlier soft-expiry deadline
+    FinishBySoft, \* An honest party's verifier makes the first write of a one-sided finish, or completes against a
+                  \* release the counterparty recorded, within an interval of the release, a lost releaser's before
+                  \* the earlier soft-expiry deadline
     LateTimeout,  \* A lock not recorded by its own shard's cut-off times out on that ground alone
     BackupRelease, \* A wallet backs up its release with the agreement, so a lost releaser presents its claim
     Malformed,   \* A dishonest party may lock under a tag whose fields don't match the agreement
@@ -336,8 +372,16 @@ CONSTANTS
     OwnerNamesCommitment, \* Sanity: a dishonest owner's timeout names the counterparty's commitment itself
     LateRelease,  \* An honest party also releases online after the expiry, once both commitments are recorded
     LagGuard,     \* An honest party releases offline only while its newest learned epoch is PayeeLag before the expiry
-    MarkRule      \* The completion mark's rule: "first", or a sanity variant: "none", "after", "ignored",
+    MarkRule,     \* The completion mark's rule: "first", or a sanity variant: "none", "after", "ignored",
                   \* "unsettled", "anyclaim" or "lockpoint"
+    MarkReserves, \* A mark reserves its point: while it stands, a spend signed from the point is refused
+    MarkAsker,    \* For whom a mark is written: "commit", a releaser whose own lock is its commitment, recorded
+                  \* by its cut-off, and not barred; or a sanity variant: "recorded", whose own lock is recorded,
+                  \* whatever its fields, or "any"
+    RedeemA,      \* The end of token a's redemption period, after its soft-expiry deadline
+    RedeemB,      \* The end of token b's redemption period, after its soft-expiry deadline
+    RedeemRule    \* An agreement is valid, and a mark written, only if each token's soft-expiry deadline falls
+                  \* before the other token's redemption period ends
 
 P == {"A", "B"}
 Toks == {"a", "b"}
@@ -393,6 +437,9 @@ ASSUME G >= Stale + PayeeLag
 \* finishing margin, on which Fair and HasIntervalFinish rest.
 ASSUME SoftDeadline > Expiry /\ SoftB > Expiry
 ASSUME MarkRule \in {"first", "none", "after", "ignored", "unsettled", "anyclaim", "lockpoint"}
+ASSUME MarkAsker \in {"commit", "recorded", "any"}
+\* Each token's redemption period ends after its soft-expiry deadline.
+ASSUME RedeemA > SoftDeadline /\ RedeemB > SoftB
 ASSUME Lost \subseteq P /\ Lost \cap Dishonest = {}
 
 \* p still acts: its wallet isn't lost.
@@ -466,6 +513,19 @@ SoftFirst == IF SoftDeadline <= SoftB THEN SoftDeadline ELSE SoftB
 \* takes t elsewhere than the swap service.
 BeforeSoft(t) == ep[t] < Soft(t)
 
+\* The end of t's redemption period, and t's shard not having reached it:
+\* from it t is worth nothing, and neither a recovery nor a timeout of t
+\* records.
+Redeem(t) == IF t = "a" THEN RedeemA ELSE RedeemB
+InRedemption(t) == ep[t] < Redeem(t)
+
+\* The agreement is valid, and a verifier asks for a mark under it: each
+\* token's soft-expiry deadline falls before the other token's redemption
+\* period ends, so a mark, which holds one token's recovery no later than
+\* the other's deadline, never holds it to the end of its redemption
+\* period. (Sanity: under RedeemRule = FALSE, whatever the two are.)
+GapOK == RedeemRule => \A t \in Toks : Soft(t) < Redeem(OtherTok(t))
+
 \* A claim of t, by release, can be recorded: before t's soft-expiry
 \* deadline, t's lock is recorded by its cut-off, or is recorded with the
 \* claim before it, and no bar stands at t's lock point. The
@@ -487,10 +547,11 @@ Marking == MarkRule # "none"
 MarkFirst == MarkRule \notin {"none", "after"}
 
 \* t's shard writes a completion mark at t's lock point only while nothing
-\* but the lock is recorded from that point and t's soft-expiry deadline
-\* hasn't started there. This is also what a verifier reads of t's shard
-\* before it begins a one-sided finish that takes t.
-MarkGate(t) == log[t] = "none" /\ BeforeSoft(t)
+\* but the lock is recorded from that point, no spend to elsewhere
+\* included, and t's soft-expiry deadline hasn't started there. This is
+\* also what a verifier reads of t's shard before it begins a one-sided
+\* finish that takes t.
+MarkGate(t) == log[t] = "none" /\ Owner(t) \notin bad /\ BeforeSoft(t)
 
 \* The lookup a mark at t's lock point asks for finds the release recorded
 \* at the releaser's lock point, the counterparty token's: the claim the
@@ -503,15 +564,19 @@ ReleaseAt(t) ==
 
 \* The mark at t's lock point is void: no release is recorded at the
 \* releaser's lock point, and either something else is recorded there, a
-\* timeout, a recovery or a claim that is no release, or the releaser's
-\* token's own soft-expiry deadline has started at its shard, from which
-\* no release records there. Neither condition changes afterwards while t
-\* is unsettled. (Sanity: under "unsettled" the mark is void
-\* whenever no release is recorded there yet.)
+\* timeout, a recovery, a claim that is no release, or a spend to elsewhere
+\* from the point of a lock never recorded, or the releaser's token's own
+\* soft-expiry deadline has started at its shard, from which no release
+\* records there. Neither condition changes afterwards while t is
+\* unsettled. (Sanity: under "unsettled" the mark is void whenever no
+\* release is recorded there yet.)
 MarkVoid(t) ==
     LET r == OtherTok(t) IN
     /\ ~ReleaseAt(t)
-    /\ MarkRule # "unsettled" => (log[r] # "none" \/ ~BeforeSoft(r))
+    /\ MarkRule # "unsettled" => (log[r] # "none" \/ Owner(r) \in bad \/ ~BeforeSoft(r))
+
+\* A mark stands at t's lock point: written there, and not void.
+MarkStands(t) == Marking /\ t \in mark /\ ~MarkVoid(t)
 
 \* A recovery of t meets a mark: one is written for t's named point and the
 \* agreement's commitment, whether or not t's lock is recorded, so a
@@ -541,14 +606,39 @@ CompleteOK(t) ==
     /\ IF OwnGrounds THEN q \in rel ELSE log[Tok(q)] = "other"
     /\ lockRec[t] \/ t \in holds[q]
 
-\* A verifier asked by q to begin a one-sided finish that takes u has u's
-\* shard write the mark: u's lock is the agreed one, not over a spent
-\* token, recorded or shown by q, and u's shard writes the mark (MarkGate).
-CanMark(u, q) ==
-    /\ Marking /\ u \notin mark /\ MarkGate(u)
-    /\ Owner(u) \in locked /\ Owner(u) \notin bad
+\* What a verifier asked for a mark at u's lock point checks of u's shard,
+\* and that shard of its own record: the agreement is valid (GapOK), u's
+\* lock is the agreed one, recorded or shown by q, the party that asks, and
+\* u's shard writes the mark (MarkGate), which it doesn't at a point a
+\* spend to elsewhere is recorded from.
+MarkPoint(u, q) ==
+    /\ Marking /\ u \notin mark /\ MarkGate(u) /\ GapOK
+    /\ Owner(u) \in locked
     /\ FieldsChecked => Owner(u) \notin malformed
     /\ lockRec[u] \/ u \in holds[q]
+
+\* What the verifier checks first, of the releaser's lock point, the
+\* counterparty token's, which the mark at u names: the releaser's own lock
+\* is recorded there by its cut-off and is its commitment under the
+\* agreement, and its release is recorded, or would record under the
+\* ordinary claim rule: nothing else recorded from that lock point, the
+\* token's own soft-expiry deadline not started, from which a mark would
+\* be void at once, and no bar standing. So the party a mark is written
+\* for is itself held: its token leaves its recorded lock only by its
+\* release, by a timeout, or by its own recovery, from the deadline at
+\* which the mark is void. (Sanity: under "recorded" any lock recorded
+\* there counts, a malformed one included, and under "any" the verifier
+\* checks nothing of that point.)
+ReleaserHeld(u) ==
+    LET r == OtherTok(u) IN
+    \/ MarkAsker = "any"
+    \/ /\ IF MarkAsker = "commit" THEN Commit(r) ELSE lockRec[r]
+       /\ \/ log[r] = "other"
+          \/ log[r] = "none" /\ BeforeSoft(r) /\ ~Barred(r)
+
+\* A verifier asked by q for a mark at u's lock point has u's shard write
+\* it.
+CanMark(u, q) == MarkPoint(u, q) /\ ReleaserHeld(u)
 
 \* What a verifier needs of u's shard before it records a release for a
 \* one-sided finish that takes u: the mark written at u's lock point.
@@ -566,8 +656,9 @@ FinishOpen(u) == FinishGate(u) \/ MarkGate(u)
 \* counterparty's token is unsettled, and either p's own claim is still
 \* recordable, from its wallet or, under BackupRelease, from its backup,
 \* against a lock not over a spent token, and the verifier's first write,
-\* the mark, or with the mark written the release, can be made; or p's own
-\* claim is recorded, by the counterparty, no mark stands at the
+\* the mark, or with the mark written the release, can be made, p's own
+\* lock recorded first if it isn't yet, which a recordable claim allows;
+\* or p's own claim is recorded, by the counterparty, no mark stands at the
 \* counterparty's lock point, and the counterparty's token can complete to
 \* p, from p's wallet or, once p's wallet is lost, from its backup.
 FinishPending(p) ==
@@ -575,7 +666,7 @@ FinishPending(p) ==
     /\ Honest(p) /\ p \in rel /\ p \notin visit /\ log[u] = "none"
     /\ \/ /\ ClaimGate(Tok(p)) /\ Other(p) \notin bad
           /\ Active(p) \/ BackupRelease
-          /\ FinishGate(u) \/ (MarkFirst /\ CanMark(u, p))
+          /\ FinishGate(u) \/ (MarkFirst /\ MarkPoint(u, p))
        \/ log[Tok(p)] = "other" /\ u \notin mark /\ CompleteOK(u)
 
 \* Under PartiesSync an honest party whose wallet isn't lost records its own
@@ -585,9 +676,10 @@ FinishPending(p) ==
 \* such a lock or claim unrecorded while it can still be recorded. (A lock
 \* over a spent token, which can never be recorded, doesn't hold the epoch
 \* back.) Under FinishBySoft an honest party that released by the expiry
-\* goes to a verifier by the second regular update after its release: the
-\* epoch doesn't move past it while that party can finish the exchange and
-\* its verifier hasn't made the first write of a one-sided finish, or,
+\* has its verifier's first write made by the second regular update after
+\* its release: the epoch doesn't move past it while that party can finish
+\* the exchange and its verifier hasn't made the first write of a
+\* one-sided finish, its own lock recorded first if need be, or,
 \* its release recorded by the counterparty with no mark at the
 \* counterparty's lock point, hasn't recorded the completion; a lost
 \* releaser, restoring from its backup, does so before
@@ -641,11 +733,13 @@ Lose(p) ==
 
 \* p locks its token, dated by a seen root at least G epochs before the
 \* agreement's expiry: an honest party's own newest learned epoch, or for a
-\* dishonest one any date its counterparty accepts. Only a dishonest party
-\* locks a token already spent, or, under Malformed, under a tag that
-\* doesn't match the agreement.
+\* dishonest one any date its counterparty accepts. An honest party locks
+\* only under a valid agreement (GapOK). Only a dishonest party locks a
+\* token already spent, or, under Malformed, under a tag that doesn't
+\* match the agreement.
 Lock(p, kind) ==
     /\ Active(p) /\ p \notin locked
+    /\ Honest(p) => GapOK
     /\ IF Honest(p) THEN \E v \in Views : v + G <= Expiry
                      ELSE \E v \in Views : \E d \in Dates(v) : d + G <= Expiry
     /\ kind # "sound" => p \in Dishonest
@@ -663,10 +757,14 @@ SendLock(p) ==
 
 \* t's lock is recorded in t's shard, through a verifier, until the cut-off,
 \* by its owner, which always holds it, by the counterparty if it holds it,
-\* or by t's onward payee, which carries it.
+\* or by t's onward payee, which carries it. A releaser that lost its
+\* wallet has it recorded from its backup, under BackupRelease, by the
+\* verifier it gives its release, which asks for no mark before the
+\* releaser's own lock is recorded.
 RecordLock(t) ==
     /\ LockRecordable(t)
     /\ \/ Active(Owner(t))
+       \/ Owner(t) \in rel /\ BackupRelease
        \/ Active(Other(Owner(t))) /\ t \in holds[Other(Owner(t))]
        \/ t \in onward
     /\ lockRec' = [lockRec EXCEPT ![t] = TRUE]
@@ -723,14 +821,17 @@ RecordClaim(t) ==
     /\ UNCHANGED <<visit, mark, now, rolls, locked, bad, malformed, holds, rel, toSig, hasRel, ep, onward, syncBy, onUpd, lockUpd, relUpd, cutUpd, gone, bar, relLate>>
 
 \* A verifier begins an honest releaser's one-sided finish that takes u:
-\* given q's release, not recorded yet, it reads u's shard, and unless u's
-\* lock isn't the agreed one, is over a spent token, is neither recorded
-\* nor shown, something else is recorded from u's point, or u's soft-expiry
-\* deadline has started there, it has u's shard write the completion mark
-\* at u's lock point, naming q's lock point. This is the first of its three
-\* writes; it doesn't check q's own claim first, which the second may
-\* refuse. (Sanity: under "after" the mark is its second write, made once
-\* the release is recorded.)
+\* given q's release, not recorded yet, it checks q's own lock point
+\* first, and asks for no mark unless q's lock is recorded there by its
+\* cut-off, not barred, and q's token's own soft-expiry deadline hasn't
+\* started there (ReleaserHeld); it then reads u's shard, and unless u's
+\* lock isn't the agreed one, is neither recorded nor shown, something
+\* else is recorded from u's point, a spend to elsewhere included, or u's
+\* soft-expiry deadline has started there, it has u's shard write the
+\* completion mark at u's lock point, naming q's lock point. This is the
+\* first of its three writes; the second, q's release, is still refused
+\* if q's claim can't record by then. (Sanity: under "after" the mark is
+\* its second write, made once the release is recorded.)
 MarkFinish(u) ==
     LET q == Other(Owner(u)) IN
     /\ Honest(q) /\ q \in rel /\ (Active(q) \/ BackupRelease)
@@ -741,15 +842,19 @@ MarkFinish(u) ==
     /\ UNCHANGED <<now, rolls, locked, bad, malformed, holds, rel, toSig, hasRel, lockRec, log, ep, onward, syncBy, onUpd, lockUpd, relUpd, cutUpd, gone, bar, relLate>>
 
 \* A dishonest party has a verifier write a mark at u's lock point: anyone
-\* with the agreement and u's lock entry may ask, with or without a
-\* release that follows, at its own lock point or the counterparty's. The
-\* verifier checks the lock it is shown against the agreement, and u's
-\* shard writes the mark on its own condition (MarkGate). (Sanity: under
-\* "after", only once the release is recorded.)
+\* with the agreement and u's lock, the entry in hand or the lock
+\* recorded, may ask, with or without a release that follows, at its own
+\* lock point or the counterparty's, on the conditions an honest
+\* releaser's verifier asks on (CanMark): the verifier checks the
+\* releaser's lock point, the counterparty token's, first, and the lock at
+\* u against the agreement, and u's shard writes the mark on its own
+\* condition (MarkGate), so not at a point a spend is recorded from. A
+\* mark may also be asked for once the release is recorded at the
+\* releaser's lock point, where the page's verifier, with the completion
+\* to record at once, has no need of one. (Sanity: under "after", only
+\* once the release is recorded.)
 MarkAsk(u) ==
-    /\ Marking /\ u \notin mark /\ MarkGate(u)
-    /\ \E d \in Dishonest : u \in holds[d]
-    /\ FieldsChecked => Owner(u) \notin malformed
+    /\ \E d \in Dishonest : CanMark(u, d)
     /\ MarkFirst \/ log[OtherTok(u)] = "other"
     /\ mark' = mark \cup {u}
     /\ UNCHANGED <<visit, now, rolls, locked, bad, malformed, holds, rel, toSig, hasRel, lockRec, log, ep, onward, syncBy, onUpd, lockUpd, relUpd, cutUpd, gone, bar, relLate>>
@@ -851,6 +956,7 @@ Complete(t) ==
 \* every payout passes it.)
 TimeoutGrounds(t) ==
     /\ log[t] = "none" /\ Owner(t) \in locked /\ Owner(t) \notin bad /\ Active(Owner(t))
+    /\ InRedemption(t)
     /\ FieldsChecked => Owner(t) \notin malformed
     /\ (Honest(Owner(t)) /\ Owner(t) \in rel)
            => (~ClaimGate(t) \/ Other(Owner(t)) \in bad \/ ~FinishOpen(OtherTok(t)))
@@ -886,7 +992,7 @@ BarTimeout(t) ==
 \* verifier wrote on the timeout's grounds; otherwise on the grounds
 \* themselves, read in the same step.
 RecordTimeout(t) ==
-    /\ log[t] = "none"
+    /\ log[t] = "none" /\ InRedemption(t)
     /\ IF BarsFirst THEN OtherTok(t) \in bar ELSE TimeoutGrounds(t)
     /\ log' = [log EXCEPT ![t] = "swap"]
     /\ IF BarsFirst THEN UNCHANGED toSig ELSE Present(t)
@@ -910,6 +1016,7 @@ BarAfter(t) ==
 MisstatedTimeout(t) ==
     /\ OwnerNamesCommitment /\ ~Honest(Owner(t))
     /\ log[t] = "none" /\ Owner(t) \in locked /\ Owner(t) \notin bad /\ Active(Owner(t))
+    /\ InRedemption(t)
     /\ PastCutOff(OtherTok(t))
     /\ log' = [log EXCEPT ![t] = "swap"]
     /\ UNCHANGED <<visit, mark, now, rolls, locked, bad, malformed, holds, rel, toSig, hasRel, lockRec, ep, onward, syncBy, onUpd, lockUpd, relUpd, cutUpd, gone, bar, relLate>>
@@ -917,10 +1024,10 @@ MisstatedTimeout(t) ==
 \* t's timeout, any step.
 Timeout(t) == BarTimeout(t) \/ RecordTimeout(t) \/ MisstatedTimeout(t)
 
-\* From t's soft-expiry deadline in its shard, the recovery wallet of t's
-\* owner recovers t, one hop to the recovery wallet, if no claim of t is
-\* recorded by then: from the lock point if t's lock is recorded, or else
-\* from the point before it. It needs no agreement, and carries every tag
+\* From t's soft-expiry deadline in its shard, and until t's redemption
+\* period ends there, the recovery wallet of t's owner recovers t, one hop
+\* to the recovery wallet, if no claim of t is recorded by then: from the
+\* lock point if t's lock is recorded, or else from the point before it. It needs no agreement, and carries every tag
 \* but the joint tag (tags aren't modelled). From that deadline no claim of
 \* t by release records (BeforeSoft). A timeout recorded before the
 \* deadline, or a bar at t's lock point, doesn't stop it. A recovery that
@@ -935,14 +1042,31 @@ Timeout(t) == BarTimeout(t) \/ RecordTimeout(t) \/ MisstatedTimeout(t)
 Recover(t) ==
     /\ RecoverFromLock
     /\ Owner(t) \in locked /\ Owner(t) \notin bad
-    /\ ep[t] >= Soft(t) /\ log[t] = "none"
+    /\ ep[t] >= Soft(t) /\ InRedemption(t) /\ log[t] = "none"
     /\ MarkMet(t) => MarkVoid(t)
     /\ log' = [log EXCEPT ![t] = "rec"]
     /\ UNCHANGED <<visit, mark, now, rolls, locked, bad, malformed, holds, rel, toSig, hasRel, lockRec, ep, onward, syncBy, onUpd, lockUpd, relUpd, cutUpd, gone, bar, relLate>>
 
+\* A dishonest party spends its token elsewhere from the point its lock
+\* extends, the entry recorded there as the first from that point: at any
+\* time while its lock is unrecorded and nothing else is recorded from the
+\* point. From then the lock is one over a spent token, and never records.
+\* Under MarkReserves a mark standing at the point reserves it: the shard
+\* records from it only the agreed lock and what may follow that lock, and
+\* refuses the spend, which is evidence against its signer beside the
+\* lock. (A lock recorded is the first entry from its point, so no spend
+\* records after it, mark or no mark.)
+Spend(p) ==
+    LET t == Tok(p) IN
+    /\ p \in Dishonest /\ p \in locked /\ p \notin bad
+    /\ ~lockRec[t] /\ log[t] = "none"
+    /\ MarkReserves => ~MarkStands(t)
+    /\ bad' = bad \cup {p}
+    /\ UNCHANGED <<visit, mark, now, rolls, locked, malformed, holds, rel, toSig, hasRel, lockRec, log, ep, onward, syncBy, onUpd, lockUpd, relUpd, cutUpd, gone, bar, relLate>>
+
 Next ==
     \/ Tick \/ Roll
-    \/ \E p \in P : Lose(p) \/ SendLock(p) \/ Release(p) \/ SendRel(p) \/ \E k \in LockKinds : Lock(p, k)
+    \/ \E p \in P : Lose(p) \/ SendLock(p) \/ Release(p) \/ SendRel(p) \/ Spend(p) \/ \E k \in LockKinds : Lock(p, k)
     \/ \E t \in Toks :
          \/ StartEpoch(t) \/ RecordLock(t) \/ RecordClaim(t) \/ RecordOwn(t)
          \/ MarkFinish(t) \/ MarkAsk(t)
@@ -970,9 +1094,9 @@ Spec == Init /\ [][Next]_vars
 \* timeout); on a verifier checking the counterparty's lock against the
 \* agreement and finding it by the commitment the agreement fixes (expected
 \* to FAIL with FieldsChecked = FALSE or OwnerNamesCommitment); on the
-\* honest party going to a verifier within one regular interval of its
-\* release, and a lost releaser restoring from its backup before the
-\* earlier soft-expiry deadline (FinishBySoft; expected to FAIL without it
+\* honest party's verifier making its first write within one regular
+\* interval of the release, and a lost releaser's, restoring from its
+\* backup, before the earlier soft-expiry deadline (FinishBySoft; expected to FAIL without it
 \* beside a lost party, and beside a lost releaser whose backup doesn't
 \* hold its release); on each soft-expiry deadline falling far enough after
 \* the expiry for that interval (expected to FAIL with it one epoch after
@@ -984,10 +1108,22 @@ Spec == Init /\ [][Next]_vars
 \* at a recorded lock, and with a mark void whenever no release is recorded
 \* yet). It doesn't rest on the honest party recording the counterparty's
 \* lock by the expiry (OtherSync): one that doesn't may lose the exchange
-\* (ReleaseCompletes), keeping its own token's timeout.
+\* (ReleaseCompletes), keeping its own token's timeout. And an honest
+\* party whose release was recorded through its own verifier, for a
+\* one-sided finish, or never left its hands for the counterparty's, never
+\* has its token gone to a counterparty whose own token was spent
+\* elsewhere: the verifier asks for the mark only while no spend is
+\* recorded from the counterparty's named point, and the mark reserves
+\* that point from then on (expected to FAIL with a mark that doesn't
+\* reserve its point: the counterparty spends its token between the
+\* verifier's release and its completion). A release the party handed
+\* over, which the counterparty records against a lock never recorded, is
+\* NoDoubleSpendLoss's case, the risk of any offline payment.
 Fair ==
     \A p \in P : Honest(p) =>
-        ~(log[Tok(p)] = "other" /\ log[Tok(Other(p))] \in {"swap", "rec", "self"})
+        /\ ~(log[Tok(p)] = "other" /\ log[Tok(Other(p))] \in {"swap", "rec", "self"})
+        /\ ~(/\ log[Tok(p)] = "other" /\ Other(p) \in bad
+             /\ p \notin hasRel[Other(p)] \/ p \in visit)
 
 \* An honest party never gives its token against a lock over a spent token:
 \* holds while it releases only once the other's commitment is recorded
@@ -1157,12 +1293,15 @@ LockHolderCanSettle ==
 \* LateTimeout = FALSE, and with LateRelease = FALSE: both commitments
 \* recorded and the expiry past, a party that hasn't released can neither
 \* time out, release nor claim, and waits for its token's soft-expiry
-\* deadline.
+\* deadline. Stated while the token's redemption period hasn't ended at
+\* its shard: after it nothing is left to exit with, and a recovery that
+\* waited on a mark until then is MarkWithinRedemption's case.
 NotStuck ==
     \A p \in P :
         LET t == Tok(p)
             u == Tok(Other(p)) IN
         (/\ Honest(p) /\ Active(p) /\ p \in locked /\ log[t] = "none"
+         /\ InRedemption(t)
          /\ \A w \in Toks : PastCutOff(w))
             => \/ ENABLED Timeout(t)
                \/ log[u] = "other"
@@ -1189,7 +1328,7 @@ CanComplete ==
             => ENABLED Complete(u)
 
 \* A locked token whose owner's wallet is lost has an exit: from its
-\* soft-expiry deadline it is settled (claimed, or timed out before the
+\* soft-expiry deadline until its redemption period ends it is settled (claimed, or timed out before the
 \* loss), or its owner's recovery wallet can recover it, or, a mark at its
 \* lock point, it completes to the releaser, whose release is recorded, or
 \* its recovery waits on the releaser's lock point, nothing recorded there
@@ -1200,7 +1339,7 @@ LostOwnerHasExit ==
     \A p \in gone :
         LET t == Tok(p)
             u == Tok(Other(p)) IN
-        (p \in locked /\ ~BeforeSoft(t))
+        (p \in locked /\ ~BeforeSoft(t) /\ InRedemption(t))
             => \/ log[t] # "none"
                \/ ENABLED Recover(t)
                \/ ENABLED Complete(t)
@@ -1208,8 +1347,8 @@ LostOwnerHasExit ==
 
 \* A mark never leaves a token stuck: once both tokens' soft-expiry
 \* deadlines have started at their shards, a locked token still unsettled,
-\* its lock not over a spent token, is recovered by its owner's recovery
-\* wallet, or, the release recorded at the releaser's lock point, completes
+\* its lock not over a spent token and its redemption period not ended, is
+\* recovered by its owner's recovery wallet, or, the release recorded at the releaser's lock point, completes
 \* to the releaser; nothing else is left to wait for. The completion
 \* needs the token's lock, recorded or in the releaser's hands: a party
 \* that has a mark written at its own lock point and gives no one its lock
@@ -1221,6 +1360,7 @@ MarkedHasExit ==
     \A t \in Toks :
         (/\ Owner(t) \in locked /\ Owner(t) \notin bad /\ log[t] = "none"
          /\ lockRec[t] \/ t \in holds[Other(Owner(t))]
+         /\ InRedemption(t)
          /\ \A w \in Toks : ~BeforeSoft(w))
             => (ENABLED Recover(t) \/ ENABLED Complete(t))
 
@@ -1229,14 +1369,65 @@ MarkedHasExit ==
 \* deadline: from a token's own deadline, with no release recorded at the
 \* counterparty token's lock point, its owner's recovery wallet recovers it
 \* as soon as anything else is recorded there or the counterparty token's
-\* deadline has started at its shard.
+\* deadline has started at its shard, while its own redemption period
+\* lasts.
 MarkDelayBounded ==
     \A t \in Toks :
         LET u == OtherTok(t) IN
         (/\ Owner(t) \in locked /\ Owner(t) \notin bad /\ log[t] = "none"
-         /\ ~BeforeSoft(t) /\ log[u] # "other"
+         /\ ~BeforeSoft(t) /\ InRedemption(t) /\ log[u] # "other"
          /\ log[u] # "none" \/ ~BeforeSoft(u))
             => ENABLED Recover(t)
+
+\* No recovery still waits on a mark when its token's redemption period
+\* ends: a locked token, unsettled, whose recovery meets a mark that isn't
+\* void, with no release recorded at the releaser's lock point, is in its
+\* redemption period at its shard. What voids a mark stays so
+\* (MarkSettles), so the recovery was open before that shard started the
+\* epoch its redemption period ends in: no owner's token is left
+\* unrecovered and unclaimed at the end of its redemption period because
+\* of a mark. The wait is the gap between the two soft-expiry deadlines
+\* and one epoch of shard lag, the releaser's token's shard starting an
+\* epoch after the marked token's, and the agreement's rule keeps the
+\* releaser's token's deadline before the marked token's redemption period
+\* ends (GapOK). Expected to FAIL with RedeemRule = FALSE and a deadline
+\* in the very epoch the other token's redemption period ends.
+MarkWithinRedemption ==
+    \A t \in Toks :
+        (/\ Owner(t) \in locked /\ Owner(t) \notin bad /\ log[t] = "none"
+         /\ MarkMet(t) /\ ~MarkVoid(t) /\ ~ReleaseAt(t))
+            => InRedemption(t)
+
+\* The party a mark was written for is itself held while the mark stands
+\* at the counterparty's lock point, that token unsettled: its own lock is
+\* recorded by its cut-off and is its commitment under the agreement, and
+\* its token is at that lock, or released. Expected to FAIL with a mark
+\* written for any releaser, one that never locked or never recorded its
+\* lock included, and for one whose recorded lock is malformed.
+MarkerHeld ==
+    \A u \in Toks :
+        LET r == OtherTok(u) IN
+        (MarkStands(u) /\ log[u] = "none")
+            => /\ Commit(r) /\ Owner(r) \notin bad
+               /\ log[r] \in {"none", "other"}
+
+\* While a mark stands at the counterparty's lock point, that token
+\* unsettled, the token of the party it was written for moves from its
+\* lock point only to the counterparty, by its release, or to the swap
+\* service, by a timeout, whose grounds are the counterparty's lock not
+\* being its commitment by its shard's cut-off, the mark written at a
+\* lock never recorded; a timeout voids the mark, as that token's own
+\* soft-expiry deadline does once it has started with no release
+\* recorded. It is never spent elsewhere, nor claimed to its owner's own
+\* ticket. Expected to FAIL with a mark written for a releaser whose lock
+\* isn't recorded, which spends its token elsewhere, and for one whose
+\* recorded lock is malformed, which claims it where its own tag says.
+MarkerMoves ==
+    [][\A u \in Toks :
+          LET r == OtherTok(u) IN
+          (MarkStands(u) /\ log[u] = "none" /\ log[r] = "none") =>
+              /\ log'[r] \in {"none", "other", "swap"}
+              /\ Owner(r) \in bad' <=> Owner(r) \in bad]_vars
 
 \* What a recovery that meets a mark finds at the releaser's lock point
 \* never changes while the marked token is unsettled: once the mark is
@@ -1297,5 +1488,37 @@ NeverSlowRelease ==
 NeverSlowCompletion ==
     [][\A t \in Toks : ~(/\ Complete(t) /\ Other(Owner(t)) \in visit
                          /\ ~BeforeSoft(t) /\ now >= Soft(OtherTok(t)) + 2)]_vars
+
+\* Reachability, expected to FAIL: a dishonest party's spend from its named
+\* point is recorded while an honest releaser's verifier would still have
+\* had the mark written there; after it the shard writes no mark, the
+\* verifier refuses the one-sided finish and records no release.
+NeverSpendBeforeMark ==
+    [][\A p \in P : ~(Spend(p) /\ ENABLED MarkFinish(Tok(p)))]_vars
+
+\* Reachability, expected to FAIL: a dishonest party's token times out
+\* while a mark written for it stands at the counterparty's lock point.
+NeverMarkerTimeout ==
+    [][\A t \in Toks : ~(/\ RecordTimeout(t) /\ Owner(t) \in Dishonest
+                         /\ MarkStands(OtherTok(t)))]_vars
+
+\* Reachability, expected to FAIL: a recovery still waits on a mark, the
+\* releaser's token's soft-expiry deadline not started at its shard, when
+\* the network is in the last epoch before the marked token's redemption
+\* period ends: the recovery opens only within that epoch.
+NeverWaitsToLastEpoch ==
+    ~(\E t \in mark : /\ Owner(t) \in locked /\ Owner(t) \notin bad /\ log[t] = "none"
+                      /\ ~BeforeSoft(t) /\ MarkMet(t) /\ ~MarkVoid(t) /\ ~ReleaseAt(t)
+                      /\ now + 1 >= Redeem(t))
+
+\* Reachability, expected to FAIL: the completion of a one-sided finish
+\* records, under its mark, once its token's redemption period has ended
+\* at its shard, the release recorded before the releaser's token's own
+\* soft-expiry deadline: nothing holds the epoch between a verifier's
+\* writes, and the mark keeps the token from its owner's recovery, not
+\* from the end of its redemption period.
+NeverRedeemedCompletion ==
+    [][\A t \in Toks : ~(/\ Complete(t) /\ Other(Owner(t)) \in visit
+                         /\ ~InRedemption(t))]_vars
 
 =============================================================================
