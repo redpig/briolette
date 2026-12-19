@@ -27,10 +27,6 @@
  * Ways a token leaves the ticket:
  *   Spend     a payment dated by expiry, under the token's transfer key.
  *   Leftover  a move to the swap service after expiry, under the same key.
- *             An entry to the swap service obeys the ticket's maximum per
- *             entry per payout token, not as a whole, so a token above it
- *             (Big) moves as a leftover too, paid out in payout tokens each
- *             within it (CapPerPayout).
  *   Recover   a recovery wallet the ticket names moves a token to the swap
  *             service with a fresh recovery ticket, from the token's
  *             soft-expiry deadline: any token of a lost device's ticket, or,
@@ -51,12 +47,19 @@
  *             holder, stranded or not. So for a token whose tag names a
  *             schema that forbids recovery, as for any token, only payees
  *             that sync are protected. A recovery displaces only a payment
- *             whose payee didn't sync, which is no one's double spend. A
- *             recovery entry obeys the old ticket's policy as if that
- *             ticket had signed it; of that policy the model has the
- *             maximum per entry: a token above it (Big) is recovered by one
- *             entry that splits it into children each within it
- *             (SplitRecovery).
+ *             whose payee didn't sync, which is no one's double spend.
+ * A leftover and a recovery are the ticket's exits: each moves its token
+ * whole to the swap service, which pays it out. A recovery entry obeys the
+ * old ticket's policy as if that ticket had signed it; of that policy the
+ * model has the maximum per entry and the return destination. The maximum
+ * per entry bounds what one signature sends to anyone but the return
+ * destination. A ticket that names a return destination (ReturnDest) has
+ * every exit paid out to it, whole, whoever signs the exit, so a token above
+ * the maximum (Big) leaves whole, and no payout is capped or split. A
+ * ticket with a maximum per entry always names one, so its leftovers always
+ * have an exit (CappedHasExit) and no exit carries more than the maximum
+ * anywhere else (MaxBounds). A ticket that names none has each exit paid out
+ * under the entry's own payout tag, wherever its signer chose.
  * A key that signs twice is evidence. On a ticket under a schema with
  * genuine hardware (SchemaTicket, ~BrokenHW), no key signs twice.
  *
@@ -73,10 +76,11 @@
  * will (Relay). Sanity variants: RefuseAtDeadline = FALSE, payees refuse
  * only a deadline strictly before their sync deadline; RuleCapped = FALSE,
  * payees test the soft-expiry deadline without the token expiry's cap;
- * SplitRecovery = FALSE, a recovery entry moves a token whole, so a token
- * above the old ticket's maximum per entry can't be recovered;
- * CapPerPayout = FALSE, the maximum per entry caps an entry to the swap
- * service as a whole, so a token above it can't move as a leftover.
+ * ReturnDest = FALSE with a token above the maximum per entry, a ticket
+ * with a maximum that names no return destination: the maximum caps its
+ * exits, which pay where their signer chose, so that token can't leave
+ * (CapExits), or it doesn't, and an exit carries more than the maximum
+ * there (CapExits = FALSE).
  *
  * Epochs are sequence numbers. The clerk advances the epoch, now, by one at
  * each regular update (Tick), and early on new evidence of a double spend
@@ -107,9 +111,9 @@
  * "dishonest" signs anything its hardware lets it, and may claim recovery
  * as if its device were lost, through any of its recovery wallets.
  *
- * One epoch count for the network; partitions and the swap service's payout
- * aren't modelled: a payout token within the maximum per entry is taken to
- * exist, as the pool's denominations go down to the smallest unit.
+ * One epoch count for the network; partitions aren't modelled, and of the
+ * swap service's payout only where it goes: the key it lands on at the
+ * return destination isn't modelled.
  *)
 EXTENDS Naturals, FiniteSets
 
@@ -137,9 +141,9 @@ CONSTANTS
     MaxTime,         \* Bound on time
     TokenExpiry,     \* The tokens' own expiry; it caps their soft-expiry deadline
     RuleCapped,      \* Whether payees test the soft-expiry deadline with that cap
-    Big,             \* Tokens whose amount exceeds the old ticket's maximum per entry
-    SplitRecovery,   \* Whether a recovery entry may split a token into children each within it
-    CapPerPayout     \* Whether an entry to the swap service is capped per payout token, not as a whole
+    Big,             \* Tokens whose amount exceeds the ticket's maximum per entry
+    ReturnDest,      \* Whether the ticket names a return destination, which its exits pay, whole
+    CapExits         \* Whether the maximum per entry caps an exit that pays anywhere but a return destination
 
 ASSUME Stranded \subseteq Toks
 ASSUME Big \subseteq Toks
@@ -155,8 +159,10 @@ VARIABLES
     spends,     \* Payments: set of [o, te, syncs, upd], te the payee's sync deadline, upd
                 \* the regular updates since it was paid, counted up to two (HasInterval)
     recorded,   \* Tokens whose payment is recorded
-    moved,      \* Moves to the swap service: set of [o, how, by], how in {"leftover", "recovery"},
-                \* by the recovery wallet in Wallets, or "holder" for a leftover
+    moved,      \* Moves to the swap service: set of [o, how, by, to], how in {"leftover", "recovery"},
+                \* by the recovery wallet in Wallets, or "holder" for a leftover, to where the
+                \* swap service pays it out: "return", the ticket's return destination, or
+                \* "tag", the entry's own payout tag
     relays,     \* Later payees of unrecorded payments: set of [o, te, upd], as in spends
     lost        \* Whether the holder's device is lost
 
@@ -173,6 +179,16 @@ HasRecord == HolderKind # "dishonest" /\ ~lost
 Enforced == SchemaTicket /\ ~BrokenHW
 \* The holder may make o's transfer key sign again: only if nobody stops it.
 MaySignAgain(o) == ~HasRecord /\ ~Enforced
+
+\* Where an exit, a leftover or a recovery entry, is paid out: the ticket's
+\* return destination if it names one, and otherwise the entry's own payout
+\* tag, which its signer chose.
+ExitTo == IF ReturnDest THEN "return" ELSE "tag"
+
+\* The ticket's policy allows o's exit: one paid out to the return
+\* destination moves any token whole; one paid out anywhere else is held to
+\* the maximum per entry.
+ExitAllowed(o) == ReturnDest \/ (o \in Big => ~CapExits)
 
 \* The tokens' soft-expiry deadline, capped by their token expiry; recovery
 \* opens at it. Under RuleCapped = FALSE payees test only the uncapped one.
@@ -311,18 +327,17 @@ LoseDevice ==
     /\ UNCHANGED <<now, rolls, spends, recorded, moved, relays>>
 
 \* After expiry, until RecordEnd, the holder moves a leftover to the swap
-\* service under the same transfer key as any payment of it. The entry obeys
-\* the ticket's maximum per entry per payout token, so a token above it
-\* moves whole, paid out in payout tokens each within it. A stranded token
-\* leaves by Recover instead.
+\* service under the same transfer key as any payment of it, whole, paid
+\* out to the ticket's return destination if it names one (ExitAllowed). A
+\* stranded token leaves by Recover instead.
 Leftover(o) ==
     /\ now > Expiry /\ now <= RecordEnd
     /\ ~lost
     /\ o \notin Stranded
-    /\ o \in Big => CapPerPayout
+    /\ ExitAllowed(o)
     /\ o \notin Gone
     /\ o \in Paid => MaySignAgain(o)
-    /\ moved' = moved \cup {[o |-> o, how |-> "leftover", by |-> "holder"]}
+    /\ moved' = moved \cup {[o |-> o, how |-> "leftover", by |-> "holder", to |-> ExitTo]}
     /\ UNCHANGED <<now, rolls, spends, recorded, relays, lost>>
 
 \* From the soft-expiry deadline, until RecordEnd, recovery wallet w moves
@@ -334,17 +349,17 @@ Leftover(o) ==
 \* moves any token unless its tag names a schema that doesn't allow
 \* recovery. With the record, the holder's own recovery wallet moves a
 \* stranded token the holder never paid out, whatever the schema. The entry
-\* obeys the old ticket's maximum per entry: a token above it moves only
-\* split into children each within it, all to the recovery wallet's
-\* destination.
+\* obeys the old ticket's policy: it moves the token whole, paid out to the
+\* old ticket's return destination if it names one, whichever recovery
+\* wallet signs (ExitAllowed).
 Recover(o, w) ==
     /\ now >= SoftDeadline /\ now <= RecordEnd
     /\ \/ w = "own" /\ ~HasRecord
        \/ w = "own" /\ HasRecord /\ o \in Stranded /\ o \notin Paid
        \/ w = "other" /\ ~HasRecord /\ (Tagged => SchemaRecovery)
-    /\ o \in Big => SplitRecovery
+    /\ ExitAllowed(o)
     /\ o \notin Gone
-    /\ moved' = moved \cup {[o |-> o, how |-> "recovery", by |-> w]}
+    /\ moved' = moved \cup {[o |-> o, how |-> "recovery", by |-> w, to |-> ExitTo]}
     /\ UNCHANGED <<now, rolls, spends, recorded, relays, lost>>
 
 Next ==
@@ -448,7 +463,8 @@ PayeeDisplacedOnlyByFault ==
 \*     and every stranded token a holder with its record never paid out,
 \*     also a token above the old ticket's maximum per entry.
 \* Expected to FAIL with RecordEnd < RedeemEnd, or with a token above the
-\* maximum per entry and SplitRecovery = FALSE or CapPerPayout = FALSE.
+\* maximum per entry on a ticket that names no return destination and whose
+\* maximum caps its exits.
 NoLossBeforeRedeemEnd ==
     now <= RedeemEnd =>
         /\ \A s \in spends : s.o \notin Gone => ENABLED Record(s)
@@ -466,6 +482,31 @@ NoLossBeforeRedeemEnd ==
 StrandedHasExit ==
     \A o \in Stranded \ (Paid \cup Gone) :
         (HasRecord /\ now >= SoftDeadline /\ now <= RedeemEnd) => ENABLED Recover(o, "own")
+
+\* A capped ticket's leftovers always have an exit. Until RedeemEnd, every
+\* token above the ticket's maximum per entry, not yet moved or recorded,
+\* can leave whole: after expiry, as a leftover, if a holder with its record
+\* never paid it out and it isn't stranded; and from the soft-expiry
+\* deadline, by a recovery wallet, if the holder's device is lost or the
+\* token is stranded and never paid out. Expected to FAIL on a ticket with a
+\* maximum per entry that names no return destination, whose maximum caps
+\* its exits.
+CappedHasExit ==
+    \A o \in Big \ Gone :
+        now <= RedeemEnd =>
+            /\ (HasRecord /\ now > Expiry /\ o \notin Stranded \cup Paid) => ENABLED Leftover(o)
+            /\ (/\ now >= SoftDeadline
+                /\ \/ lost
+                   \/ HasRecord /\ o \in Stranded \ Paid) =>
+                   ENABLED (\E w \in Wallets : Recover(o, w))
+
+\* The maximum per entry bounds what one signature sends to anyone but the
+\* return destination: no exit carries a token above it anywhere else,
+\* whoever signs, a dishonest holder or a recovery wallet included. Expected
+\* to FAIL on a ticket with a maximum per entry that names no return
+\* destination, whose maximum doesn't cap its exits.
+MaxBounds ==
+    \A m \in moved : m.o \in Big => m.to = "return"
 
 \* Every payment leaves its payee, and every later payee in an offline chain,
 \* at least one whole regular interval to sync: by the time the epoch

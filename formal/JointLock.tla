@@ -110,23 +110,31 @@
  *
  * An honest party records its own lock (PartiesSync) and the counterparty's
  * lock it holds (OtherSync) by the expiry. It releases while its token is
- * unsettled, at the exchange, by the expiry in its own newest learned
- * epoch, once it holds both locks and has checked the counterparty's
+ * unsettled, once it holds both locks and has checked the counterparty's
  * against the agreement, or sees the counterparty's commitment recorded,
- * asking a verifier, which checks it against the agreement, even before the
- * other's lock is recorded; its claim then records on its own lock alone,
- * so a release against a lock over a spent token loses its token to a
- * double spend, with evidence against the locker. Under CheckLock it
+ * asking a verifier, which checks it against the agreement. Offline, at the
+ * exchange, it releases only while its own newest learned epoch is at least
+ * the tolerated lag, PayeeLag, before the expiry (ByOwnExpiry): a wallet
+ * sees no other clock, and its newest learned epoch may be that far behind
+ * the network's. Online, it also releases after the expiry, once a verifier
+ * finds both commitments recorded by the cut-off, while at least
+ * ReleaseRoom epochs remain before the soft-expiry deadline (LateRelease,
+ * OnlineRelease), and finishes in that visit, before the epoch before that
+ * deadline passes. A release made before the other's lock is recorded
+ * records on its own lock alone, so a release against a lock over a spent
+ * token loses its token to a double spend, with evidence against the
+ * locker. Under CheckLock it
  * releases, and pays on, only once the counterparty's commitment is
  * recorded, which guards it (NoDoubleSpendLoss) and its onward payees
  * (OnwardKeeps). Having released, it records its own release only to finish
  * the exchange, and only once the verifier finds the counterparty's lock
  * recorded or still recordable, and times out only when it can't finish.
- * Under FinishBySoft an honest party that released finishes what it can
- * within one whole regular interval, two regular updates, of its release:
- * it records the claims it holds, and, its own claim recorded, completes
- * the counterparty's token; a lost releaser restoring from its backup does
- * so before the soft-expiry deadline. The counterparty may pay a claimed
+ * Under FinishBySoft an honest party that released by the expiry finishes
+ * what it can within one whole regular interval, two regular updates, of
+ * its release: it records the claims it holds, and, its own claim recorded,
+ * completes the counterparty's token; a lost releaser restoring from its
+ * backup, and a party that released online after the expiry, do so before
+ * the soft-expiry deadline. The counterparty may pay a claimed
  * token on offline (Onward), carrying that token's own lock, not its own:
  * the payee's claim needs only that lock recorded by its cut-off, and once
  * the claim is recorded no timeout can bar it. The entry is dated by the
@@ -159,10 +167,12 @@
  * party or onward payee that syncs records by its deadline: the epoch
  * doesn't pass that deadline with a lock or claim it must record unrecorded
  * while it can still be recorded (Overdue). An honest party that released
- * finishes by the second regular update after its release: the epoch
- * doesn't move past it with an exchange the party can finish unfinished
- * (Overdue); nothing ties that to the soft-expiry deadline, so Fair rests
- * on the deadline's margin after the expiry. The timing rule alone keeps
+ * by the expiry finishes by the second regular update after its release:
+ * the epoch doesn't move past it with an exchange the party can finish
+ * unfinished (Overdue); nothing ties that to the soft-expiry deadline, so
+ * Fair rests on the deadline's margin after the expiry; one that released
+ * online after the expiry finishes before the epoch before the soft-expiry
+ * deadline passes, which ReleaseRoom keeps ahead. The timing rule alone keeps
  * the onward payee safe, since its deadline falls before the expiry, and a
  * lock's shard records locks until the epoch after the expiry starts there.
  * The receiving margin gives it the time to do so: its entry is dated at
@@ -174,10 +184,11 @@
  * before its sync deadline. An honest party's lock, dated by its own newest
  * learned epoch, likewise leaves it at least one whole regular interval
  * before the expiry whenever G >= 2 * (RollBudget + 1) + PayeeLag, and an
- * honest release, by the expiry in its own newest learned epoch, one before
- * the epoch before the soft-expiry deadline whenever that deadline falls at
- * least 2 * (RollBudget + 1) + PayeeLag + 1 epochs after the expiry, and
- * the cut-off, the epoch after the expiry, likewise whenever it falls at
+ * honest release by the expiry, made while the party's newest learned epoch
+ * is at least its lag before it, one before the epoch before the
+ * soft-expiry deadline whenever that deadline falls at least
+ * 2 * (RollBudget + 1) + 1 epochs after the expiry, and the cut-off, the
+ * epoch after the expiry, likewise whenever it falls at
  * least 2 * (RollBudget + 1) + 2 epochs after the expiry
  * (HasIntervalOnward, HasIntervalLock, HasIntervalFinish and
  * HasIntervalCutOff; HasInterval states all four).
@@ -223,7 +234,16 @@
  *                             counterparty's lock by a commitment the owner
  *                             supplies, so a false one finds no lock at the
  *                             counterparty's point, and the bar, written for
- *                             that commitment, bars nothing.
+ *                             that commitment, bars nothing;
+ *   LateRelease = FALSE       an honest party releases only by the expiry,
+ *                             so once both commitments are recorded and the
+ *                             expiry has passed, one that hasn't released
+ *                             waits for its token's soft-expiry deadline;
+ *   ReleaseRoom = 0           an honest party releases online however close
+ *                             the soft-expiry deadline is;
+ *   LagGuard = FALSE          an honest party releases offline by the expiry
+ *                             in its own newest learned epoch, with no
+ *                             allowance for its lag.
  *)
 EXTENDS Naturals, FiniteSets
 
@@ -255,7 +275,10 @@ CONSTANTS
     BackupRelease, \* A wallet backs up its release with the agreement, so a lost releaser presents its claim
     Malformed,   \* A dishonest party may lock under a tag whose fields don't match the agreement
     FieldsChecked, \* A verifier counts a lock as a commitment only if its fields match the agreement
-    OwnerNamesCommitment \* Sanity: a dishonest owner's timeout names the counterparty's commitment itself
+    OwnerNamesCommitment, \* Sanity: a dishonest owner's timeout names the counterparty's commitment itself
+    LateRelease,  \* An honest party also releases online after the expiry, once both commitments are recorded
+    ReleaseRoom,  \* Fewest epochs such a release leaves before the soft-expiry deadline
+    LagGuard      \* An honest party releases offline only while its newest learned epoch is PayeeLag before the expiry
 
 P == {"A", "B"}
 Toks == {"a", "b"}
@@ -287,13 +310,14 @@ VARIABLES
     onUpd,    \* onUpd[t]: regular updates since t's onward payee was paid, counted up to two
     lockUpd,  \* lockUpd[p]: regular updates since p locked, counted up to two
     relUpd,   \* relUpd[p]: regular updates since honest p released, counted up to two
+    relLate,  \* Honest parties that released online, after the expiry
     cutUpd,   \* Regular updates since the epoch after the expiry started, counted up to two
     gone,     \* Parties whose wallet is lost
     bar       \* Lock points holding a timeout's bar: u \in bar bars the claim of u's lock,
               \* pending the timeout of the counterparty's token
 
 vars == <<now, rolls, locked, bad, malformed, holds, rel, toSig, hasRel, lockRec, log, ep,
-          onward, syncBy, onUpd, lockUpd, relUpd, cutUpd, gone, bar>>
+          onward, syncBy, onUpd, lockUpd, relUpd, relLate, cutUpd, gone, bar>>
 
 \* A lock and an onward payment are possible: dated by a fresh root, G
 \* epochs before the expiry, and to a payee with a fresh view on a ticket
@@ -318,13 +342,20 @@ Init ==
     /\ lockRec = [t \in Toks |-> FALSE]
     /\ log = [t \in Toks |-> "none"] /\ ep = [t \in Toks |-> 0]
     /\ onward = {} /\ syncBy = [t \in Toks |-> 0] /\ onUpd = [t \in Toks |-> 0]
-    /\ lockUpd = [p \in P |-> 0] /\ relUpd = [p \in P |-> 0] /\ cutUpd = 0 /\ gone = {} /\ bar = {}
+    /\ lockUpd = [p \in P |-> 0] /\ relUpd = [p \in P |-> 0] /\ relLate = {}
+    /\ cutUpd = 0 /\ gone = {} /\ bar = {}
 
 Max2(a, b) == IF a >= b THEN a ELSE b
 Minus(a, b) == IF a >= b THEN a - b ELSE 0
 
 \* A party's or payee's newest learned epoch: up to PayeeLag behind now.
 Views == Minus(now, PayeeLag)..now
+
+\* An honest party may act offline against the expiry: its own newest
+\* learned epoch is at least the tolerated lag, PayeeLag, before it. Under
+\* LagGuard = FALSE, its newest learned epoch is no later than the expiry.
+ByOwnExpiry ==
+    \E v \in Views : v + (IF LagGuard THEN PayeeLag ELSE 0) <= Expiry
 
 \* The dates, seen roots, a checker whose newest learned epoch is v accepts:
 \* no more than Stale epochs older than v, and no later than now.
@@ -415,10 +446,11 @@ FinishPending(p) ==
 \* with it, by its sync deadline: the epoch doesn't pass that deadline with
 \* such a lock or claim unrecorded while it can still be recorded. (A lock
 \* over a spent token, which can never be recorded, doesn't hold the epoch
-\* back.) Under FinishBySoft an honest party that released finishes by the
-\* second regular update after its release: the epoch doesn't move past it
-\* while that party can finish the exchange and hasn't; a lost releaser,
-\* restoring from its backup, finishes before the soft-expiry deadline: the
+\* back.) Under FinishBySoft an honest party that released by the expiry
+\* finishes by the second regular update after its release: the epoch
+\* doesn't move past it while that party can finish the exchange and hasn't;
+\* a lost releaser, restoring from its backup, and a party that released
+\* online after the expiry finish before the soft-expiry deadline: the
 \* epoch doesn't pass the one before it while that releaser can finish.
 Overdue ==
     \/ PartiesSync /\ \E p \in P : Honest(p) /\ Active(p) /\ now >= Expiry /\ LockRecordable(Tok(p))
@@ -427,7 +459,8 @@ Overdue ==
     \/ PayeesSync /\ \E t \in onward : now >= syncBy[t] /\ (ClaimGate(t) \/ LockRecordable(t))
     \/ /\ FinishBySoft
        /\ \E p \in P : /\ FinishPending(p)
-                       /\ IF Active(p) THEN relUpd[p] >= 2 ELSE now + 1 >= SoftDeadline
+                       /\ IF Active(p) /\ p \notin relLate THEN relUpd[p] >= 2
+                                                           ELSE now + 1 >= SoftDeadline
 
 \* The clerk rolls no epoch forward while a shard hasn't started the current
 \* one.
@@ -441,26 +474,26 @@ Tick ==
     /\ lockUpd' = [p \in P |-> IF p \in locked /\ lockUpd[p] < 2 THEN lockUpd[p] + 1 ELSE lockUpd[p]]
     /\ relUpd' = [p \in P |-> IF p \in rel /\ Honest(p) /\ relUpd[p] < 2 THEN relUpd[p] + 1 ELSE relUpd[p]]
     /\ cutUpd' = IF now > Expiry /\ cutUpd < 2 THEN cutUpd + 1 ELSE cutUpd
-    /\ UNCHANGED <<locked, bad, malformed, holds, rel, toSig, hasRel, lockRec, log, ep, onward, syncBy, gone, bar>>
+    /\ UNCHANGED <<locked, bad, malformed, holds, rel, toSig, hasRel, lockRec, log, ep, onward, syncBy, gone, bar, relLate>>
 
 \* The next epoch, rolled early, within the roll budget.
 Roll ==
     /\ now < MaxTime /\ ~Overdue /\ AllStarted /\ rolls < RollBudget
     /\ now' = now + 1 /\ rolls' = rolls + 1
-    /\ UNCHANGED <<locked, bad, malformed, holds, rel, toSig, hasRel, lockRec, log, ep, onward, syncBy, onUpd, lockUpd, relUpd, cutUpd, gone, bar>>
+    /\ UNCHANGED <<locked, bad, malformed, holds, rel, toSig, hasRel, lockRec, log, ep, onward, syncBy, onUpd, lockUpd, relUpd, cutUpd, gone, bar, relLate>>
 
 \* The clerk's epoch update reaches t's shard, which starts the current
 \* epoch.
 StartEpoch(t) ==
     /\ ep[t] < now
     /\ ep' = [ep EXCEPT ![t] = now]
-    /\ UNCHANGED <<now, rolls, locked, bad, malformed, holds, rel, toSig, hasRel, lockRec, log, onward, syncBy, onUpd, lockUpd, relUpd, cutUpd, gone, bar>>
+    /\ UNCHANGED <<now, rolls, locked, bad, malformed, holds, rel, toSig, hasRel, lockRec, log, onward, syncBy, onUpd, lockUpd, relUpd, cutUpd, gone, bar, relLate>>
 
 \* An honest party in Lost loses its wallet.
 Lose(p) ==
     /\ p \in Lost /\ Active(p)
     /\ gone' = gone \cup {p}
-    /\ UNCHANGED <<now, rolls, locked, bad, malformed, holds, rel, toSig, hasRel, lockRec, log, ep, onward, syncBy, onUpd, lockUpd, relUpd, cutUpd, bar>>
+    /\ UNCHANGED <<now, rolls, locked, bad, malformed, holds, rel, toSig, hasRel, lockRec, log, ep, onward, syncBy, onUpd, lockUpd, relUpd, cutUpd, bar, relLate>>
 
 \* p locks its token, dated by a seen root at least G epochs before the
 \* agreement's expiry: an honest party's own newest learned epoch, or for a
@@ -477,12 +510,12 @@ Lock(p, kind) ==
     /\ bad' = IF kind = "spent" THEN bad \cup {p} ELSE bad
     /\ malformed' = IF kind = "malformed" THEN malformed \cup {p} ELSE malformed
     /\ holds' = [holds EXCEPT ![p] = @ \cup {Tok(p)}]
-    /\ UNCHANGED <<now, rolls, rel, toSig, hasRel, lockRec, log, ep, onward, syncBy, onUpd, lockUpd, relUpd, cutUpd, gone, bar>>
+    /\ UNCHANGED <<now, rolls, rel, toSig, hasRel, lockRec, log, ep, onward, syncBy, onUpd, lockUpd, relUpd, cutUpd, gone, bar, relLate>>
 
 SendLock(p) ==
     /\ Active(p) /\ p \in locked /\ Tok(p) \notin holds[Other(p)]
     /\ holds' = [holds EXCEPT ![Other(p)] = @ \cup {Tok(p)}]
-    /\ UNCHANGED <<now, rolls, locked, bad, malformed, rel, toSig, hasRel, lockRec, log, ep, onward, syncBy, onUpd, lockUpd, relUpd, cutUpd, gone, bar>>
+    /\ UNCHANGED <<now, rolls, locked, bad, malformed, rel, toSig, hasRel, lockRec, log, ep, onward, syncBy, onUpd, lockUpd, relUpd, cutUpd, gone, bar, relLate>>
 
 \* t's lock is recorded in t's shard, through a verifier, until the cut-off,
 \* by its owner, which always holds it, by the counterparty if it holds it,
@@ -493,30 +526,39 @@ RecordLock(t) ==
        \/ Active(Other(Owner(t))) /\ t \in holds[Other(Owner(t))]
        \/ t \in onward
     /\ lockRec' = [lockRec EXCEPT ![t] = TRUE]
-    /\ UNCHANGED <<now, rolls, locked, bad, malformed, holds, rel, toSig, hasRel, log, ep, onward, syncBy, onUpd, lockUpd, relUpd, cutUpd, gone, bar>>
+    /\ UNCHANGED <<now, rolls, locked, bad, malformed, holds, rel, toSig, hasRel, log, ep, onward, syncBy, onUpd, lockUpd, relUpd, cutUpd, gone, bar, relLate>>
+
+\* An honest party p may release online, after the expiry: a verifier
+\* finds both commitments recorded by the cut-off, and tells it the epoch,
+\* which leaves at least ReleaseRoom epochs before the soft-expiry deadline.
+OnlineRelease(p) ==
+    /\ LateRelease
+    /\ Commit(Tok(p)) /\ Commit(Tok(Other(p)))
+    /\ now + ReleaseRoom <= SoftDeadline
 
 \* p's lock key signs its release. An honest party releases while its token
-\* is unsettled, by the expiry in its own newest learned epoch, once it
-\* holds both locks and the counterparty's matches the agreement, or sees
-\* the counterparty's commitment recorded; under CheckLock only once it
-\* sees that commitment recorded; and, unless it sees that commitment
-\* recorded, only by the expiry, at the exchange.
+\* is unsettled, once it holds both locks and the counterparty's matches the
+\* agreement, or sees the counterparty's commitment recorded; under
+\* CheckLock only once it sees that commitment recorded; and either
+\* offline, while its own newest learned epoch is at least the tolerated lag
+\* before the expiry, or online, once both commitments are recorded,
+\* whatever the expiry (relLate, when only the second holds).
 Release(p) ==
     /\ Active(p) /\ p \in locked /\ p \notin rel
     /\ Honest(p) => /\ log[Tok(p)] = "none"
                     /\ \/ holds[p] = Toks /\ Other(p) \notin malformed
                        \/ Commit(Tok(Other(p)))
                     /\ CheckLock => Commit(Tok(Other(p)))
-                    /\ Commit(Tok(Other(p))) \/ now <= Expiry
-                    /\ \E v \in Views : v <= Expiry
+                    /\ ByOwnExpiry \/ OnlineRelease(p)
     /\ rel' = rel \cup {p}
+    /\ relLate' = IF Honest(p) /\ ~ByOwnExpiry THEN relLate \cup {p} ELSE relLate
     /\ hasRel' = [hasRel EXCEPT ![p] = @ \cup {p}]
     /\ UNCHANGED <<now, rolls, locked, bad, malformed, holds, toSig, lockRec, log, ep, onward, syncBy, onUpd, lockUpd, relUpd, cutUpd, gone, bar>>
 
 SendRel(p) ==
     /\ Active(p) /\ p \in rel /\ p \notin hasRel[Other(p)]
     /\ hasRel' = [hasRel EXCEPT ![Other(p)] = @ \cup {p}]
-    /\ UNCHANGED <<now, rolls, locked, bad, malformed, holds, rel, toSig, lockRec, log, ep, onward, syncBy, onUpd, lockUpd, relUpd, cutUpd, gone, bar>>
+    /\ UNCHANGED <<now, rolls, locked, bad, malformed, holds, rel, toSig, lockRec, log, ep, onward, syncBy, onUpd, lockUpd, relUpd, cutUpd, gone, bar, relLate>>
 
 \* The counterparty holds t's lock and its owner's release; an honest one
 \* takes t only once it released its own token, or its own token is
@@ -530,7 +572,7 @@ CanClaim(t) ==
 RecordClaim(t) ==
     /\ ClaimGate(t) /\ CanClaim(t) /\ Active(Other(Owner(t)))
     /\ Settle(t)
-    /\ UNCHANGED <<now, rolls, locked, bad, malformed, holds, rel, toSig, hasRel, ep, onward, syncBy, onUpd, lockUpd, relUpd, cutUpd, gone, bar>>
+    /\ UNCHANGED <<now, rolls, locked, bad, malformed, holds, rel, toSig, hasRel, ep, onward, syncBy, onUpd, lockUpd, relUpd, cutUpd, gone, bar, relLate>>
 
 \* The owner of t can always record its own release itself; once its
 \* wallet is lost, under BackupRelease, from its backup. An honest owner
@@ -543,7 +585,7 @@ RecordOwn(t) ==
     /\ Honest(Owner(t)) => /\ log[OtherTok(t)] \in {"none", "other"}
                            /\ Other(Owner(t)) \notin bad
     /\ Settle(t)
-    /\ UNCHANGED <<now, rolls, locked, bad, malformed, holds, rel, toSig, hasRel, ep, onward, syncBy, onUpd, lockUpd, relUpd, cutUpd, gone, bar>>
+    /\ UNCHANGED <<now, rolls, locked, bad, malformed, holds, rel, toSig, hasRel, ep, onward, syncBy, onUpd, lockUpd, relUpd, cutUpd, gone, bar, relLate>>
 
 \* The claimant of t pays it on, offline, with t's lock, in an entry dated
 \* d, to a payee whose newest learned epoch is v and whose sync deadline is
@@ -568,14 +610,14 @@ Onward(t) ==
          /\ syncBy' = [syncBy EXCEPT ![t] = te]
     /\ onward' = onward \cup {t}
     /\ onUpd' = [onUpd EXCEPT ![t] = 0]
-    /\ UNCHANGED <<now, rolls, locked, bad, malformed, holds, rel, toSig, hasRel, lockRec, log, ep, lockUpd, relUpd, cutUpd, gone, bar>>
+    /\ UNCHANGED <<now, rolls, locked, bad, malformed, holds, rel, toSig, hasRel, lockRec, log, ep, lockUpd, relUpd, cutUpd, gone, bar, relLate>>
 
 \* The onward payee records its token's lock, if not yet recorded, and the
 \* claim with it, once the claim can be recorded.
 RecordOnward(t) ==
     /\ t \in onward /\ ClaimGate(t)
     /\ Settle(t)
-    /\ UNCHANGED <<now, rolls, locked, bad, malformed, holds, rel, toSig, hasRel, ep, onward, syncBy, onUpd, lockUpd, relUpd, cutUpd, gone, bar>>
+    /\ UNCHANGED <<now, rolls, locked, bad, malformed, holds, rel, toSig, hasRel, ep, onward, syncBy, onUpd, lockUpd, relUpd, cutUpd, gone, bar, relLate>>
 
 \* t completes to its counterparty, the releaser, which shows a verifier the
 \* agreement, its released token with its claim recorded in the other
@@ -591,7 +633,7 @@ Complete(t) ==
     /\ CompleteOK(t)
     /\ log' = [log EXCEPT ![t] = ClaimOut(t)]
     /\ lockRec' = [lockRec EXCEPT ![t] = @ \/ ~PastCutOff(t)]
-    /\ UNCHANGED <<now, rolls, locked, bad, malformed, holds, rel, toSig, hasRel, ep, onward, syncBy, onUpd, lockUpd, relUpd, cutUpd, gone, bar>>
+    /\ UNCHANGED <<now, rolls, locked, bad, malformed, holds, rel, toSig, hasRel, ep, onward, syncBy, onUpd, lockUpd, relUpd, cutUpd, gone, bar, relLate>>
 
 \* The grounds a verifier checks for t's timeout to the swap service,
 \* presented online by t's owner, which shows the agreement: t's own lock
@@ -641,7 +683,7 @@ BarTimeout(t) ==
     /\ TimeoutGrounds(t)
     /\ bar' = bar \cup {OtherTok(t)}
     /\ Present(t)
-    /\ UNCHANGED <<now, rolls, locked, bad, malformed, holds, rel, hasRel, lockRec, log, ep, onward, syncBy, onUpd, lockUpd, relUpd, cutUpd, gone>>
+    /\ UNCHANGED <<now, rolls, locked, bad, malformed, holds, rel, hasRel, lockRec, log, ep, onward, syncBy, onUpd, lockUpd, relUpd, cutUpd, gone, relLate>>
 
 \* t's shard records t's timeout, the token's entry to the swap service,
 \* if nothing is recorded from t's lock point yet: under BarsFirst, only
@@ -653,7 +695,7 @@ RecordTimeout(t) ==
     /\ IF BarsFirst THEN OtherTok(t) \in bar ELSE TimeoutGrounds(t)
     /\ log' = [log EXCEPT ![t] = "swap"]
     /\ IF BarsFirst THEN UNCHANGED toSig ELSE Present(t)
-    /\ UNCHANGED <<now, rolls, locked, bad, malformed, holds, rel, hasRel, lockRec, ep, onward, syncBy, onUpd, lockUpd, relUpd, cutUpd, gone, bar>>
+    /\ UNCHANGED <<now, rolls, locked, bad, malformed, holds, rel, hasRel, lockRec, ep, onward, syncBy, onUpd, lockUpd, relUpd, cutUpd, gone, bar, relLate>>
 
 \* Sanity, under TimeoutBars with BarFirst = FALSE: the bar is written at
 \* the counterparty's lock point only after t's timeout is recorded, if no
@@ -662,7 +704,7 @@ BarAfter(t) ==
     /\ TimeoutBars /\ ~BarFirst
     /\ log[t] = "swap" /\ OtherTok(t) \notin bar /\ log[OtherTok(t)] # "other"
     /\ bar' = bar \cup {OtherTok(t)}
-    /\ UNCHANGED <<now, rolls, locked, bad, malformed, holds, rel, toSig, hasRel, lockRec, log, ep, onward, syncBy, onUpd, lockUpd, relUpd, cutUpd, gone>>
+    /\ UNCHANGED <<now, rolls, locked, bad, malformed, holds, rel, toSig, hasRel, lockRec, log, ep, onward, syncBy, onUpd, lockUpd, relUpd, cutUpd, gone, relLate>>
 
 \* Sanity, under OwnerNamesCommitment: a dishonest owner presents t's
 \* timeout once the counterparty's shard is past its cut-off, naming the
@@ -675,7 +717,7 @@ MisstatedTimeout(t) ==
     /\ log[t] = "none" /\ Owner(t) \in locked /\ Owner(t) \notin bad /\ Active(Owner(t))
     /\ PastCutOff(OtherTok(t))
     /\ log' = [log EXCEPT ![t] = "swap"]
-    /\ UNCHANGED <<now, rolls, locked, bad, malformed, holds, rel, toSig, hasRel, lockRec, ep, onward, syncBy, onUpd, lockUpd, relUpd, cutUpd, gone, bar>>
+    /\ UNCHANGED <<now, rolls, locked, bad, malformed, holds, rel, toSig, hasRel, lockRec, ep, onward, syncBy, onUpd, lockUpd, relUpd, cutUpd, gone, bar, relLate>>
 
 \* t's timeout, any step.
 Timeout(t) == BarTimeout(t) \/ RecordTimeout(t) \/ MisstatedTimeout(t)
@@ -693,7 +735,7 @@ Recover(t) ==
     /\ Owner(t) \in locked /\ Owner(t) \notin bad
     /\ ep[t] >= SoftDeadline /\ log[t] = "none"
     /\ log' = [log EXCEPT ![t] = "rec"]
-    /\ UNCHANGED <<now, rolls, locked, bad, malformed, holds, rel, toSig, hasRel, lockRec, ep, onward, syncBy, onUpd, lockUpd, relUpd, cutUpd, gone, bar>>
+    /\ UNCHANGED <<now, rolls, locked, bad, malformed, holds, rel, toSig, hasRel, lockRec, ep, onward, syncBy, onUpd, lockUpd, relUpd, cutUpd, gone, bar, relLate>>
 
 Next ==
     \/ Tick \/ Roll
@@ -828,13 +870,17 @@ HasIntervalOnward == \A t \in onward : now >= syncBy[t] => onUpd[t] >= 2
 \* 2 * (RollBudget + 1) + PayeeLag, an honest lock's need.
 HasIntervalLock == \A p \in locked : (Honest(p) /\ now >= Expiry) => lockUpd[p] >= 2
 
-\* Every honest party's release leaves it at least one whole regular
-\* interval to finish the exchange: by the time the epoch reaches the one
-\* before the soft-expiry deadline, the last in which every shard still
-\* records a claim, two regular updates have come since it released.
-\* Expected to FAIL with the soft-expiry deadline less than
-\* 2 * (RollBudget + 1) + PayeeLag + 1 epochs after the expiry.
-HasIntervalFinish == \A p \in rel : (Honest(p) /\ now + 1 >= SoftDeadline) => relUpd[p] >= 2
+\* Every honest party's release by the expiry, the one a party makes
+\* offline, leaves it at least one whole regular interval to finish the
+\* exchange: by the time the epoch reaches the one before the soft-expiry
+\* deadline, the last in which every shard still records a claim, two
+\* regular updates have come since it released. Expected to FAIL with the
+\* soft-expiry deadline less than 2 * (RollBudget + 1) + 1 epochs after the
+\* expiry. A release made online after the expiry needs no interval: its
+\* party is with a verifier and finishes in that visit, and ReleaseRoom
+\* keeps it clear of the deadline.
+HasIntervalFinish ==
+    \A p \in rel \ relLate : (Honest(p) /\ now + 1 >= SoftDeadline) => relUpd[p] >= 2
 
 \* The stretch from the cut-off to the soft-expiry deadline holds at least
 \* one whole regular interval: by the time the epoch reaches the one before
@@ -858,25 +904,33 @@ NoClaimWithoutRelease ==
 \* Once both commitments are recorded, an honest party with its token
 \* unsettled finishes alone, at any time before its token's soft-expiry
 \* deadline while the counterparty's token hasn't gone elsewhere, once it
-\* has released, or while it may still release: it can release, and once
-\* it has, record its own claim, after which the other token completes to
-\* it (CanComplete).
+\* has released, or while it may still release, offline by the expiry or
+\* online until ReleaseRoom epochs before the soft-expiry deadline: it can
+\* release, and once it has, record its own claim, after which the other
+\* token completes to it (CanComplete).
 LockHolderCanSettle ==
     \A p \in P :
         (/\ Honest(p) /\ Active(p) /\ p \in locked /\ log[Tok(p)] = "none"
          /\ log[Tok(Other(p))] \in {"none", "other"}
          /\ Commit(Tok(p)) /\ Commit(Tok(Other(p))) /\ BeforeSoft(Tok(p))
-         /\ p \in rel \/ \E v \in Views : v <= Expiry)
+         /\ \/ p \in rel
+            \/ ByOwnExpiry
+            \/ LateRelease /\ now + ReleaseRoom <= SoftDeadline)
             => ENABLED (Release(p) \/ RecordOwn(Tok(p)))
 
 \* Nobody is stuck: once both shards are past the cut-off, an honest
-\* party's unsettled token can time out, or the party already has the other
-\* token, or it released and records its own claim, after which the other
-\* token completes to it (CanComplete), or both commitments are recorded
-\* and the party finishes alone (LockHolderCanSettle) or, from the
-\* soft-expiry deadline, recovers its token. A lost party's token has its
+\* party whose token is unsettled has an exit it can take: its token times
+\* out; or it already has the other token; or it released and records its
+\* own claim, after which the other token completes to it (CanComplete); or
+\* it releases, online, both commitments recorded (LockHolderCanSettle); or
+\* its recovery wallet recovers its token, from the soft-expiry deadline,
+\* or will within ReleaseRoom epochs, the deadline being that close. Both
+\* commitments recorded is no exit by itself. A lost party's token has its
 \* exit from its soft-expiry deadline (LostOwnerHasExit). Expected to FAIL
-\* with PartiesSync = FALSE and LateTimeout = FALSE.
+\* with PartiesSync = FALSE and LateTimeout = FALSE, and with
+\* LateRelease = FALSE: both commitments recorded and the expiry past, a
+\* party that hasn't released can neither time out, release nor claim, and
+\* waits for its token's soft-expiry deadline.
 NotStuck ==
     \A p \in P :
         (/\ Honest(p) /\ Active(p) /\ p \in locked /\ log[Tok(p)] = "none"
@@ -884,7 +938,9 @@ NotStuck ==
             => \/ ENABLED Timeout(Tok(p))
                \/ log[Tok(Other(p))] = "other"
                \/ ENABLED RecordOwn(Tok(p))
-               \/ Commit(Tok(p)) /\ Commit(Tok(Other(p)))
+               \/ ENABLED Release(p)
+               \/ ENABLED Recover(Tok(p))
+               \/ now + ReleaseRoom > SoftDeadline
 
 \* An honest party whose token went to the counterparty, against a sound
 \* lock, can get the other's before that token's soft-expiry deadline: the
@@ -918,5 +974,9 @@ LostReleaserCompletes ==
          /\ lockRec[Tok(Other(p))] \/ Tok(Other(p)) \in holds[p]
          /\ BeforeSoft(Tok(Other(p))))
             => ENABLED Complete(Tok(Other(p)))
+
+\* Reachability, expected to FAIL: an honest party releases online after the
+\* expiry.
+NeverLateRelease == relLate = {}
 
 =============================================================================
