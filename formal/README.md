@@ -25,7 +25,10 @@ Or use the VS Code TLA+ extension for an integrated experience.
 | Log shard (v2) | `Log.tla` | the v2 core design (not yet in code) | Claim 8 and A5, and "The tokenmap" on the page. One tokenmap shard that may lie, read by honest verifiers and auditors that compare its signed heads; wallets never see heads, and an online payee accepts on its verifier's report that its entry is recorded first from its point: the log as the auditors replayed it holds one entry per point, an honest shard (which records only the first entry from a point and never removes or reorders) is never proven against and never displaces a payee that accepted, a verifier, which keeps the newest head each shard showed it, that checks each head it is shown extends the one it holds never reports recorded an entry whose rival a head it was shown earlier has first, and every online payee a lying shard displaces, in a head another verifier or the auditors hold, has proof against the shard in its verifier's head and that one (PayeeHoldsProof, which holds of any two heads whatever the shard does: the proof is the two heads, held by two parties and found when they compare; the payee holds none of its own, and its protection rests on A5) |
 | Joint transfer (v2) | `JointLock.tla` | the v2 core design (not yet in code) | "Joint transfers" and "How value leaves a ticket" on the page, and Claim 9's timeout. An offline exchange between two parties by locks, with no arbiter, each token in its own shard, which starts each epoch when the clerk's update reaches it, at most one behind the network: each party locks its token under the agreement's tag, which carries the commitment H(agreement ‖ side), the agreement having one salt, and its lock key signs only a release, the claim of its token; a lock is its party's commitment only if its tag and amount match the agreement, which a verifier shown the agreement checks, computing the commitment the counterparty's lock must carry, so a timeout's owner supplies nothing that picks that lock; a dishonest party may lock a token it already spent, or spend it elsewhere from the point its lock extends at any time that lock is unrecorded, or lock under a tag whose fields don't match the agreement, which the shard, recording a lock without the agreement, records, but which is no commitment and whose claim pays where its own tag says; a shard records locks until its cut-off, the epoch after the expiry starting there, by anyone holding the lock entry, which is all recording one needs, and an honest party records both locks it holds by the expiry; after the cut-off a lock is recorded only late, with its own timeout or with a completion to a releaser, never both, and a late lock is no commitment; a claim, the owner's release, is recorded once its own lock is recorded by its cut-off, and then until its claim close, a fixed number of epochs after the expiry, the same for both tokens, each shard counting by its own epochs, with no check of the counterparty's lock, unless a timeout's bar stands at its lock point, so in a mutual release each side records the release it received; a releaser whose counterparty didn't release shows the agreement, its released token, its claim recorded first from its own lock point, and the counterparty's lock, and the verifier, given a release that isn't recorded yet, first checks the releaser's own lock point, asking for a mark only for a releaser whose own lock is recorded by its cut-off, is its commitment and is not barred, and at whose shard the claim close hasn't passed; it then reads the counterparty token's shard and, unless that lock isn't the agreed one, is neither recorded nor still recordable, a spend being recorded from its point, or its token's claim close has passed there, makes three writes that nothing coordinates, any number of epoch updates arriving between the first two and each shard starting epochs on its own: a completion mark at the counterparty's lock point, a backend record keyed by that named point and the agreement's commitment and naming the releaser's lock point, which that shard writes only while nothing but the lock is recorded from the point and the token's claim close hasn't passed there, and which reserves the point, so that while it stands the shard refuses a spend signed from there; then the release in the releaser's token's shard, under the ordinary claim rule; then that lock, late if need be, and its completion to the releaser in the counterparty token's shard, until that token's claim close or, a mark written at its lock point, whenever it arrives until that token's redemption period ends, from which that token is worth nothing, an honest releaser having it made within one whole regular interval of its release being recorded, by whoever records it; a recovery that meets a mark is settled by the releaser's lock point, refused once the release is recorded there, proceeding once anything else is recorded there or the claim close has passed at the releaser's token's shard with no release recorded, and waiting until one or the other, at most the epoch that shard is behind, never for the releaser's token's own soft-expiry deadline; a dishonest party asks for marks too, at either lock point, with no release to follow, on the same conditions, so the party a mark is written for is held by its own recorded lock; a token times out only through its owner, online, showing the agreement, while no claim is recorded on the counterparty's lock, on no commitment recorded by the counterparty's shard's cut-off, a malformed lock counting as none, or its own lock missing its own cut-off, by an unsigned entry checked against those grounds, and the owner is paid fresh tokens of equal value; the timeout bars the counterparty's claim, in two writes: the verifier first writes a bar at the counterparty's lock point, keyed by that named point and the agreement's commitment and written whether or not a lock is recorded there yet, so it binds a lock recorded there later under that commitment, which that shard records only if no claim is recorded on that lock, the first write there winning, and the owner's shard then records the timeout with the bar as grounds, and a claim meeting a bar is refused unless a claim is recorded at the owner's lock point instead, which voids the bar; nothing goes back; an honest party releases once it holds both locks and has checked the counterparty's against the agreement, or, to guard itself and its onward payees against a lock over a spent token, once a verifier finds the counterparty's commitment recorded: offline, at the exchange, only while its own newest learned epoch is at least the tolerated lag before the expiry, and online also after the expiry, once a verifier finds both commitments recorded by the cut-off, until the claim close, while it has passed at neither token's shard, a release signed that way going to the verifier only, never to the counterparty; having released by the expiry it is with a verifier, whose first write is made within one whole regular interval of its release, and nothing holds the epoch after that first write until the release is recorded, nor for a party that releases online after the expiry; from a token's soft-expiry deadline until its redemption period ends, with no claim of it recorded, its owner's recovery wallet recovers it, from the lock point or the point before a lock never recorded, honest or not, lost or not, unless the recovery meets a mark; each lock is dated at least G epochs before the agreement's expiry, an honest party's by its own newest learned epoch, a dishonest party's up to an age limit older, the claim close falls after the expiry, each token's own soft-expiry deadline at or after the claim close, and its redemption period ends after that, nothing tying one token's deadline or redemption period to the other's, but the agreement is valid only if each redemption period ends at least a redemption margin after the claim close; an onward payee carries only its own token's lock, not its payer's, and accepts a claimed token only in an entry dated at least G epochs before its sync deadline, the expiry of the ticket it receives on, and only if the agreement's expiry falls after that deadline, and records that lock, and the claim with it, by that deadline; epochs advance one at a time, at regular updates or rolled early, at most a roll budget between two regular updates, and no rule depends on which; payees see only their newest learned epoch, which may lag, and accept seen roots up to an age limit older than it. With dishonest parties: an honest party never loses its token without the other's (Fair), whether or not it records the counterparty's lock by the expiry or the counterparty's lock is malformed, and loses only the exchange when it doesn't finish, its unclaimed token going back to its recovery wallet, except to a double spend when it hands its release to a counterparty whose lock, over a spent token, it hasn't seen recorded (NoDoubleSpendLoss holds when it waits), and never to one when its release is recorded through its own verifier, which asks for the mark only while no spend is recorded from the counterparty's named point, the mark reserving that point from then on (Fair); its release against a sound lock completes the exchange when it records both locks it holds by the expiry, and otherwise the counterparty may record its own lock late with its timeout, which bars the release and leaves the releaser its own token's timeout (ReleaseCompletes); no agreement ends half claimed and half timed out, and once either token is claimed neither can time out, and once either has timed out neither can be claimed (OneExit); an honest party's lock key never signs twice (LockKeyOnce, which has content only where a timeout is signed: JointLockSignedTimeout); an onward payee that syncs by its sync deadline is never displaced by a timeout or a recovery, by the timing rule alone, whatever G (given that G covers the age limit and the lag; a late payee may lose its token), and, the lock its claim rests on sound, has its claim recorded once both shards are past the cut-off; with G at least 2 * (RollBudget + 1) plus the age limit and the payee's lag every onward payment leaves at least one whole regular interval before its deadline (HasIntervalOnward), with 2 * (RollBudget + 1) plus the lag every honest party's lock does before the expiry (HasIntervalLock), with the claim close at least 2 * (RollBudget + 1) + 1 epochs after the expiry every honest release by the expiry does before the last epoch in which a claim surely records and a one-sided finish can surely begin, the one before the claim close (HasIntervalFinish, which leaves out a release made online after the expiry, whose party is with a verifier), and Fair needs that margin as much: one epoch less loses an honest releaser's token when the counterparty records the release it was handed, which no mark covers, and the claim close passes at its own token's shard before the releaser, at the end of its interval, completes it, that token going back by its owner's recovery; and with the claim close at least 2 * (RollBudget + 1) + 2 epochs after the expiry the cut-off does too, measured to the same epoch, so a party that learns only at the last cut-off that both commitments are recorded still has one whole regular interval to finish alone (HasIntervalCutOff): neither bound moves with the age limit or the lag, so a claim close G + 2 epochs after the expiry, the page's number, with the page's G, which adds the age limit and the lag to 2 * (RollBudget + 1), always gives both, and is exact where the age limit and the lag are none (JointLockPageClose takes it where they aren't); an honest party whose token went to the counterparty never ends with the counterparty's token unsettled past the end of its redemption period, worth nothing, which Fair doesn't tell from a token still to come (FairRedeemed), given that an honest party whose release is recorded has the completion under a mark made within one whole regular interval of that, whenever each redemption period ends at least 2 * (RollBudget + 1) + 1 epochs after the claim close, a bound the age limit and the lag don't move either, so the page's G + 1 always suffices and is exact where they are none (JointLockPageClose takes it where they aren't), and without that interval no margin suffices; the payee keeps its token when the lock its claim rests on is sound, as it is whenever a dishonest party's lock is relied on only by an honest party that saw it recorded, while a payee relying on a lock over a spent token holds a token that lost to the earlier entry, a double spend with evidence against the locker, as with any offline payment; an honest party whose claim is recorded, against a sound lock, can always complete; once both commitments are recorded by the cut-off both tokens are terminal, neither going to the swap service (Terminal), and an honest party finishes alone, releasing online whatever the expiry, until the claim close; nobody is stuck: once both shards are past the cut-off an honest party's unsettled token can time out, or it has the other token, or its verifier writes the mark or records its release, and completes, or, both commitments recorded, it releases online, or its recovery wallet recovers the token, at its soft-expiry deadline, or it waits for that recovery, in one of two cases: both commitments recorded, it hasn't finished by the claim close, so that its release doesn't record or no one-sided finish begins, and its token waits for its own soft-expiry deadline, as the counterparty's does for its own, each going back to its owner by its recovery, so that nobody loses a token by not finishing (ClosedBothRecover; JointLockReachBothRecovered reaches it); or its recovery meets a mark with nothing recorded at the releaser's lock point, and waits only until the claim close has passed at the releaser's shard (NotStuck, stated as exits the party can take while its token's redemption period lasts: both commitments recorded is no exit by itself; MarkDelayBounded), which is the epoch that shard is behind and no more, whatever the two soft-expiry deadlines and redemption periods are (MarkWaitIsLag), so no recovery still waits on a mark when its token's redemption period ends, however soon after its own deadline that is (MarkWithinRedemption, RecoveryOpenAtEnd), and once its own deadline has started and the claim close has passed at the other token's shard a marked token is recovered or completes to the releaser (MarkedHasExit); while a mark stands the party it was written for has its own commitment recorded and its token at that lock or released, and moves it only by its release or, the counterparty's lock not recorded by its cut-off, by a timeout, which voids the mark (MarkerHeld, MarkerMoves), also for an honest party that doesn't record its own lock by the expiry, whose lock times out late; and a locked token whose owner's wallet is lost, which can't time out, since a timeout needs its owner online, has an exit: it is claimed, or from its soft-expiry deadline, with no claim of it recorded, its owner's recovery wallet recovers it, from the lock point, or from the point before a lock never recorded, needing no agreement (LostOwnerHasExit; any owner's recovery wallet may recover its unclaimed token the same way; a recovery that meets a mark waits no later than the claim close passing at the releaser's shard, or, the release recorded, gives way to the completion), so an honest counterparty that finishes in time gets the lost owner's token (Fair), as does an onward payee (OnwardSafe), and a lost releaser whose backup holds the agreement, the locks and its release goes to a verifier before the claim close, which writes the mark, records its claim and completes the counterparty's token, whether or not it saw the counterparty's lock recorded (LostReleaserCompletes). A timeout grounded on its own shard's cut-off could meet a lock the other shard, an epoch behind, still records, so both locks are recorded by the cut-off and one token has timed out; a timeout that doesn't bar the counterparty's claim lets a party time out its own token and then take the other's, and so does a bar written only after the owner's shard records the timeout; a timeout signed by the lock key makes an honest party that released sign twice; without the late timeout, an honest party that doesn't record its own lock by the cut-off can be stuck; without recovery, a lost owner's token is stuck against a counterparty that never releases; a releaser that leaves its exchange unfinished past the claim close loses its token, the counterparty's going back to that counterparty's recovery wallet, and so does one that finishes within an interval of its release when the claim close falls one epoch after the expiry; a lost releaser whose backup doesn't hold its release depends on the counterparty recording that release, which it can delay until after recovering its own token; a verifier that counts any lock recorded under the agreement's commitment as a commitment, without checking its fields, lets a malformed lock's owner take the honest party's token while keeping its own; a verifier that takes the counterparty's commitment from the timeout's owner lets that owner misstate the ground, finding no lock where one is recorded, time its token out and still take the other's release; without the online release after the expiry, a counterparty that records its own lock in the last epoch before its shard's cut-off, never having handed it over, leaves an honest party that hasn't released with no exit until its token's soft-expiry deadline, both tokens terminal; an honest party that releases offline by the expiry in its own newest learned epoch, with no allowance for its lag, may release after the expiry and lose the exchange to the counterparty's late lock and timeout; and a one-sided finish with no completion mark, with the mark written after the release, with a recovery that ignores marks, or meets one only from a recorded lock, or with a mark that is void whenever no release is recorded yet, loses the releaser its token, its claim recorded and the counterparty's token recovered at its soft-expiry deadline before the completion, since that recovery may come between the verifier's writes; and a recovery that took any claim recorded at the releaser's lock point for the release would be refused for good by a malformed lock's claim there, where a mark is written for a releaser whose recorded lock is malformed; a mark that doesn't reserve its point loses a releaser that went to its own verifier its token, the counterparty spending its own from the named point between the verifier's release and its completion; a mark written for any releaser holds a lost owner's recovery for a party that never locked, or that spends its own token meanwhile, and one written for a releaser whose recorded lock is malformed for a party that claims its own token to itself; and with a mark void only from the releaser's token's own soft-expiry deadline, not from the claim close, a recovery waits for that deadline although no release records from the claim close on, and where the deadline falls in the epoch the marked token's redemption period ends, never opens; a completion under a mark that an honest releaser may leave unmade for any number of epoch updates after its release is recorded may miss the end of the counterparty token's redemption period, whatever the redemption margin, and so may one made within an interval of the release where a redemption period ends less than 2 * (RollBudget + 1) + 1 epochs after the claim close, the releaser's token gone for one worth nothing (JointLockSlowComplete; JointLockRedeemMargin, JointLockRedeemMarginLag and JointLockRedeemMarginRollBudget2, one epoch less; JointLockReachFinishShut, with no margin rule). JointLockSoftAFirst, JointLockSoftBFirst and their Lost variants give the two tokens soft-expiry deadlines two epochs apart, either one the earlier and at the claim close, the Gap configs one, three, six and seven epochs apart, with each token's redemption period ending 2 * (RollBudget + 1) + 1 epochs after the claim close or in the epoch after its own deadline, whichever is later, and JointLockSoftLater, JointLockLostSoftLater and the two ExposedSoftLater configs put both deadlines after the claim close, by two epochs, or by one and three |
 | Hold (v2) | `Hold.tla` | the v2 core design (not yet in code) | "Holds" on the page. A hold as a joint transfer whose billing side, the merchant (any member), is a zero-value lock, as at a fuel pump, with no arbiter, each token in its own shard, with its own cut-off as in JointLock.tla: the payer locks the maximum under the merchant's terms, over one token or several, one lock each in its own token's shard, and a dishonest payer may lock a token it already spent elsewhere, whose lock never records; the merchant locks a zero-value split, delivers, offline only while its own newest learned epoch is at least the tolerated lag before the agreement's expiry, and its lock key signs the bill, its release, and at most one on schema hardware (two are evidence against the merchant on a default ticket); the bill is the merchant's commitment, listing what it takes from each lock point, zero included, for every payer lock under the agreement, recorded as the claim of the merchant's lock until the merchant's shard's cut-off, waiting for no payer lock, only after a verifier checks it against the terms the payer's locks commit to, so a recorded bill is always one the terms allow; a hold settles per lock: each payer lock has one successor besides a timeout, the claim entry fixed by the lock and the recorded bill, paying what the bill takes from it to the merchant and the rest to the remainder destination the lock names (a zero bill cancels), appended the same whether recorded with the payer's release or by a completion grounded on the recorded bill, and the payer's shard completes from it without checking it again; a claim records only under a recorded bill, on a lock recorded by its own shard's cut-off, and until its claim close, a fixed number of epochs after the expiry, each shard counting by its own epochs; from its token's soft-expiry deadline, which never falls before the claim close, with no claim recorded, the payer's recovery wallet recovers the token from the lock point, or the point before a lock never recorded; the verifier that records the bill records the completion of each payer lock already recorded, as writes of its own after the bill's, with nothing holding the epoch between them, so the payer's release and a completion are steps of their own in the passing configs (HoldOneStep takes the completions as one step with the bill), and a lock recorded after the bill is completed by a later request; a payer lock that missed its own cut-off has no completion, where a plain joint transfer's completion to a releaser records a lock late; a payer lock times out, to the swap service, which pays the payer fresh tokens, on either of two grounds: no bill recorded and the merchant's shard past its cut-off, or the lock not recorded by its own shard's cut-off, whether or not a bill is recorded, in which case it is recorded only together with its timeout; a timeout writes no bar, since a lock's claim and its timeout are decided in the lock's own shard, by whether it was recorded by its cut-off, and by whether a bill was recorded by the merchant's shard's cut-off, which never changes afterwards; nothing goes back; the agreement's expiry falls at least G epochs after each lock's date, an honest party's own newest learned epoch, itself lagging the network's, or a dishonest party's, up to an age limit older, and is the parties' own deadline for recording, by which a merchant records the payer's locks and its bill, and it has each recorded lock completed within one whole regular interval of the cut-off; the claim close falls the page's G + 2 epochs after the expiry, and the payer's tokens' soft-expiry deadline at or after it; a hold writes no completion mark, so a completion records only until its lock's claim close; epochs advance at regular updates or rolled early, at most a roll budget between two regular updates. With a dishonest payer or merchant: no evidence against an honest merchant, the merchant never receives more than the maximum, a capture charges the bill's quantity at the terms' price, and if the verifier skipped its check, the capture is grounded on a recorded bill the terms don't allow, which auditors replaying the log with the openings find (PriceAudited), no payer lock recorded by its cut-off goes to the swap service while a bill is recorded, and once any lock is claimed the only locks gone to the swap service are those that missed their own cut-off (OneOutcome), and a claim and a timeout of one lock are never both enabled (OneExit, checked against claims that can be recorded as steps of their own: HoldReachCapture, HoldReachRelease), an honest payer pays the bill it released unless it holds evidence against the merchant, a recorded claim is the entry the payer's lock key released unless the merchant's lock key signed two bills, so whatever was paid on from the release stays valid, an honest merchant that records by the expiry, and has each recorded lock completed within one whole regular interval of the cut-off, is paid, whatever G, the share its bill takes from every payer lock not over a spent token, and loses only the share of a lock over one (MerchantPaid, LosesOnlySpent; HoldReachSpentLock reaches that loss), given a claim close at least 2 * (RollBudget + 1) + 2 epochs after the expiry, which leaves that interval between the cut-off and the last epoch in which a completion surely records, the one before the claim close (HasIntervalCutOff; the bound is exact: HoldCutOffExact passes at it, and one epoch less fails it and loses the merchant a recorded lock's share to the payer's recovery, HoldCutOffMargin and HoldCutOffMarginUnpaid; it is the page's G + 2 where the age limit and the lag are none), where a bill that waited for every payer lock would lose it the whole bill to one such lock (HoldAllLocksGate), and one that doesn't record by the expiry loses a lock's share only by letting the merchant's shard's cut-off pass without its bill, the lock's own cut-off without the lock, or the lock's claim close without its completion (an onward payee of the release, and a fork of the merchant's zero-value token, aren't modelled), with G at least 2 * (RollBudget + 1) plus a party's lag every honest lock leaves at least one whole regular interval before the expiry, counted from its own lock (HasInterval), which leaves the merchant that interval with the payer's lock in hand only if it locks after the payer, as at tap 1 (the model doesn't enforce the order), and otherwise the page's single G, which adds the age limit, covers it, and with a margin one smaller, or a merchant whose lag is one more than it leaves room for, that interval is lost, and nothing is stuck: once the merchant's shard is past its cut-off, or a payer lock missed its own, each unsettled payer lock not over a spent token is captured, times out, or from its soft-expiry deadline is recovered, or, recorded under a recorded bill and not completed by its claim close, waits for that deadline and goes back to the payer (HoldSoftLaterUnsynced, with the deadline two epochs after the claim close; HoldReachClosedRecovered reaches that recovery; HoldReachLateLock reaches a late lock timing out under a recorded bill, and HoldTwoLocksDishonestPayer checks it against a dishonest payer and a merchant that may miss a cut-off; a late lock that timed out only while no bill is recorded would be left, under a recorded bill, with neither a claim nor a timeout: HoldLateLockStuck); a merchant that delivers by the expiry in its own newest learned epoch, with no allowance for its lag, delivers after its shard's cut-off and is left unpaid (HoldOwnView); and a verifier that records the bill and no completion leaves a merchant that captures later unpaid once it waits past the lock's claim close, the payer's recovery wallet recovering the token from its soft-expiry deadline (HoldBillAlone); an honest payer pays only for what was delivered only while the merchant is honest, since the quantity delivered stays the merchant's claim |
-| Group clearing (v2) | `GroupClear.tla` | the v2 core design (not yet in code) | "Revocation and gossip" on the page. A revoked group's bit clears once every ticket issued into it has expired; a payee refuses a payment from a ticket whose group's bit is set in its epoch update, and one signed by a ticket that has expired by its newest learned epoch: no payee that has learned an epoch at or after the revocation accepts a payment the revoked ticket signs, whatever its lag and however the payment is dated (NoRevokedSigner); without the expired-signer check, once the bit is clear, a payee accepts a payment the revoked ticket signs, dated by its expiry. A token whose history passed through the group earlier is left to the payee's policy for offline hops, and isn't modelled |
+| Static pickup (v2) | `StaticPickup.tla` | the v2 core design (not yet in code) | "Static addresses: a one-sided hold" on the page, the tokenmap's static-payment checks, and Claim 2's static payment. A payment to a static address as a hold with one side, one token in its own shard, with its own cut-off as in Hold.tla: the payer locks the token to the address, under the paying wallet's rule (the latest expiry the margins allow: no later than the paying ticket's expiry or the token's expiry, G + 2 epochs before the soft-expiry deadline, the redemption period G + 1 epochs past the claim close), and posts it by its cut-off, the shard refusing at the lock a lock above the paying ticket's maximum per entry; the owner, or whoever holds the address key, picks it up by a signature over the lock point and a destination ticket, recorded only once the lock is and before the cut-off, the first pickup winning and its claim recorded in the same step, refused if the claim fails the checks of an entry to that ticket (the token's tags, the paying ticket's allowed destinations, a revoked ticket's date, and the maximum, which the lock already passed); with no pickup by the cut-off, or a lock that missed its own, the payer times out to the swap service, no timeout recording from a listed ticket or under a payout its policy refuses, and from the soft-expiry deadline the token goes back to the payer's side by recovery. Against a dishonest payer (an oversized lock, a shorter lock, a lock over a spent token, a second entry from the lock point, no post, an early timeout), a dishonest owner (two pickups, an accomplice's ticket, a pickup after its exclusion), a thief of the address key and onward payees online and offline: the payer gets the token back only with no pickup recorded, and never after one (PickupFinal); a pickup never meets a recordable timeout or recovery (OneExit); nobody strands the payer (NotStuck); the first pickup wins (FirstPickupWins); every recorded claim passes the checks (ClaimValid); an onward payee that checks online holds the recorded claim (OnwardOnlineSafe); the recorded lock is within the paying ticket's maximum per entry (LockWithinMax) and the margins (LockBounded), an honest payer's at the wallet rule's expiry (HonestLockMax); an owner that delivers only against a posted lock it can still pick up, checking only what depends on its destination, and picks up by its expiry, or only once its own pickup is recorded, is paid (OwnerPaid). Reached, as the page states: a thief holding the address key picks up a pending payment onto its own ticket, the owner's loss, an owner that delivers only once its own pickup is recorded never being short; an offline onward payee loses to a second pickup, with no evidence against any ticket, accepting a completion offline being the payee's own risk. Also reached: a payer's shorter lock times out before the wallet rule's lock would have; an excluded owner picks up onto another ticket |
+| Phrase recovery (v2) | `PhraseRecovery.tla` | the v2 core design (not yet in code) | Claims 2, 5, 9 and 10, "Recovery after a lost device" and its seed-phrase and legal-identity bullets, "Tickets named by evidence", the Schemas recovery bullet and the tokenmap's recovery-entry checks on the page. A holder's tickets, each committing to recovery nyms (its own recovery wallet's, a seed phrase's, a named wallet's, a legal-identity nym from the opening of a private commitment), a token's tag naming a schema that forbids recovery, a capped ticket naming a return destination, a ticket on the clerk's list, and a ticket the holder takes after a legal-identity claim: from each token's soft-expiry deadline, a shard records one recovery entry from its point, from a listed ticket only from a recovery ticket the value clerk marked for a legal-identity claim, which it marks only on a request from the authority's legal-identity recovery wallet, a restricted token only by the holder's own recovery wallet, the phrase key or, from a listed ticket, a marked recovery, to a ticket its tag allows, a capped ticket's token only to its return destination, but for a marked recovery from a listed ticket, and the holder's own recovery wallet's and its phrase's recoveries paying the swap service under a payout tag naming a ticket of the holder's other wallet, so the value arrives there as a fresh token with a fresh soft-expiry deadline. The holder keeps its legal-identity opening offline with its seed phrase, the authority's recovery wallet holds tickets a restricted token's tags allow, and after a claim the holder re-commits for its later tickets. Against a phrase thief, which also holds the opening kept with the phrase, a dishonest named wallet, an authority without the holder's opening, a dishonest holder and payees that don't sync: no recovery displaces a payee that syncs (RecoveryNeverDisplacesSynced, as in Expiry.tla); one recovery entry from each point (OnePerPoint), and a token recovers once (RecoversOnce); a phrase thief gets one sweep and nothing the holder recovered (PhraseOneSweep); from a listed ticket only the authority's recovery moves tokens, whether a dishonest holder or a phrase thief brings the opening to the value clerk itself (ListedOnlyAuthority); the authority recovers nothing before the holder opens its commitment (AuthNeedsOpening), and nothing from a ticket the holder took after its claim (AuthOnlyClaimed); the schema rule and the return destination bind every recovery (SchemaRule, CappedToReturn); every token of a holder that lost its device has an exit until its redemption period ends, a restricted one through the phrase when the holder's TTC secret can't be restored (LostHasExit, Claim 9). Each of the page's rules is needed: landing the holder's recovery on its other wallet's ticket lets a phrase thief recover it again from there; a mark on any request lets a holder or a phrase thief recover its listed ticket's tokens itself; an opening kept only on the device, or an authority holding no ticket a restricted token's tag allows, leaves a listed ticket's token with no exit; and without re-commitment the authority recovers from tickets the holder takes after its claim |
+| Group clearing (v2) | `GroupClear.tla` | the v2 core design (not yet in code) | "Group numbers on tickets", "The bitfield gossips as before" and "Bystanders by number" on the page. Wallets pick their tickets' numbers within their class's nested range, the operator's own ticket carrying a number outside every range; the offender's two tickets, from the evidenced request and one linked to it, have their numbers revoked at the evidence, each number's bit clearing once the offender's tickets carrying it have all expired, as v1's revocation record carries an expiration for each number; a payee refuses a payment from a ticket whose number's bit is set in its epoch update, and one signed by a ticket that has expired by its newest learned epoch: no payee that has learned an epoch at or after the revocation accepts a payment an offender's ticket signs, whatever its lag and however the payment is dated (NoRevokedSigner); no fork revokes the operator's number (OperatorNeverRevoked) or a number outside its offender's class's range (RevokedInRange); a payee refuses a bystander's payment for its number's bit only while one of the offender's tickets carrying that number is unexpired (NoBlockAfterOffender); the swap service records an entry from a ticket whose number is revoked only from a bystander whose clearance the clerk recorded, never from the offender's (SwapGate), and a bystander moves its token there while its number is revoked (reached). Without the expired-signer check, once a number's bit is clear, a payee accepts a payment an offender's ticket signs, dated by its expiry; with a bit set until every ticket carrying its number has expired, a bystander's ticket that expires after the offender's is refused for the rest of its life. A token whose history passed through a revoked number earlier is left to the payee's policy for offline hops, and isn't modelled |
+| Rejoin (v2) | `Rejoin.tla` | the v2 core design (not yet in code) | "The cascade", "Who can connect what", "Exclusion follows the device", "Every wallet has a registrar" and "Only a quarantined group's ticket requests carry a challenge" on the page, the answer to the clerk's challenge and the challenge at reissuance among the zero-knowledge statements, A8, A9, Flows, and the gap under What these sketches don't cover. Devices, each with one NAC secret, in two lines of NAC groups, each a device registrar's groups in one class, one registrar able to disappear, a line's groups filling and reaching the end of their lifetime; evidence of a fork by the offender or the accomplice, at any time, after an earlier rejoin included, proven as a challenge naming the evidenced ticket's TTC, the NAC group its access ticket names and the NAC secret behind it, published by a roll or, for a ticket requested in an earlier epoch, without one, which quarantines that group, and every later group of its line if the group has closed (after a fork under a hardware schema, a class break, every group of the class, the break repaired by an update for one class only), for the rest of the epoch, the group revoked at its end; the clerk challenging every request on an access ticket naming a group in its quarantine epoch, the answer being the requesting TTC's own `nym_T`; a device registrar challenging every reissuance, which a device takes only when its group is quarantined or its lifetime has ended, with every challenge proven since its current NAC was issued, on any group; a fresh NAC working from the next epoch, when its leaf is sealed, and an earlier one while its group works; an adversary that forks, withholds or delays any step, takes its next NAC at either registrar, asks for it early, asks for a second TTC, uses access tickets issued ahead and relays answers. Under the draft's rules (Rejoin, RejoinLines, RejoinFill, RejoinLifetime) nothing fails: once its fork is evidenced, every NAC the offender holds that still works, outside the gap, is in a group the challenge quarantined in the current epoch (OffenderExcluded), it gets no tickets after the challenge outside the gap (OffenderNoTickets), and it takes no NAC at any registrar, so the gap the page states ends when its group is revoked or reaches the end of its lifetime (GapBounded); a challenge on a closed group reaches every member whose NAC is in a later group of its line (LineReached); an honest member that must take its next NAC can, at its own registrar or at the other if its own is gone, unless its class broke with no update (HonestCanRejoin), the clerk never refuses it (HonestNeverRefused), it gets tickets in its group's quarantine epoch (HonestServedInQuarantine), and no device registrar asks it a challenge twice (AskedOnce); one TTC per NAC secret (OneTTCPerSecret); no device holds two working NACs (OneWorkingNAC), which rests on a fresh NAC working only from the next epoch's start, when its leaf is sealed (RejoinLeafAtOnce); the clerk asks a challenge only in the epoch of its quarantine (ClerkAsksInQuarantineEpoch). A clerk that asks nothing, a device registrar that asks only the challenges on the device's current group, or that counts the challenges since a NAC from the epoch its leaf is sealed in, a challenge on a closed group that reaches only the open group, a next NAC at any time, an unproven answer, a second TTC for one secret, and an access ticket issued ahead taken once its group is revoked each lose one of these; a revocation at once, with no clerk's challenge, leaves an honest member of the quarantined group with no tickets for the rest of the epoch (RejoinAtOnce). Reached: an offender getting tickets in the gap, and the gap's NAC group reaching the end of its lifetime; an honest member stranded in a class broken with no update |
 
 ## Running TLC
 
@@ -218,9 +221,25 @@ java -jar tla2tools.jar -config P2PTransaction.cfg P2PTransaction.tla
 # any time, shows the completions have content), and HasIntervalCutOff,
 # which derives from that margin alone (HoldCutOffMargin shows it has
 # content); in
-# Restricted.tla all but RestrictedAccounted and FeeFloor; and in
-# GroupClear.tla NoRevokedSigner, which follows from the bit and the
-# expired-signer check (GroupClearNoCheck shows the check has content).
+# Restricted.tla all but RestrictedAccounted and FeeFloor; in
+# GroupClear.tla, NoRevokedSigner, which follows from the bit and the
+# expired-signer check (GroupClearNoCheck shows the check has content),
+# OperatorNeverRevoked and RevokedInRange, which restate the ranges wallets
+# and the clerk pick numbers from, NoBlockAfterOffender, which restates the
+# clearing rule (GroupClearOldRule fails it), and SwapGate, which restates
+# the swap service's check and the offender making no ticket request; and
+# in Rejoin.tla, OneTTCPerSecret, which restates the TTC registrar's rule
+# (RejoinTwoTTCs shows it has content, failing OffenderNoTickets),
+# LineReached, which restates the reach of a challenge on a closed group
+# (RejoinOpenReach shows it has content, failing OffenderNoTickets),
+# HonestNeverRefused, which follows from an answer being the requesting
+# TTC's own nym_T and an honest member never forking, AskedOnce, which
+# follows from a device registrar asking only the challenges proven since
+# the device's current NAC was issued (RejoinSinceIssued, counting them from
+# the NAC's epoch, would fail it), ClerkAsksInQuarantineEpoch, which follows
+# from the clerk asking only in a group's quarantine epoch, and
+# HonestCanRejoin, which follows from the guards, one registrar staying
+# (RejoinUnrepaired reaches its exception).
 # The receiving margin's job is HasInterval, in Expiry.tla, JointLock.tla
 # (where it is HasIntervalOnward and HasIntervalLock together) and Hold.tla,
 # which derives from the margin, the age limit, the lag and the roll budget
@@ -1285,19 +1304,341 @@ for c in MerchUnchecked Early SpendLocked Unbilled ClaimEarly Separate Overcharg
   java -jar tla2tools.jar -deadlock -config Hold$c.cfg Hold.tla
 done
 
-# Check v2 group clearing: a ticket revoked at epoch 2 and expiring at 3,
-# its group's bit clear from epoch 4, with payees up to an epoch behind the
-# network's, accepting seen roots up to an epoch old.
-java -jar tla2tools.jar -deadlock -config GroupClear.cfg GroupClear.tla
+# Check a v2 payment to a static address: both honest (the payer locks to
+# the latest expiry the margins allow, here G + 2 epochs before the token's
+# soft-expiry deadline, and posts it by its expiry; the owner delivers
+# against the posted lock while its newest learned epoch is before the
+# lock's expiry, and has its pickup recorded by the expiry); a dishonest
+# payer, which locks any amount, above its ticket's maximum per entry or
+# within it, to any expiry the shard records, a shorter one included,
+# dated up to an epoch older than its newest learned epoch, signs a second
+# entry from the lock point (another lock, or a spend elsewhere), may
+# withhold the post, commits a payout tag its policy refuses and presents
+# a timeout whenever it likes, with newest learned epochs up to one behind
+# the network's and the paying ticket's expiry bounding the lock
+# (DishonestPayer); a dishonest owner, which signs pickups to its own
+# ticket and an accomplice's and pays the token on from each, online and
+# offline (DishonestOwner); a dishonest payer, a dishonest owner and a
+# thief of the address key, the paying ticket's allowed destinations
+# refusing the accomplice's ticket (BothDishonest); a thief of the address
+# key, with an owner that delivers only once its own pickup is recorded
+# (ThiefWaits), or with the paying ticket's allowed destinations naming
+# only the owner's tickets, as a merchant identity would (ThiefPolicy); an
+# honest payer that may lose its wallet and whose ticket goes on the
+# clerk's list before the cut-off, so no timeout records and the token
+# goes back to the payer's side by recovery from its soft-expiry deadline
+# (Lost); and an owner excluded at epoch 1, which picks up onto its
+# revoked ticket only a lock dated before and otherwise onto another ticket
+# it names (Excluded). The shard refuses a lock above the paying ticket's
+# maximum per entry at the lock, since the maximum doesn't depend on the
+# destination, and checks a pickup's claim against the token's tags and the
+# paying ticket's allowed destinations, so an owner checks only what
+# depends on its destination before it delivers. The claim records in the
+# pickup's own step, before the cut-off, so the claim close plays no part;
+# a static payment writes no bars and no marks. Each run goes one epoch
+# past the soft-expiry deadline, so that recoveries from the lock point are
+# reached. PickupFinal, FirstPickupWins, ClaimValid, LockWithinMax,
+# LockBounded and HonestLockMax restate a shard's or the paying wallet's
+# rule (StaticPickupSecondPickup, StaticPickupNoPolicyCheck,
+# StaticPickupOverMaxRecorded and StaticPickupLongLockBounded show the
+# first four have content); OneExit follows from the pickup recording only
+# before the cut-off, the timeout only after it, and the lock's expiry
+# falling G + 2 epochs before the soft-expiry deadline
+# (StaticPickupEarlyTimeout shows it has content); OwnerPaid rests on the
+# owner's own policy, on that margin and on the maximum checked at the lock
+# (StaticPickupLongLock, StaticPickupOverMax, StaticPickupThiefPosted).
+# Regular and early updates aren't told apart: no property here counts
+# regular intervals (Hold.tla checks them).
+for c in "" DishonestPayer DishonestOwner BothDishonest ThiefWaits ThiefPolicy Lost Excluded; do
+  java -jar tla2tools.jar -deadlock -config StaticPickup$c.cfg StaticPickup.tla
+done
+# Expected to fail, each switching off one rule:
+#   StaticPickupEarlyTimeout: OneExit (with a shard that records a timeout
+#     before the lock's cut-off, once the payer posts its lock the owner's
+#     pickup and the payer's timeout are both recordable)
+#   StaticPickupSecondPickup: FirstPickupWins (with a shard that records a
+#     second pickup of a lock, the owner's pickups to two tickets are both
+#     recorded, two claims from one lock point)
+#   StaticPickupSecondPickupOnward: OnwardOnlineSafe (the same constants:
+#     an onward payee accepts online once the claim to its payer's ticket is
+#     recorded, and the second pickup's claim to the other ticket is
+#     recorded after it)
+#   StaticPickupNoPolicyCheck: ClaimValid (with a shard that doesn't check a
+#     pickup's claim, the owner picks up onto an accomplice's ticket the
+#     paying ticket's allowed destinations don't name)
+#   StaticPickupLongLock: OwnerPaid (with a shard that records a lock
+#     whatever its expiry, the payer locks to an expiry past the token's
+#     soft-expiry deadline, the owner delivers against the posted lock, and
+#     before the owner's pickup, still within the lock's expiry, the
+#     payer's recovery wallet recovers the token from the lock point)
+#   StaticPickupLongLockBounded: LockBounded (the same constants: the shard
+#     records a lock whose expiry falls less than G + 2 epochs before the
+#     soft-expiry deadline)
+#   StaticPickupOverMax: OwnerPaid (with a shard that checks the paying
+#     ticket's maximum per entry only at pickup, the payer locks an amount
+#     above it and posts the lock, the owner delivers against the posted
+#     lock, every pickup is refused for the maximum, and after the cut-off
+#     the lock times out to the payer)
+#   StaticPickupOverMaxRecorded: LockWithinMax (the same constants: the
+#     shard records a lock above the paying ticket's maximum per entry)
+# Expected to fail, as the page states (a stolen address key is the
+# owner's loss, like any stolen key; a static payee protects itself by
+# delivering only once its own pickup is recorded, StaticPickupThiefWaits):
+#   StaticPickupThiefPosted: OwnerPaid (a thief holds the address key and
+#     the owner delivers against the posted lock: the thief's pickup to its
+#     own ticket is recorded first, and the owner's is refused as the
+#     second)
+# Reachability, each expected to fail, showing a path is exercised:
+#   StaticPickupReachPickup: NeverPickedUp (the owner's pickup is recorded,
+#     with the lock's claim)
+#   StaticPickupReachTimeout: NeverTimedOut (no pickup is recorded by the
+#     cut-off and the payer's timeout is)
+#   StaticPickupReachThief: NeverThiefPicksUp (a thief holding the address
+#     key picks up the posted lock onto its own ticket; the page states it:
+#     a stolen address key is the owner's loss, the thief can pick up any
+#     pending payment at that address, and payers keep paying the address)
+#   StaticPickupReachOffline: NeverOfflineLoses (the owner signs pickups to
+#     two tickets and pays the token on offline from the one that isn't
+#     recorded; the payee holds a token whose recorded claim went to the
+#     other ticket, with no evidence against any ticket: the address key
+#     signs many times, and an address carries no group number; the page
+#     states it: the shard refuses a second pickup, a pickup's claim is a
+#     completion a later payee can check only online, and accepting one
+#     offline is the payee's own risk)
+#   StaticPickupReachShortLock: NeverRenegesEarly (the payer locks to an
+#     expiry shorter than the wallet rule's, the owner delivers against the
+#     posted lock and doesn't pick up by its expiry, and the payer's timeout
+#     records in an epoch in which a lock by the wallet rule would still
+#     take the owner's pickup: the rule is the paying wallet's, and the
+#     owner reads the expiry in the posted lock before it delivers)
+#   StaticPickupReachExcluded: NeverPickupAfterExclusion (an owner excluded
+#     from the start picks up onto another ticket it names)
+for c in EarlyTimeout SecondPickup SecondPickupOnward NoPolicyCheck LongLock LongLockBounded OverMax OverMaxRecorded ThiefPosted ReachPickup ReachTimeout ReachThief ReachOffline ReachShortLock ReachExcluded; do
+  java -jar tla2tools.jar -deadlock -config StaticPickup$c.cfg StaticPickup.tla
+done
+
+# Check v2 recovery after a lost device, by the holder's own recovery
+# wallet, a seed phrase, a named wallet and legal-identity recovery: an
+# honest holder that may lose its device and can't restore its TTC secret,
+# with four tickets each committing to the phrase, a named wallet and the
+# legal-identity nym, o1's token restricted by a schema that forbids
+# recovery, o2's ticket capped, o3 restricted, capped and on the clerk's
+# list from epoch 3, and o4 a ticket the holder takes after its
+# legal-identity claim ("" config); the same with a TTC secret the holder
+# restores (OwnRestored); with a dishonest named wallet, which recovers
+# from the soft-expiry deadline whether or not the holder lost anything
+# (NamedDishonest); with a dishonest holder and no ticket listed, which
+# pays whenever it likes and claims recovery as if its device were lost,
+# through any of its recoveries (Dishonest); with a phrase thief, which
+# also holds the opening kept with the phrase, the holder's other wallet's
+# tickets committing to the same phrase (Thief); and with a dishonest
+# holder whose ticket is listed, which holds its own opening (SelfClaim).
+# Under the page's rules: the holder's own recovery wallet's and its
+# phrase's recoveries pay the swap service under a payout tag naming a
+# ticket of the holder's other wallet, so the value arrives as a fresh
+# token with a fresh soft-expiry deadline; the value clerk marks a recovery
+# ticket for a legal-identity claim only on a request from the authority's
+# legal-identity recovery wallet, authenticated by a key the trust bundle
+# lists for it; the holder keeps its legal-identity opening offline with
+# its seed phrase; the authority's recovery wallet holds tickets a
+# restricted token's tags allow; and after a claim the holder re-commits,
+# its later tickets committing to a fresh salted commitment. Every token
+# has the same soft-expiry deadline and redemption period, and the list
+# starts no later than the deadline, so every recovery of a listed
+# ticket's token meets it. OnePerPoint, ListedOnlyAuthority,
+# AuthNeedsOpening, SchemaRule and CappedToReturn restate the shard's and
+# the value clerk's checks (PhraseRecoveryTwoEntries and
+# PhraseRecoveryUnmarked show the first two have content);
+# RecoveryNeverDisplacesSynced follows from the soft-expiry rule and
+# recovery opening at the deadline, as in Expiry.tla, given that a payee
+# that syncs records by its sync deadline (Overdue). Leftovers, stranded
+# tokens and recovery from a lock point are in Expiry.tla, JointLock.tla,
+# Hold.tla and StaticPickup.tla; the fresh token's later life on the
+# holder's other wallet, which the holder moves as any token it holds, and
+# a claim on the fresh commitment aren't modelled; regular and early
+# updates aren't told apart.
+for c in "" OwnRestored NamedDishonest Dishonest Thief SelfClaim; do
+  java -jar tla2tools.jar -deadlock -config PhraseRecovery$c.cfg PhraseRecovery.tla
+done
+# Expected to fail, each switching off one of the page's rules:
+#   PhraseRecoveryThiefLanding: PhraseOneSweep (with the holder's own and
+#     phrase recoveries landing the token on a ticket of its other wallet,
+#     which commits to the same phrase, instead of paying the swap service:
+#     the lost holder's phrase recovery moves o1 onto that ticket, where the
+#     token is still past its soft-expiry deadline, and the thief,
+#     recovering from that ticket's phrase nym, records a recovery entry
+#     from the new point before the holder exchanges it)
+#   PhraseRecoveryThiefLandingTwice: RecoversOnce (the same constants: the
+#     token's history holds two recovery entries, each the first from its
+#     own point)
+#   PhraseRecoverySelfMarked: ListedOnlyAuthority (with a value clerk that
+#     marks the recovery ticket a legal-identity proof binds, whoever asks,
+#     a dishonest holder, which holds its own opening, proves it binding a
+#     recovery ticket of its own keys, and the shard, which checks the mark,
+#     records the recovery from the listed ticket to the holder's own
+#     destination)
+#   PhraseRecoveryThiefMarked: ListedOnlyAuthority (the same marking, with
+#     an honest holder: the phrase thief, which holds the opening kept with
+#     the phrase, recovers the listed ticket's token to its own destination)
+#   PhraseRecoveryOpeningLost: LostHasExit (with the opening kept only on
+#     the device, the holder loses its device before opening its
+#     commitment, and the listed ticket's token, which leaves only by the
+#     authority's marked recovery, has no exit)
+#   PhraseRecoveryAuthNoTag: LostHasExit (with an authority whose recovery
+#     wallet holds no ticket under a schema the restricted token's tag
+#     allows, the holder opens its commitment, and the listed ticket's
+#     restricted token, which leaves only by the authority's recovery and
+#     only to a ticket its tag allows, has no exit)
+#   PhraseRecoveryNoRecommit: AuthOnlyClaimed (with a holder that doesn't
+#     re-commit after its claim, the ticket it takes after the claim
+#     commits to the opened commitment, and from the soft-expiry deadline
+#     the authority finds it and recovers its token)
+#   PhraseRecoveryUnmarked: ListedOnlyAuthority (with a shard that records
+#     a recovery entry from a listed ticket from any recovery ticket, the
+#     lost holder's phrase recovery moves the listed ticket's token, to its
+#     return destination)
+#   PhraseRecoveryPhraseNotOwn: LostHasExit (with the phrase not counting as
+#     the holder's own recovery for a token whose schema forbids recovery,
+#     the holder can't restore its TTC secret, and the restricted token on a
+#     ticket that isn't listed has no exit: Claim 9)
+#   PhraseRecoveryTwoEntries: OnePerPoint (with a shard that records a
+#     second recovery entry from a point, the holder's phrase recovery and
+#     its named wallet both record one from the capped ticket's point)
+# Reachability, each expected to fail, showing a path is exercised:
+#   PhraseRecoveryReachUnsynced: NeverDisplaced (the holder pays a token to
+#     a payee that doesn't sync, and from the soft-expiry deadline a
+#     recovery moves the token, here the authority's, the holder having
+#     opened its commitment, displacing that payee, which is no one's
+#     double spend)
+#   PhraseRecoveryReachThief: NeverThiefRecovers (the thief's phrase
+#     recovery moves a token from the holder's ticket to its own, the one
+#     sweep the page accepts)
+#   PhraseRecoveryReachAuthority: NeverAuthRecovers (the holder opens its
+#     commitment, and the authority's marked recovery moves the listed
+#     ticket's restricted, capped token)
+#   PhraseRecoveryReachAuthUnlisted: NeverAuthUnlisted (once the holder
+#     opens its commitment, the authority's recovery wallet recovers from a
+#     ticket that isn't on the list, one the holder took before its claim,
+#     which commits to the opened commitment, as any recovery wallet for
+#     that ticket's nym, here the capped ticket's token to its return
+#     destination: what re-commitment keeps from the tickets the holder
+#     takes after its claim)
+#   PhraseRecoveryReachLater: NeverLaterRecovered (the holder opens its
+#     commitment, takes the later ticket, committing to a fresh commitment,
+#     loses its device, and its phrase recovers that ticket's token)
+for c in ThiefLanding ThiefLandingTwice SelfMarked ThiefMarked OpeningLost AuthNoTag NoRecommit Unmarked PhraseNotOwn TwoEntries ReachUnsynced ReachThief ReachAuthority ReachAuthUnlisted ReachLater; do
+  java -jar tla2tools.jar -deadlock -config PhraseRecovery$c.cfg PhraseRecovery.tla
+done
+
+# Check v2 group clearing: the offender, in a hardware-endorsed class,
+# holds tickets expiring at 3 and 4, each carrying a number it picks from
+# {1, 2}, revoked from epoch 2; the bystander, in a class with no hardware
+# enforcement, holds a ticket carrying 1 that expires at 6; payees up to an
+# epoch behind the network's, accepting seen roots up to an epoch old; and
+# the offender in the class with no hardware enforcement, its numbers 1,
+# the bystander in a hardware-endorsed class picking from {1, 2} (Narrow).
+for c in "" Narrow; do
+  java -jar tla2tools.jar -deadlock -config GroupClear$c.cfg GroupClear.tla
+done
 # Expected to fail:
-#   GroupClearNoCheck: NoRevokedSigner (without the expired-signer check,
-#     once the bit is clear, a payee accepts a payment the revoked ticket
-#     signs, dated by its expiry; the check has content because the bit
+#   GroupClearNoCheck: NoRevokedSigner (without the expired-signer check:
+#     ticket o1, expiring at 3, carries a number o2 doesn't, so its bit is
+#     clear from 4, and a payee whose newest learned epoch is 4 accepts a
+#     payment o1 signs dated 3; the check has content because the bit
 #     clears within the seen-root age limit of the expiry, which the page's
-#     rule, clearing once every ticket issued into the group has expired,
-#     allows: a bit that cleared later would make a payee that sees it clear
-#     refuse the entry's date anyway)
-java -jar tla2tools.jar -deadlock -config GroupClearNoCheck.cfg GroupClear.tla
+#     rule allows)
+# Reachability, each expected to fail, showing a path is exercised:
+#   GroupClearOldRule: NoBlockAfterOffender (with a bit set until every
+#     ticket carrying its number has expired: o1, expiring at 3, carries the
+#     bystander's number 1, and a payee in epoch 4 refuses the bystander's
+#     payment for that bit, which stays set to 6, the bystander's own
+#     expiry, so its ticket is refused for the rest of its life)
+#   GroupClearBystanderSwap: NeverBystanderSwapped (in epoch 2, its number
+#     revoked, the clerk records the bystander's clearance and the swap
+#     service records its entry)
+for c in NoCheck OldRule BystanderSwap; do
+  java -jar tla2tools.jar -deadlock -config GroupClear$c.cfg GroupClear.tla
+done
+
+# Check the v2 rejoin under the draft's rules: the honest member, the
+# offender and the accomplice start in line L2 (registrar r2, which may
+# disappear, class c2, whose break no update repairs), beside line L1
+# (registrar r1, class c1, whose break an update repairs), with three
+# challenges in five epochs (Rejoin, under a minute); the accomplice
+# starting in L1 and both lines in class c1 (Lines, about a minute); L2's
+# groups filling and reaching the end of their lifetime, with two challenges
+# in three epochs (Fill, under two minutes); L1's (Lifetime); and a device
+# registrar counting the challenges since a device's current NAC from the
+# epoch the NAC was issued in, with three challenges in five epochs
+# (SinceIssued, which leaves out AskedOnce: a device that took its NAC in a
+# challenge's epoch is asked it again at its next reissuance).
+for c in "" Lines Fill Lifetime SinceIssued; do
+  java -jar tla2tools.jar -deadlock -config Rejoin$c.cfg Rejoin.tla
+done
+# Expected to fail, each switching off one rule of the draft:
+#   RejoinNoClerk: OffenderNoTickets (the clerk asking nothing in the
+#     quarantine epoch: the offender's fork is evidenced by the roll that
+#     starts epoch 2, quarantining its L2 group, and it gets tickets on its
+#     access ticket naming that group in epoch 2)
+#   RejoinCurrentOnly: GapBounded (the device registrar asking only the
+#     challenges on the device's current group: the offender's fork
+#     quarantines L2's group 0 in epoch 2; the accomplice requests tickets
+#     on it, answering the clerk's challenge, and takes its next NAC in
+#     group 1; its own fork on group 0, evidenced in epoch 3, reaches groups
+#     0 and 1, and at r1 it is asked only group 1's challenges, none, and
+#     takes a NAC)
+#   RejoinOpenReach: OffenderNoTickets (a challenge on a closed group
+#     quarantining only that group and its line's open group: L2's group 0
+#     fills, the offender requests tickets on it, group 0's lifetime ends
+#     and the offender takes its next NAC in group 1, which fills too; its
+#     fork on group 0 quarantines groups 0 and 2, and the offender, in group
+#     1, gets tickets)
+#   RejoinTwoNACs: OneWorkingNAC (a device registrar issuing a dishonest
+#     device its next NAC at any time: the offender takes a NAC in L1 in
+#     epoch 1, and from epoch 2 its L2 NAC and its L1 NAC both work)
+#   RejoinRelayed: OffenderNoTickets (the clerk taking the nym_T a request
+#     shows, unproven: in its group's quarantine epoch the offender answers
+#     with the accomplice's nym_T)
+#   RejoinTwoTTCs: OffenderNoTickets (the TTC registrar issuing a second TTC
+#     for one NAC secret: in its group's quarantine epoch the offender takes
+#     a second TTC and requests under it, its nym_T not the evidenced
+#     ticket's)
+#   RejoinAheadUnchecked: OffenderNoTickets (services taking an access
+#     ticket issued ahead that names a revoked group: in epoch 3, after its
+#     group's quarantine epoch, the offender gets tickets, unchallenged)
+#   RejoinLeafAtOnce: OneWorkingNAC (a fresh NAC working in the epoch it is
+#     issued: the offender's fork quarantines L2's group 0 in epoch 2, and a
+#     member of that group, here the accomplice, takes its next NAC in L1 at
+#     once and holds two working NACs for the rest of the epoch)
+#   RejoinSinceSealed: GapBounded (a device registrar counting the
+#     challenges since a device's current NAC from the epoch its leaf is
+#     sealed in: the offender's fork quarantines L2's group 0 by the roll
+#     that starts epoch 3; the accomplice takes its next NAC in group 1 in
+#     epoch 3, its leaf sealed at the start of epoch 4; its own fork, on a
+#     ticket from epoch 2 carrying only numbers the offender's evidence
+#     revoked, is evidenced in epoch 3 without a roll, dated 3, and reaches
+#     groups 0 and 1; at r1 it is asked the challenges dated 4 or later,
+#     none, and takes a NAC)
+# Reachability, each expected to fail, showing a path is exercised:
+#   RejoinAtOnce: HonestServedInQuarantine (a quarantined group revoked at
+#     once, so the clerk's challenge is never asked: the offender's fork
+#     quarantines L2's group 0 in epoch 2, and the honest member there gets
+#     no tickets for the rest of the epoch)
+#   RejoinGap: NeverGapTickets (the offender's fork quarantines L2's group 0
+#     in epoch 2; the accomplice requests tickets on it, answering the
+#     clerk's challenge, and takes its next NAC at r1, in L1; its own fork
+#     on its L2 ticket, evidenced in epoch 3, reaches L2's groups only, and
+#     it gets tickets on its L1 NAC: the gap the page states)
+#   RejoinGapEnds: NeverGapEnds (that accomplice's L1 group fills and
+#     reaches the end of its lifetime: it holds no NAC that works, and
+#     GapBounded gives it no other)
+#   RejoinUnrepaired: NeverStranded (the offender's fork under class c2's
+#     hardware schema, a break no update repairs, quarantines c2's groups;
+#     the honest member there can't take its next NAC, and its tokens leave
+#     only by recovery)
+for c in NoClerk CurrentOnly OpenReach TwoNACs Relayed TwoTTCs AheadUnchecked LeafAtOnce SinceSealed AtOnce Gap GapEnds Unrepaired; do
+  java -jar tla2tools.jar -deadlock -config Rejoin$c.cfg Rejoin.tla
+done
 
 # Check v2 restricted tokens, with a token of 3 at a rate of 1/2, so a fee on
 # the unencumbered child differs from one on the whole split token (takes
@@ -1433,7 +1774,8 @@ The v2 models are bounded, and leave out some of the design on purpose:
   mark gives way to it; tags
   aren't modelled, so that the recovery carries every tag but the joint tag
   isn't checked, and a recovery entry isn't held to the revoked-group
-  clearance (GroupClear.tla models payments only). The recovery wallet's
+  clearance (GroupClear.tla models payments and entries to the swap
+  service, not recovery entries). The recovery wallet's
   exchange at the swap service, and ordinary recovery of the
   counterparty's token after it completes to the lost owner's destination,
   aren't modelled. A completion is anyone's request in the model; on the
@@ -1581,12 +1923,47 @@ The v2 models are bounded, and leave out some of the design on purpose:
   onward payee isn't modelled.
 - **Restricted.tla.** No recovery or swap payout entries, so that a
   recovery keeps the restriction tag isn't checked here.
-- **GroupClear.tla.** One revoked ticket, and only payments it signs; the
-  bit clears at a fixed epoch after its expiry, standing for the expiry of
-  the group's last ticket. A token whose history passed through the group
-  earlier, covered by the payee's policy for offline hops, isn't modelled,
-  nor is evidence reaching the clerk, which the bit's first epoch stands
-  for.
+- **GroupClear.tla.** Two offender tickets, one bystander ticket and the
+  operator's swap-service ticket, with numbers 0..2 in two nested ranges;
+  the first epoch whose update revokes the offender's numbers stands for
+  evidence reaching the clerk. Only payments the offender's tickets sign,
+  and the bystander's refused payments, are modelled; a token whose
+  history passed through a revoked number earlier, covered by the payee's
+  policy for offline hops, isn't, nor are redemption periods or recovery
+  entries. Each ticket's tokens leave by one entry to the swap service.
+  The offender makes no ticket request, its NAC group quarantined
+  (Rejoin.tla), so it records no clearance.
+- **Rejoin.tla.** Members are their NAC secrets; pseudonyms are values and
+  proofs are guards, so an answer to the clerk's challenge matches the
+  offender's `nym_T` exactly when it is the evidenced ticket's TTC's own,
+  and a device's NAC pseudonym under the basename of the offender's
+  access-ticket request is the offender's exactly when the device holds
+  the offender's secret. Two lines of NAC groups stand for device
+  registrars' groups in a class; a line's open group filling and a closed
+  group's lifetime ending stand for the trust bundle's group size and
+  lifetime, and the bound on groups per line also bounds the evidence the
+  model proves. A member holds an access ticket for every epoch each of
+  its NACs works in, so access tickets' own epochs, the per-(service,
+  epoch, j) basenames and the overlap of consecutive epochs aren't
+  modelled: a quarantined group is revoked by the update that starts the
+  next epoch, and a fresh NAC works from that update, when its leaf is
+  sealed. Evidence is published by a roll, dated by the epoch it starts;
+  evidence on a ticket requested in an earlier epoch may also arrive
+  without one (its tickets' numbers already revoked, or the tickets
+  expired), quarantining for the rest of the current epoch; the roll
+  budget, which would hold evidence to the next update, isn't modelled. A
+  class break quarantines every group of the class, those of members that
+  rejoined with the update included, and the update exists for every break
+  of a class in Repairable. Only the dishonest members' tickets are
+  recorded, and honest members' requests only in a quarantine epoch. The
+  gap the page states is OffenderExcluded's and OffenderNoTickets's
+  exception: a NAC group in another line than the challenged group, and,
+  for a class break, in another class. Group numbers, the bitfield and a
+  bystander's clearance are GroupClear.tla's; the TTC form of the
+  challenge, the device's attestation beyond the repairing update, the
+  device registrar's out-of-band path and a fresh registration with a
+  fresh secret aren't modelled, nor is recovery beyond an honest member
+  left with no next NAC.
 
 ## Fork Detection Model
 
