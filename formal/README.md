@@ -28,7 +28,7 @@ Or use the VS Code TLA+ extension for an integrated experience.
 | Static pickup (v2) | `StaticPickup.tla` | the v2 core design (not yet in code) | "Static addresses: a one-sided hold" on the page, the tokenmap's static-payment checks, and Claim 2's static payment. A payment to a static address as a hold with one side, one token in its own shard, with its own cut-off as in Hold.tla: the payer locks the token to the address, under the paying wallet's rule (the latest expiry the margins allow: no later than the paying ticket's expiry or the token's expiry, G + 2 epochs before the soft-expiry deadline, the redemption period G + 1 epochs past the claim close), and posts it by its cut-off, the shard refusing at the lock a lock above the paying ticket's maximum per entry; the owner, or whoever holds the address key, picks it up by a signature over the lock point and a destination ticket, recorded only once the lock is and before the cut-off, the first pickup winning and its claim recorded in the same step, refused if the claim fails the checks of an entry to that ticket (the token's tags, the paying ticket's allowed destinations, a revoked ticket's date, and the maximum, which the lock already passed); with no pickup by the cut-off, or a lock that missed its own, the payer times out to the swap service, no timeout recording from a listed ticket or under a payout its policy refuses, and from the soft-expiry deadline the token goes back to the payer's side by recovery. Against a dishonest payer (an oversized lock, a shorter lock, a lock over a spent token, a second entry from the lock point, no post, an early timeout), a dishonest owner (two pickups, an accomplice's ticket, a pickup after its exclusion), a thief of the address key and onward payees online and offline: the payer gets the token back only with no pickup recorded, and never after one (PickupFinal); a pickup never meets a recordable timeout or recovery (OneExit); nobody strands the payer (NotStuck); the first pickup wins (FirstPickupWins); every recorded claim passes the checks (ClaimValid); an onward payee that checks online holds the recorded claim (OnwardOnlineSafe); the recorded lock is within the paying ticket's maximum per entry (LockWithinMax) and the margins (LockBounded), an honest payer's at the wallet rule's expiry (HonestLockMax); an owner that delivers only against a posted lock it can still pick up, checking only what depends on its destination, and picks up by its expiry, or only once its own pickup is recorded, is paid (OwnerPaid). Reached, as the page states: a thief holding the address key picks up a pending payment onto its own ticket, the owner's loss, an owner that delivers only once its own pickup is recorded never being short; an offline onward payee loses to a second pickup, with no evidence against any ticket, accepting a completion offline being the payee's own risk. Also reached: a payer's shorter lock times out before the wallet rule's lock would have; an excluded owner picks up onto another ticket |
 | Phrase recovery (v2) | `PhraseRecovery.tla` | the v2 core design (not yet in code) | Claims 2, 5, 9 and 10, "Recovery after a lost device" and its seed-phrase and legal-identity bullets, "Tickets named by evidence", the Schemas recovery bullet and the tokenmap's recovery-entry checks on the page. A holder's tickets, each committing to recovery nyms (its own recovery wallet's, a seed phrase's, a named wallet's, a legal-identity nym from the opening of a private commitment), a token's tag naming a schema that forbids recovery, a capped ticket naming a return destination, a ticket on the clerk's list, and a ticket the holder takes after a legal-identity claim: from each token's soft-expiry deadline, a shard records one recovery entry from its point, from a listed ticket only from a recovery ticket the value clerk marked for a legal-identity claim, which it marks only on a request from the authority's legal-identity recovery wallet, a restricted token only by the holder's own recovery wallet, the phrase key or, from a listed ticket, a marked recovery, to a ticket its tag allows, a capped ticket's token only to its return destination, but for a marked recovery from a listed ticket, and the holder's own recovery wallet's and its phrase's recoveries paying the swap service under a payout tag naming a ticket of the holder's other wallet, so the value arrives there as a fresh token with a fresh soft-expiry deadline. The holder keeps its legal-identity opening offline with its seed phrase, the authority's recovery wallet holds tickets a restricted token's tags allow, and after a claim the holder re-commits for its later tickets. Against a phrase thief, which also holds the opening kept with the phrase, a dishonest named wallet, an authority without the holder's opening, a dishonest holder and payees that don't sync: no recovery displaces a payee that syncs (RecoveryNeverDisplacesSynced, as in Expiry.tla); one recovery entry from each point (OnePerPoint), and a token recovers once (RecoversOnce); a phrase thief gets one sweep and nothing the holder recovered (PhraseOneSweep); from a listed ticket only the authority's recovery moves tokens, whether a dishonest holder or a phrase thief brings the opening to the value clerk itself (ListedOnlyAuthority); the authority recovers nothing before the holder opens its commitment (AuthNeedsOpening), and nothing from a ticket the holder took after its claim (AuthOnlyClaimed); the schema rule and the return destination bind every recovery (SchemaRule, CappedToReturn); every token of a holder that lost its device has an exit until its redemption period ends, a restricted one through the phrase when the holder's TTC secret can't be restored (LostHasExit, Claim 9). Each of the page's rules is needed: landing the holder's recovery on its other wallet's ticket lets a phrase thief recover it again from there; a mark on any request lets a holder or a phrase thief recover its listed ticket's tokens itself; an opening kept only on the device, or an authority holding no ticket a restricted token's tag allows, leaves a listed ticket's token with no exit; and without re-commitment the authority recovers from tickets the holder takes after its claim |
 | Group clearing (v2) | `GroupClear.tla` | the v2 core design (not yet in code) | "Group numbers on tickets", "The bitfield gossips as before" and "Bystanders by number" on the page. Wallets pick their tickets' numbers within their class's nested range, the operator's own ticket carrying a number outside every range; the offender's two tickets, from the evidenced request and one linked to it, have their numbers revoked at the evidence, each number's bit clearing once the offender's tickets carrying it have all expired, as v1's revocation record carries an expiration for each number; a payee refuses a payment from a ticket whose number's bit is set in its epoch update, and one signed by a ticket that has expired by its newest learned epoch: no payee that has learned an epoch at or after the revocation accepts a payment an offender's ticket signs, whatever its lag and however the payment is dated (NoRevokedSigner); no fork revokes the operator's number (OperatorNeverRevoked) or a number outside its offender's class's range (RevokedInRange); a payee refuses a bystander's payment for its number's bit only while one of the offender's tickets carrying that number is unexpired (NoBlockAfterOffender); the swap service records an entry from a ticket whose number is revoked only from a bystander whose clearance the clerk recorded, never from the offender's (SwapGate), and a bystander moves its token there while its number is revoked (reached). Without the expired-signer check, once a number's bit is clear, a payee accepts a payment an offender's ticket signs, dated by its expiry; with a bit set until every ticket carrying its number has expired, a bystander's ticket that expires after the offender's is refused for the rest of its life. A token whose history passed through a revoked number earlier is left to the payee's policy for offline hops, and isn't modelled |
-| Rejoin (v2) | `Rejoin.tla` | the v2 core design (not yet in code) | "The cascade", "Who can connect what", "Exclusion follows the device", "Every wallet has a registrar" and "Only a quarantined group's ticket requests carry a challenge" on the page, the answer to the clerk's challenge and the challenge at reissuance among the zero-knowledge statements, A8, A9, Flows, and the gap under What these sketches don't cover. Devices, each with one NAC secret, in two lines of NAC groups, each a device registrar's groups in one class, one registrar able to disappear, a line's groups filling and reaching the end of their lifetime; evidence of a fork by the offender or the accomplice, at any time, after an earlier rejoin included, proven as a challenge naming the evidenced ticket's TTC, the NAC group its access ticket names and the NAC secret behind it, published by a roll or, for a ticket requested in an earlier epoch, without one, which quarantines that group, and every later group of its line if the group has closed (after a fork under a hardware schema, a class break, every group of the class, the break repaired by an update for one class only), for the rest of the epoch, the group revoked at its end; the clerk challenging every request on an access ticket naming a group in its quarantine epoch, the answer being the requesting TTC's own `nym_T`; a device registrar challenging every reissuance, which a device takes only when its group is quarantined or its lifetime has ended, with every challenge proven since its current NAC was issued, on any group; a fresh NAC working from the next epoch, when its leaf is sealed, and an earlier one while its group works; an adversary that forks, withholds or delays any step, takes its next NAC at either registrar, asks for it early, asks for a second TTC, uses access tickets issued ahead and relays answers. Under the draft's rules (Rejoin, RejoinLines, RejoinFill, RejoinLifetime) nothing fails: once its fork is evidenced, every NAC the offender holds that still works, outside the gap, is in a group the challenge quarantined in the current epoch (OffenderExcluded), it gets no tickets after the challenge outside the gap (OffenderNoTickets), and it takes no NAC at any registrar, so the gap the page states ends when its group is revoked or reaches the end of its lifetime (GapBounded); a challenge on a closed group reaches every member whose NAC is in a later group of its line (LineReached); an honest member that must take its next NAC can, at its own registrar or at the other if its own is gone, unless its class broke with no update (HonestCanRejoin), the clerk never refuses it (HonestNeverRefused), it gets tickets in its group's quarantine epoch (HonestServedInQuarantine), and no device registrar asks it a challenge twice (AskedOnce); one TTC per NAC secret (OneTTCPerSecret); no device holds two working NACs (OneWorkingNAC), which rests on a fresh NAC working only from the next epoch's start, when its leaf is sealed (RejoinLeafAtOnce); the clerk asks a challenge only in the epoch of its quarantine (ClerkAsksInQuarantineEpoch). A clerk that asks nothing, a device registrar that asks only the challenges on the device's current group, or that counts the challenges since a NAC from the epoch its leaf is sealed in, a challenge on a closed group that reaches only the open group, a next NAC at any time, an unproven answer, a second TTC for one secret, and an access ticket issued ahead taken once its group is revoked each lose one of these; a revocation at once, with no clerk's challenge, leaves an honest member of the quarantined group with no tickets for the rest of the epoch (RejoinAtOnce). Reached: an offender getting tickets in the gap, and the gap's NAC group reaching the end of its lifetime; an honest member stranded in a class broken with no update |
+| Rejoin (v2) | `Rejoin.tla` | the v2 core design (not yet in code) | "Group numbers on tickets", "The cascade", "Who can connect what", "Exclusion follows the device", "Every wallet has a registrar" and "Only a quarantined group's ticket requests carry a challenge" on the page, the answer to the clerk's challenge and the challenge at reissuance among the zero-knowledge statements, A8, A9, Flows, and the gap under What these sketches don't cover. Devices, each with one NAC secret and one class, in two lines of NAC groups, each a device registrar's groups in one class, one registrar able to cease, a line's groups filling and living a fixed number of epochs; every challenge, and every closing of a ceased registrar's groups, published by an epoch update and dated by the epoch it starts; evidence of a fork by the offender or the accomplice, at any time, after an earlier rejoin included, one challenge for each evidenced batch, naming the evidenced ticket's TTC, the NAC group its access ticket names and the NAC secret behind it, which quarantines that group for the epoch its update starts if the group works and isn't quarantined, and otherwise nothing more, the group revoked at that epoch's end, or at once with no soft epoch (the operator's policy); a fork the clerk may judge a hardware failure, after which the clerk challenges the class's requests in that epoch, and a further double spend from the class while its hardware is marked unendorsed, which revokes every group of the class at once, its devices coming back only on the repairing update (which exists for one class only); the clerk challenging every request on an access ticket naming a group in its quarantine epoch, the answer being the requesting TTC's own `nym_T`, which a member gives only to a proven challenge; access tickets requested ahead under a sealed leaf before its group's quarantine, and issued for a fresh leaf right after it is sealed; a device registrar challenging every reissuance, which a device takes only when its group is quarantined, revoked or closed or its lifetime has ended, at its own registrar while it exists, keyed on its record of the device's latest NAC, with every challenge dated no earlier than the epoch that NAC's leaf was sealed in, on any group, and, once that registrar has ceased and its groups are closed, at another registrar of its class, over the same secret, showing its latest leaf and asked the same; a fresh NAC working from the next epoch, when its leaf is sealed, always in a group of the device's class, and an earlier one while its group works; an adversary that forks, withholds or delays any step, asks for its next NAC early showing any leaf it holds, asks for a second TTC, uses access tickets issued ahead and relays answers, and a dishonest clerk that names an honest member's ticket in an unproven challenge. Under the draft's rules (Rejoin, RejoinLines, RejoinFill, RejoinLifetime, RejoinCease, and RejoinNoSoftEpoch with no soft epoch) nothing fails: once its fork is evidenced, every NAC group the offender holds a NAC in that still works, outside the gap, is one whose requests the clerk challenges with it in the current epoch (OffenderExcluded), it gets no tickets after the challenge outside the gap (OffenderNoTickets), and it takes no NAC at any registrar, its own or, after its own has ceased, another, so the gap the page states, a NAC it held in any other group than the challenged one (after a hardware failure, outside its class in the failure's epoch), ends at its next reissuance, when that group is quarantined, revoked or closed or its lifetime ends (GapBounded); an honest member that must take its next NAC can, at its own registrar or, once that has ceased, at another of its class, unless its class's groups were all revoked with no update or no registrar is left for its class (HonestCanRejoin), the clerk never refuses it (HonestNeverRefused), it gets tickets in its group's quarantine epoch on the access tickets it holds for it (HonestServedInQuarantine, with a soft epoch), it holds an access ticket in the epoch its fresh leaf is sealed at (HonestServedAfterRejoin), and no device registrar asks it a challenge twice, at a reissuance or a registration (AskedOnce); one TTC per NAC secret (OneTTCPerSecret); no device holds two working NACs (OneWorkingNAC), and every NAC is in a group of its device's class (NACInClass); the clerk asks a challenge only in the epoch of its publication (ClerkAsksInQuarantineEpoch); after a hardware failure and a further double spend from another batch of the class, no device of the class holds a working NAC sealed before the further one (ClassFixed), and a class's groups are all revoked only then (ClassRevokedOnTwoBatches). A clerk that asks nothing, or after a hardware failure only the quarantined group's requests, a further double spend that revokes only its own group, evidence against a named batch raising a further challenge, a device registrar that asks only the challenges on the device's current group, or counts them from the epoch before the device's leaf was sealed, or only after it, a next NAC at any time, another registrar taking a device while its own exists, a registrar keying its rules on the leaf a device shows, a ceased registrar's groups left open, a registration at another registrar that asks only the challenges dated within one NAC lifetime, an unproven answer, a second TTC for one secret, an access ticket issued ahead taken once its group is revoked or closed, a fresh NAC working at once, no access ticket for the epoch a fresh leaf is sealed at, and a member answering an unproven challenge each lose one of these; a revocation at once, with no soft epoch, leaves an honest member of the quarantined group with no tickets for the rest of the epoch (RejoinAtOnce). Reached: an offender that moved on to a later group of its line getting tickets in the gap, and the gap's NAC group reaching the end of its lifetime; an honest member stranded in a class whose groups were all revoked with no update, and one whose registrar ceased with no other registrar for its class |
 
 ## Running TLC
 
@@ -230,16 +230,23 @@ java -jar tla2tools.jar -config P2PTransaction.cfg P2PTransaction.tla
 # the swap service's check and the offender making no ticket request; and
 # in Rejoin.tla, OneTTCPerSecret, which restates the TTC registrar's rule
 # (RejoinTwoTTCs shows it has content, failing OffenderNoTickets),
-# LineReached, which restates the reach of a challenge on a closed group
-# (RejoinOpenReach shows it has content, failing OffenderNoTickets),
-# HonestNeverRefused, which follows from an answer being the requesting
-# TTC's own nym_T and an honest member never forking, AskedOnce, which
-# follows from a device registrar asking only the challenges proven since
-# the device's current NAC was issued (RejoinSinceIssued, counting them from
-# the NAC's epoch, would fail it), ClerkAsksInQuarantineEpoch, which follows
-# from the clerk asking only in a group's quarantine epoch, and
-# HonestCanRejoin, which follows from the guards, one registrar staying
-# (RejoinUnrepaired reaches its exception).
+# NACInClass, which restates a registrar issuing only into the device's
+# class, HonestNeverRefused, which follows from an answer being the
+# requesting TTC's own nym_T, an honest member never forking and answering
+# only proven challenges (RejoinUnproven shows the check has content),
+# AskedOnce, which follows from challenges being published only by epoch
+# updates and every registrar, at a reissuance or a registration, counting
+# from the epoch the device's latest leaf was sealed in (RejoinSinceIssued,
+# counting from the epoch before, fails it), ClerkAsksInQuarantineEpoch,
+# which follows from the clerk asking only in a challenge's epoch,
+# HonestServedInQuarantine, which with a soft epoch follows from a
+# quarantined group working for the rest of its epoch (RejoinAtOnce, with
+# none, fails it), HonestServedAfterRejoin, which restates the access
+# tickets issued right after a leaf is sealed (RejoinAccessLate fails it
+# without them), ClassRevokedOnTwoBatches, which restates one challenge for
+# each evidenced batch (RejoinRepeats fails it), and HonestCanRejoin, which
+# follows from the guards (RejoinUnrepaired and RejoinOrphaned reach its
+# exceptions).
 # The receiving margin's job is HasInterval, in Expiry.tla, JointLock.tla
 # (where it is HasIntervalOnward and HasIntervalLock together) and Hold.tla,
 # which derives from the margin, the age limit, the lag and the roll budget
@@ -1562,40 +1569,89 @@ done
 
 # Check the v2 rejoin under the draft's rules: the honest member, the
 # offender and the accomplice start in line L2 (registrar r2, which may
-# disappear, class c2, whose break no update repairs), beside line L1
-# (registrar r1, class c1, whose break an update repairs), with three
-# challenges in five epochs (Rejoin, under a minute); the accomplice
-# starting in L1 and both lines in class c1 (Lines, about a minute); L2's
-# groups filling and reaching the end of their lifetime, with two challenges
-# in three epochs (Fill, under two minutes); L1's (Lifetime); and a device
-# registrar counting the challenges since a device's current NAC from the
-# epoch the NAC was issued in, with three challenges in five epochs
-# (SinceIssued, which leaves out AskedOnce: a device that took its NAC in a
-# challenge's epoch is asked it again at its next reissuance).
-for c in "" Lines Fill Lifetime SinceIssued; do
+# cease, class c2, whose break no update repairs), beside line L1
+# (registrar r1, class c1, whose break an update repairs), either class's
+# fork may be judged a hardware failure, and a dishonest clerk may issue one
+# unproven challenge, with three challenges in six epochs (Rejoin, about ten
+# seconds); the accomplice starting in L1 and both lines in class c1, so
+# r2's devices register with r1 once r2 has ceased (Lines); L2's groups
+# filling, four to the line, and living two epochs, so members move on
+# through later groups of the line, with two challenges in five epochs
+# (Fill, under a minute and a half); L1's, with the accomplice starting
+# there (Lifetime); Rejoin with no soft epoch, the operator's policy
+# (NoSoftEpoch, which leaves out HonestServedInQuarantine); and both lines
+# in class c1 with L2's groups filling and living two epochs, so a device
+# of r2 registers with r1 showing its latest leaf (Cease, about two
+# minutes).
+for c in "" Lines Fill Lifetime NoSoftEpoch Cease; do
   java -jar tla2tools.jar -deadlock -config Rejoin$c.cfg Rejoin.tla
 done
 # Expected to fail, each switching off one rule of the draft:
-#   RejoinNoClerk: OffenderNoTickets (the clerk asking nothing in the
-#     quarantine epoch: the offender's fork is evidenced by the roll that
-#     starts epoch 2, quarantining its L2 group, and it gets tickets on its
-#     access ticket naming that group in epoch 2)
+#   RejoinNoClerk: OffenderNoTickets (the clerk asking nothing: the
+#     offender's fork, published by the update that starts epoch 3,
+#     quarantines L2's group 0, and it gets tickets on its access ticket
+#     naming that group in epoch 3)
+#   RejoinNoClassChallenge: OffenderNoTickets (the clerk asking, after a
+#     hardware failure it judged, only the quarantined group's requests:
+#     the offender's fork quarantines L2's group 0 in epoch 2; the
+#     accomplice answers the clerk's challenge, gets tickets there and takes
+#     its next NAC in group 1; its own fork, judged a hardware failure of
+#     class c2, is published in epoch 3, quarantines nothing, group 0 being
+#     revoked, and the accomplice gets fresh tickets on group 1 in that
+#     epoch, unchallenged)
+#   RejoinNoClassRevoke: ClassFixed (a further double spend from a class
+#     marked unendorsed revoking only its own group: the offender's fork,
+#     judged a hardware failure of class c2, quarantines L2's group 0 in
+#     epoch 2, and the honest member takes its next NAC in group 1; the
+#     accomplice's fork, from another batch, is published in epoch 3, and
+#     the honest member's group 1 NAC works on with no fix)
+#   RejoinRepeats: ClassRevokedOnTwoBatches (evidence against a batch
+#     already named raising a further challenge: the offender's fork, judged
+#     a hardware failure of class c2, is published in epoch 2, and a second
+#     fork from the same batch, in epoch 3, counts as a further double spend
+#     and revokes every c2 group on one batch's evidence)
 #   RejoinCurrentOnly: GapBounded (the device registrar asking only the
-#     challenges on the device's current group: the offender's fork
-#     quarantines L2's group 0 in epoch 2; the accomplice requests tickets
-#     on it, answering the clerk's challenge, and takes its next NAC in
-#     group 1; its own fork on group 0, evidenced in epoch 3, reaches groups
-#     0 and 1, and at r1 it is asked only group 1's challenges, none, and
-#     takes a NAC)
-#   RejoinOpenReach: OffenderNoTickets (a challenge on a closed group
-#     quarantining only that group and its line's open group: L2's group 0
-#     fills, the offender requests tickets on it, group 0's lifetime ends
-#     and the offender takes its next NAC in group 1, which fills too; its
-#     fork on group 0 quarantines groups 0 and 2, and the offender, in group
-#     1, gets tickets)
+#     challenges on the device's current group: L2's group 0 fills and the
+#     accomplice gets tickets there; at the end of group 0's lifetime it
+#     takes its next NAC in group 1, and its fork on group 0, published in
+#     epoch 5, quarantines nothing; when group 1's lifetime ends it is asked
+#     only group 1's challenges, none, and takes a NAC in group 2)
+#   RejoinSinceIssued: AskedOnce (a device registrar counting the challenges
+#     from the epoch before the device's current leaf was sealed, the epoch
+#     it was issued in: the offender's fork quarantines L2's group 0 in epoch
+#     2, and the honest member takes its next NAC in group 1 then, answering
+#     that challenge; the accomplice's fork on group 1 quarantines it in
+#     epoch 4, and at its next reissuance the honest member is asked the
+#     epoch-2 challenge again)
+#   RejoinSinceAfter: GapBounded (a device registrar asking only the
+#     challenges dated after the epoch the device's current leaf was sealed
+#     in: the offender gets tickets on L2's group 0 in epoch 2 and, at the
+#     end of group 0's lifetime, takes its next NAC in group 1, sealed at
+#     epoch 4; its fork is published by that update, dated 4, quarantining
+#     nothing, and when group 1's lifetime ends it is not asked it and
+#     takes a NAC in group 2)
 #   RejoinTwoNACs: OneWorkingNAC (a device registrar issuing a dishonest
-#     device its next NAC at any time: the offender takes a NAC in L1 in
-#     epoch 1, and from epoch 2 its L2 NAC and its L1 NAC both work)
+#     device its next NAC at any time: the offender takes a second leaf in
+#     L2's group 0 in epoch 1, and from epoch 2 both work)
+#   RejoinForeign: OneWorkingNAC (both lines in class c1, and another
+#     registrar of its class taking a dishonest device while its own exists,
+#     keyed on the leaf it shows: the offender's fork quarantines L2's group
+#     0 in epoch 2; the accomplice takes a NAC in L1 at r1, and shows its
+#     group 0 leaf to r2 for a NAC in group 1, both working from epoch 3)
+#   RejoinShownLeaf: OneWorkingNAC (a registrar keying its rules on the leaf
+#     the device shows: the accomplice takes its next NAC in L2's group 1 in
+#     its group's quarantine epoch, the group fills, and it shows its
+#     quarantined group 0 leaf for a NAC in group 2, both working from the
+#     next epoch)
+#   RejoinUnclosed: OneWorkingNAC (both lines in class c1, and the operator
+#     not closing a ceased registrar's groups: r2 ceases, and the honest
+#     member registers with r1, its L2 NAC still working beside its L1 NAC)
+#   RejoinCeaseWindow: GapBounded (a registration at another registrar
+#     asking only the challenges dated within one NAC lifetime before it:
+#     the offender's fork quarantines L2's group 0 in epoch 2 and it never
+#     rejoins; r2 ceases and its groups are closed by the update that
+#     starts epoch 5, and the offender registers with r1 over its old
+#     secret, asked only the challenges dated 3 or later, and takes a NAC)
 #   RejoinRelayed: OffenderNoTickets (the clerk taking the nym_T a request
 #     shows, unproven: in its group's quarantine epoch the offender answers
 #     with the accomplice's nym_T)
@@ -1604,39 +1660,44 @@ done
 #     a second TTC and requests under it, its nym_T not the evidenced
 #     ticket's)
 #   RejoinAheadUnchecked: OffenderNoTickets (services taking an access
-#     ticket issued ahead that names a revoked group: in epoch 3, after its
-#     group's quarantine epoch, the offender gets tickets, unchallenged)
+#     ticket issued ahead that names a revoked or closed group: r2 ceases
+#     and its groups are closed, the offender gets tickets on its closed
+#     group, and after its fork is published it gets tickets there again,
+#     unchallenged)
 #   RejoinLeafAtOnce: OneWorkingNAC (a fresh NAC working in the epoch it is
-#     issued: the offender's fork quarantines L2's group 0 in epoch 2, and a
-#     member of that group, here the accomplice, takes its next NAC in L1 at
-#     once and holds two working NACs for the rest of the epoch)
-#   RejoinSinceSealed: GapBounded (a device registrar counting the
-#     challenges since a device's current NAC from the epoch its leaf is
-#     sealed in: the offender's fork quarantines L2's group 0 by the roll
-#     that starts epoch 3; the accomplice takes its next NAC in group 1 in
-#     epoch 3, its leaf sealed at the start of epoch 4; its own fork, on a
-#     ticket from epoch 2 carrying only numbers the offender's evidence
-#     revoked, is evidenced in epoch 3 without a roll, dated 3, and reaches
-#     groups 0 and 1; at r1 it is asked the challenges dated 4 or later,
-#     none, and takes a NAC)
+#     issued: the offender's fork quarantines L2's group 0 in epoch 3, and
+#     the honest member takes its next NAC in group 1 at once, holding two
+#     working NACs for the rest of the epoch)
+#   RejoinAccessLate: HonestServedAfterRejoin (access tickets for an epoch
+#     issued only to NACs whose leaves were sealed before it starts: the
+#     offender's fork quarantines L2's group 0 in epoch 2, and the honest
+#     member takes its next NAC in group 1, whose leaf is sealed at epoch 3
+#     with no access ticket for it)
+#   RejoinUnproven: HonestNeverRefused (a dishonest clerk naming the honest
+#     member's ticket in a challenge with no fork behind it, and the member
+#     answering it unchecked: the clerk refuses its request on its answer)
 # Reachability, each expected to fail, showing a path is exercised:
-#   RejoinAtOnce: HonestServedInQuarantine (a quarantined group revoked at
-#     once, so the clerk's challenge is never asked: the offender's fork
-#     quarantines L2's group 0 in epoch 2, and the honest member there gets
-#     no tickets for the rest of the epoch)
-#   RejoinGap: NeverGapTickets (the offender's fork quarantines L2's group 0
-#     in epoch 2; the accomplice requests tickets on it, answering the
-#     clerk's challenge, and takes its next NAC at r1, in L1; its own fork
-#     on its L2 ticket, evidenced in epoch 3, reaches L2's groups only, and
-#     it gets tickets on its L1 NAC: the gap the page states)
-#   RejoinGapEnds: NeverGapEnds (that accomplice's L1 group fills and
-#     reaches the end of its lifetime: it holds no NAC that works, and
-#     GapBounded gives it no other)
-#   RejoinUnrepaired: NeverStranded (the offender's fork under class c2's
-#     hardware schema, a break no update repairs, quarantines c2's groups;
-#     the honest member there can't take its next NAC, and its tokens leave
-#     only by recovery)
-for c in NoClerk CurrentOnly OpenReach TwoNACs Relayed TwoTTCs AheadUnchecked LeafAtOnce SinceSealed AtOnce Gap GapEnds Unrepaired; do
+#   RejoinAtOnce: HonestServedInQuarantine (no soft epoch: the offender's
+#     fork quarantines L2's group 0 in epoch 3 and revokes it at once, and
+#     the honest member there, holding an access ticket for that epoch,
+#     gets no tickets in it)
+#   RejoinGap: NeverGapTickets (Fill's constants: L2's group 0 fills and the
+#     offender gets tickets there in epoch 2; at the end of group 0's
+#     lifetime it takes its next NAC in group 1, and its fork on group 0,
+#     published in epoch 4, quarantines nothing; it gets tickets on group 1:
+#     the gap the page states, asked at its next reissuance)
+#   RejoinGapEnds: NeverGapEnds (Fill's constants: that group 1 reaches the
+#     end of its lifetime in epoch 5, and the offender holds no NAC that
+#     works, GapBounded giving it no other)
+#   RejoinUnrepaired: NeverStranded (the offender's fork, judged a hardware
+#     failure of class c2, a break no update repairs, quarantines L2's group
+#     0; the accomplice's fork from another batch revokes every c2 group,
+#     and the honest member can't take its next NAC: its tokens leave only
+#     by recovery)
+#   RejoinOrphaned: NeverOrphaned (r2 ceases and its groups are closed, and
+#     no other registrar serves class c2: the honest member can't take its
+#     next NAC, and its tokens leave only by recovery)
+for c in NoClerk NoClassChallenge NoClassRevoke Repeats CurrentOnly SinceIssued SinceAfter TwoNACs Foreign ShownLeaf Unclosed CeaseWindow Relayed TwoTTCs AheadUnchecked LeafAtOnce AccessLate Unproven AtOnce Gap GapEnds Unrepaired Orphaned; do
   java -jar tla2tools.jar -deadlock -config Rejoin$c.cfg Rejoin.tla
 done
 
@@ -1933,37 +1994,46 @@ The v2 models are bounded, and leave out some of the design on purpose:
   entries. Each ticket's tokens leave by one entry to the swap service.
   The offender makes no ticket request, its NAC group quarantined
   (Rejoin.tla), so it records no clearance.
-- **Rejoin.tla.** Members are their NAC secrets; pseudonyms are values and
-  proofs are guards, so an answer to the clerk's challenge matches the
-  offender's `nym_T` exactly when it is the evidenced ticket's TTC's own,
-  and a device's NAC pseudonym under the basename of the offender's
-  access-ticket request is the offender's exactly when the device holds
-  the offender's secret. Two lines of NAC groups stand for device
-  registrars' groups in a class; a line's open group filling and a closed
-  group's lifetime ending stand for the trust bundle's group size and
-  lifetime, and the bound on groups per line also bounds the evidence the
-  model proves. A member holds an access ticket for every epoch each of
-  its NACs works in, so access tickets' own epochs, the per-(service,
-  epoch, j) basenames and the overlap of consecutive epochs aren't
-  modelled: a quarantined group is revoked by the update that starts the
-  next epoch, and a fresh NAC works from that update, when its leaf is
-  sealed. Evidence is published by a roll, dated by the epoch it starts;
-  evidence on a ticket requested in an earlier epoch may also arrive
-  without one (its tickets' numbers already revoked, or the tickets
-  expired), quarantining for the rest of the current epoch; the roll
-  budget, which would hold evidence to the next update, isn't modelled. A
-  class break quarantines every group of the class, those of members that
-  rejoined with the update included, and the update exists for every break
-  of a class in Repairable. Only the dishonest members' tickets are
-  recorded, and honest members' requests only in a quarantine epoch. The
-  gap the page states is OffenderExcluded's and OffenderNoTickets's
-  exception: a NAC group in another line than the challenged group, and,
-  for a class break, in another class. Group numbers, the bitfield and a
-  bystander's clearance are GroupClear.tla's; the TTC form of the
+- **Rejoin.tla.** Members are their NAC secrets, each in one class;
+  pseudonyms are values and proofs are guards, so an answer to the clerk's
+  challenge matches the offender's `nym_T` exactly when it is the evidenced
+  ticket's TTC's own, and a device's NAC pseudonym under the basename of
+  the offender's access-ticket request is the offender's exactly when the
+  device holds the offender's secret. Two lines of NAC groups stand for
+  device registrars' groups in a class; a line's open group filling and a
+  group's lifetime, counted in epochs from the epoch its first leaves are
+  sealed in, stand for the trust bundle's group size and lifetime, and the
+  bound on groups per line also bounds the evidence the model proves. Every
+  challenge and every closing of a ceased registrar's groups comes with an
+  epoch update, at most one challenge to an update, so the roll budget and
+  the difference between a regular update and an early roll aren't
+  modelled; the overlap of consecutive epochs and the epochs of single
+  tickets aren't either. A member's access tickets are derived from its
+  NACs: requested ahead during an epoch its leaf was sealed in, before its
+  group's quarantine, or issued right after its leaf is sealed. A TTC's
+  tickets on one NAC group are one batch. A hardware failure is the clerk's
+  nondeterministic judgment on any fork in a class in HWClasses; the
+  unendorsed mark is never lifted within a run, and a further double spend
+  is any evidence from another batch of the class while it is marked, the
+  offender's own group revoked with the class rather than quarantined. The
+  repairing update exists for every class in Repairable, and the class's
+  revoked group numbers and re-pointed range are GroupClear.tla's, as are
+  group numbers, the bitfield and a bystander's clearance. A registrar's
+  record of a device is its own last issuance; a device registering with
+  another registrar shows a leaf it holds, its latest unless it is
+  dishonest, an earlier one only adding challenges. Only the dishonest
+  members' tickets are recorded, and honest members' requests only when the
+  clerk challenges them. The gap the page states is OffenderExcluded's and
+  OffenderNoTickets's exception: a NAC group other than the challenged one,
+  and, for a hardware failure, outside its class in the failure's epoch;
+  GapBounded ends it at the offender's next reissuance. OneWorkingNAC
+  counts NAC records, a group and the epoch its leaf works from, which
+  under the draft's rules never repeat for one device. The TTC form of the
   challenge, the device's attestation beyond the repairing update, the
-  device registrar's out-of-band path and a fresh registration with a
-  fresh secret aren't modelled, nor is recovery beyond an honest member
-  left with no next NAC.
+  device registrar's out-of-band path, a registration with a fresh secret,
+  which gets a fresh TTC and is the registrar's responsibility, a device
+  changing class, and recovery beyond an honest member left with no next
+  NAC aren't modelled.
 
 ## Fork Detection Model
 
