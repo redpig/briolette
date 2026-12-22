@@ -23,7 +23,10 @@
  * NAC groups. Two lines of NAC groups, each a device registrar's groups in
  * one NAC security class: L1, sealed by registrar r1, in class c1, and L2,
  * sealed by registrar r2, which may cease (R2Mortal), in class L2Class (c1
- * or c2). A line's groups are numbered 0..MaxIdx; cur[l] is the line's open
+ * or c2). Each line is also a device family, the registrar's hardware
+ * generation, identified by its schema version (Family); a NAC security
+ * class spans both families when L2Class is c1. A line's groups are
+ * numbered 0..MaxIdx; cur[l] is the line's open
  * group, which takes new NACs, and a group below it is closed to new NACs.
  * A line in Retires has groups that fill, the next one opening (Fill), and,
  * with Life > 0, a lifetime of Life epochs counted from the epoch its first
@@ -69,22 +72,28 @@
  * end of its lifetime, quarantines nothing more; its challenge is kept by
  * the device registrars all the same. A quarantined or revoked open group
  * is replaced by the next one. The clerk may judge a fork under a hardware
- * schema (for classes in HWClasses) a hardware failure (hw): the class's
- * hardware is marked unendorsed, and the clerk challenges every ticket
- * request whose access ticket names a NAC group of the class in epoch d;
- * only the challenge's own group is quarantined. A further double spend
- * from a class marked unendorsed revokes every NAC group of the class at
- * once, by the update that publishes it, and its devices come back only
- * with a fresh NAC issued on an attestation of the update that repairs the
- * break, which exists for the classes in Repairable only. Group numbers
- * and the bitfield, and the class's revoked numbers, are GroupClear.tla's.
+ * schema (for classes in HWClasses) a hardware failure (hw): the forking
+ * ticket's schema version, its device family (Family, a hardware
+ * generation within the class), is marked unendorsed, and the clerk
+ * challenges every ticket request whose access ticket names a NAC group of
+ * that family in epoch d; only the challenge's own group is quarantined. A
+ * second double spend from the same family, by an offender other than the
+ * first failure's (SecondOffender), revokes every NAC group of the family
+ * at once, by the update that publishes it, and its devices come back with
+ * a fresh NAC issued on an attestation of the update that repairs the
+ * break, which exists for the families in Repairable only; where no update
+ * repairs it, the family's holders recover their value through a recovery
+ * wallet or seed phrase. A NAC security class may span both families, and a
+ * failure in one leaves the other untouched (HWScope "family"; "class" is
+ * the withdrawn rule that reached the whole class). Group numbers and the
+ * bitfield, and the family's revoked numbers, are GroupClear.tla's.
  *
  * The clerk. The value clerk issues tickets to a TTC on an access ticket
  * issued to a NAC over the NAC secret the TTC is bound to (the batch
  * statement), the group working. It challenges a request whose access
  * ticket names a group quarantined in the current epoch with the challenge
  * that quarantined it, and, in the epoch of a hardware failure's
- * challenge, a request naming a group of that class with that challenge:
+ * challenge, a request naming a group of that device family with that challenge:
  * the request carries the answering TTC's nym_T for each evidenced
  * ticket's key-tree root (AnswerProved: the batch statement proves it from
  * the TTC secret the request is made under), and the clerk gives no
@@ -129,11 +138,16 @@
  * answer for another.
  *
  * Rule switches (the draft's rule first): ClerkChallenges TRUE, or FALSE
- * (the clerk asks nothing); ClassChallenge TRUE, or FALSE (after a
- * hardware failure the clerk asks only the quarantined group's requests);
- * ClassRevoke TRUE, or FALSE (a further double spend from a class marked
- * unendorsed revokes only its own group); Repeats FALSE, or TRUE (evidence
- * against a batch already named raises a further challenge); DRScope
+ * (the clerk asks nothing); FamilyChallenge TRUE, or FALSE (after a
+ * hardware failure the clerk asks only the quarantined group's requests,
+ * not the device family's); FamilyRevoke TRUE, or FALSE (a second double
+ * spend from an unendorsed family revokes only its own group); HWScope
+ * "family", or "class" (a hardware failure and its escalation reach the
+ * whole NAC security class, the withdrawn rule); SecondOffender TRUE, or
+ * FALSE (the escalation fires on any further double spend from the family,
+ * the first failure's own offender included); Repeats FALSE, or TRUE
+ * (evidence against a batch already named raises a further challenge);
+ * DRScope
  * "all", or "current" (a device registrar asks only the challenges on the
  * device's current NAC group); DRSince "sealed", or "issued" (the
  * challenges dated no earlier than the epoch before the device's current
@@ -164,7 +178,8 @@
  * repairing update; when the operator lifts an unendorsed mark; the device
  * registrar's out-of-band path; a registration with a fresh secret, which
  * gets a fresh TTC and is the device registrar's responsibility; a member
- * changing class; recovery, beyond an honest member being left with no next
+ * changing class or family; recovery, beyond an honest member that recovers
+ * its value through a recovery wallet or seed phrase when it has no next
  * NAC.
  *)
 EXTENDS Naturals, FiniteSets
@@ -178,14 +193,16 @@ CONSTANTS
     Retires,         \* Lines whose open group may fill, and whose groups have a lifetime
     Life,            \* A retiring line's NAC group lifetime in epochs (0: unbounded)
     HWClasses,       \* Classes whose tickets may be under a hardware schema
-    Repairable,      \* Classes for which an update repairs a hardware break
+    Repairable,      \* Device families for which an update repairs a hardware break
     MaxIdx,          \* Groups per line: 0..MaxIdx (a bound, so also on the evidence the model proves)
     MaxTime,         \* Bound on epochs
     MaxProofs,       \* Bound on challenges
     SoftEpoch,       \* Whether a quarantined group keeps the rest of its epoch (the operator's policy)
     ClerkChallenges, \* Whether the clerk challenges requests naming a group quarantined in the current epoch
-    ClassChallenge,  \* Whether, after a hardware failure, the clerk challenges the class's requests in its epoch
-    ClassRevoke,     \* Whether a further double spend from an unendorsed class revokes all its NAC groups
+    FamilyChallenge, \* Whether, after a hardware failure, the clerk challenges the device family's requests in its epoch
+    FamilyRevoke,    \* Whether a second double spend from an unendorsed family revokes all its NAC groups
+    HWScope,         \* "family" or "class": the scope a hardware failure and its escalation reach
+    SecondOffender,  \* Whether the escalation needs a second double spend by an offender other than the first
     Repeats,         \* Whether evidence against a batch already named raises a further challenge
     DRScope,         \* "all" or "current": which challenges a device registrar asks
     DRSince,         \* "sealed", "issued" or "after": from which date a device registrar asks them
@@ -204,7 +221,8 @@ CONSTANTS
 
 ASSUME Dishonest \subseteq Members /\ StartL2 \subseteq Members
 ASSUME L2Class \in {"c1", "c2"}
-ASSUME HWClasses \subseteq {"c1", "c2"} /\ Repairable \subseteq HWClasses
+ASSUME HWClasses \subseteq {"c1", "c2"} /\ Repairable \subseteq {"L1", "L2"}
+ASSUME HWScope \in {"family", "class"}
 ASSUME Retires \subseteq {"L1", "L2"} /\ Life \in Nat
 ASSUME DRScope \in {"all", "current"}
 ASSUME DRSince \in {"sealed", "issued", "after"}
@@ -219,6 +237,11 @@ Mortal == IF R2Mortal THEN {"r2"} ELSE {}
 Groups == Lines \X (0..MaxIdx)
 Line(g) == g[1]
 Class(g) == LineClass(g[1])
+\* A device family: a hardware generation that shares a vulnerability,
+\* identified by its schema version. The model names a family by its line,
+\* each registrar's groups being one hardware generation; a NAC security
+\* class spans both families when L2Class = "c1".
+Family(g) == Line(g)
 \* A device's class: the class of the line it joined in.
 DevClass(m) == IF m \in StartL2 THEN L2Class ELSE "c1"
 \* A TTC, <<m, k>>: the k-th TTC the TTC registrar issued for member m's NAC
@@ -277,6 +300,8 @@ Prune(e, dv) == [m \in Members |-> {x \in old[m] : WorksIn(x.g, e, dv)}]
 WorkingNACs(m) == {x \in old[m] \cup {nac[m]} : x.from <= now /\ Works(x.g)}
 \* The groups of member m's current NAC and of its earlier NACs that still work.
 NACGroups(m) == {x.g : x \in old[m]} \cup {nac[m].g}
+\* Member m's device family: the family of the line it is in now.
+DevFamily(m) == Family(nac[m].g)
 
 \* NAC x holds an access ticket for epoch e: requested ahead during the
 \* epoch its leaf was sealed in (a first NAC's before the network starts),
@@ -291,14 +316,17 @@ AccessFor(x, e) == AccessIssued(x, e) /\ WorksIn(x.g, e, dead)
 \* The groups member m holds an access ticket for, taken in the current epoch.
 AccessGroups(m) == {x.g : x \in {y \in old[m] \cup {nac[m]} : AccessFor(y, now)}}
 
-\* Every NAC group of class cl was revoked, and no update repairs the break.
-Unrepaired(cl) == (\E p \in crv : p[1] = cl) /\ cl \notin Repairable
+\* Every NAC group of device family fm was revoked, and no update repairs
+\* the break.
+Unrepaired(fm) == (\E p \in crv : p[1] = fm) /\ fm \notin Repairable
 \* Member m's registrar has ceased and no registrar serves its class.
 Orphaned(m) ==
     /\ reg[m] \in gone
     /\ ~\E l \in Lines : LineReg(l) \notin gone /\ LineClass(l) = DevClass(m)
-\* A member that can't pass a reissuance: its tokens leave only by recovery.
-Stranded(m) == Unrepaired(DevClass(m)) \/ Orphaned(m)
+\* A member whose family's break no update repairs, or whose registrar is
+\* gone with no other for its class, recovers its value through a recovery
+\* wallet or seed phrase.
+Stranded(m) == Unrepaired(DevFamily(m)) \/ Orphaned(m)
 
 \* The rule: a device takes its next NAC only when the group of its NAC x
 \* is quarantined, revoked or closed, or its lifetime has ended, or the
@@ -342,25 +370,30 @@ Asks(x, own) ==
 FakeAsked(m) == m \in fake /\ ~ChecksProof
 \* A registrar issues member m a NAC on its answers to the challenges A.
 IssueOK(m, A) ==
-    /\ ~Unrepaired(DevClass(m))
+    /\ ~Unrepaired(DevFamily(m))
     /\ ~\E c \in A : Sec(c.t) = m
     /\ ~FakeAsked(m)
 \* Line l's open group still works when a leaf issued in the current epoch
 \* is sealed.
 OpenFresh(l) == ~EndedAt(Open(l), now + 1) /\ dead[Open(l)] = 0
 
+\* The scope a hardware failure reaches from its challenge's group: the
+\* device family, or the whole NAC security class under HWScope "class".
+HWInScope(g, cg) == IF HWScope = "class" THEN Class(g) = Class(cg)
+                                         ELSE Family(g) = Family(cg)
+
 \* The challenges the clerk asks of a request on an access ticket naming
 \* group g: the one that quarantined g, in its quarantine epoch, and a
-\* hardware failure's of every group of its class, in its epoch.
+\* hardware failure's of every group of its device family, in its epoch.
 Questions(g) ==
     IF ~ClerkChallenges \/ ~Works(g) THEN {}
     ELSE {c \in chal : \/ g \in c.hit /\ qd[g] = now
-                       \/ ClassChallenge /\ c.hw /\ c.d = now /\ Class(g) = Class(c.g)}
+                       \/ FamilyChallenge /\ c.hw /\ c.d = now /\ HWInScope(g, c.g)}
 
 \* The gap the page states: a NAC group other than challenge c's group,
-\* and, for a hardware failure, outside its class in the epoch it was
-\* published.
-InGap(c, g) == g # c.g /\ ~(c.hw /\ Class(g) = Class(c.g) /\ now = c.d)
+\* and, for a hardware failure, outside its device family in the epoch it
+\* was published.
+InGap(c, g) == g # c.g /\ ~(c.hw /\ HWInScope(g, c.g) /\ now = c.d)
 
 Init ==
     /\ now = 1
@@ -430,14 +463,25 @@ Prove(t, g, hw) ==
     /\ now < MaxTime
     /\ hw => Class(g) \in HWClasses
     /\ LET d == now + 1
-           cl == Class(g)
-           \* A further double spend from a class marked unendorsed.
-           further == ClassRevoke /\ cl \in unendorsed
+           fam == Family(g)
+           \* The hardware-failure offenders in g's scope (its device family,
+           \* or its class under HWScope "class").
+           ScopeOffenders == {Sec(c.t) : c \in {cc \in chal :
+                                cc.hw /\ HWInScope(g, cc.g)}}
+           \* g's scope holds a hardware failure the clerk judged.
+           ScopeUnendorsed == \E fm \in unendorsed : HWInScope(g, <<fm, 0>>)
+           \* A second double spend from the same device family, by an
+           \* offender other than the first failure's: it escalates.
+           further == FamilyRevoke /\ ScopeUnendorsed
+                      /\ (SecondOffender => Sec(t) \notin ScopeOffenders)
            \* The group quarantined: g, if it works at d and isn't quarantined,
-           \* unless every group of its class is revoked.
+           \* unless the escalation revokes its device family.
            Q == IF qd[g] = 0 /\ dead[g] = 0 /\ ~EndedAt(g, d) /\ ~further THEN {g} ELSE {}
-           \* Every NAC group of the class, on a further double spend.
-           CG == IF further THEN {h \in Groups : Class(h) = cl /\ h[2] <= cur[Line(h)]} ELSE {}
+           \* Every NAC group of the device family, on an escalation, or of
+           \* the whole class under HWScope "class".
+           CG == IF further THEN {h \in Groups : HWInScope(h, g) /\ h[2] <= cur[Line(h)]} ELSE {}
+           \* The device families the escalation revokes in full.
+           RF == {Family(h) : h \in CG}
            dv == [h \in Groups |->
                     IF h \in CG /\ (dead[h] = 0 \/ dead[h] > d) THEN d
                     ELSE IF h \in Q THEN (IF SoftEpoch THEN d + 1 ELSE d)
@@ -451,8 +495,8 @@ Prove(t, g, hw) ==
                       IF \E k \in Moved : h = <<k, cur[k] + 1>> THEN d + 1 ELSE op[h]]
           /\ chal' = chal \cup {[t |-> t, g |-> g, n |-> Cardinality(chal) + 1, d |-> d,
                                  hw |-> hw, hit |-> Q]}
-          /\ unendorsed' = IF hw THEN unendorsed \cup {cl} ELSE unendorsed
-          /\ crv' = IF further THEN crv \cup {<<cl, d>>} ELSE crv
+          /\ unendorsed' = IF hw THEN unendorsed \cup {fam} ELSE unendorsed
+          /\ crv' = crv \cup {<<f, d>> : f \in RF}
           /\ now' = d
           /\ old' = Prune(d, dv)
     /\ UNCHANGED <<gone, nac, reg, ttc, got, asked, dup, clerkAns, badGot, gapGot,
@@ -555,7 +599,7 @@ Spec == Init /\ [][Next]_vars
 \* in that still works, outside the gap, is one whose requests the clerk
 \* challenges with it in the current epoch: the group the challenge
 \* quarantined, until it is revoked, or, after a hardware failure, a group
-\* of its class, in the challenge's epoch.
+\* of its device family, in the challenge's epoch.
 OffenderExcluded ==
     \A c \in chal : \A g \in NACGroups(Sec(c.t)) :
         Works(g) => (InGap(c, g) \/ c \in Questions(g))
@@ -571,9 +615,9 @@ OffenderNoTickets == ~badGot
 \* property.
 GapBounded == [][\A c \in chal : nac'[Sec(c.t)] = nac[Sec(c.t)]]_vars
 
-\* (2) An honest member that must take its next NAC, unless it is stranded
-\* (its class's groups all revoked with no update, or its registrar gone
-\* with none other for its class), finds a device registrar that would
+\* (2) An honest member that must take its next NAC, unless it must recover
+\* (its device family's groups all revoked with no update, or its registrar
+\* gone with none other for its class), finds a device registrar that would
 \* issue it one, given an open group.
 HonestCanRejoin ==
     \A m \in Honest :
@@ -617,23 +661,30 @@ NACInClass == \A m \in Members : Class(nac[m].g) = DevClass(m)
 ClerkAsksInQuarantineEpoch ==
     \A x \in clerkAns : \E c \in chal : c.n = x[1] /\ c.d = x[2]
 
-\* (8) After a hardware failure the clerk judged and a further double spend
-\* from another batch of the class, no device of the class holds a working
-\* NAC sealed before the update that published the further one.
-ClassFixed ==
+\* (8) After a hardware failure the clerk judged and a second double spend
+\* by another offender of the same device family, no device of that family
+\* holds a working NAC sealed before the update that published the second.
+FamilyFixed ==
     \A c1, c2 \in chal :
-        (/\ c1.hw /\ c1.n < c2.n /\ Class(c1.g) = Class(c2.g)
-         /\ <<c1.t, c1.g>> # <<c2.t, c2.g>>) =>
+        (/\ c1.hw /\ c1.n < c2.n /\ Family(c1.g) = Family(c2.g)
+         /\ Sec(c1.t) # Sec(c2.t)) =>
             \A m \in Members :
-                DevClass(m) = Class(c1.g) => \A x \in WorkingNACs(m) : x.from > c2.d
+                DevFamily(m) = Family(c1.g) => \A x \in WorkingNACs(m) : x.from > c2.d
 
-\* (8) Every NAC group of a class is revoked only on a further double spend
-\* from another batch than the hardware failure's.
-ClassRevokedOnTwoBatches ==
+\* (8) Every NAC group of a device family is revoked only on a second double
+\* spend by an offender other than the hardware failure's, from another
+\* batch of the same family.
+FamilyRevokedOnTwoOffenders ==
     \A p \in crv : \E c1, c2 \in chal :
         /\ c1.hw /\ c1.n < c2.n /\ c2.d = p[2]
-        /\ Class(c1.g) = p[1] /\ Class(c2.g) = p[1]
-        /\ <<c1.t, c1.g>> # <<c2.t, c2.g>>
+        /\ Family(c1.g) = p[1] /\ Family(c2.g) = p[1]
+        /\ Sec(c1.t) # Sec(c2.t)
+
+\* (8) The escalation revokes a device family's groups only if that family
+\* had a hardware failure of its own: a failure in one family never revokes
+\* another family of the same NAC security class.
+FailureStaysInFamily ==
+    \A p \in crv : \E c \in chal : c.hw /\ Family(c.g) = p[1]
 
 \* -----------------------------------------------------------------------
 \* Reachability, each expected to FAIL where listed
@@ -648,13 +699,14 @@ NeverGapTickets == gapGot = {}
 NeverGapEnds ==
     ~\E o \in gapGot : \A g \in NACGroups(o) : ~Works(g)
 
-\* (2) An honest member that must take its next NAC is in a class whose
-\* groups were all revoked with no update that repairs the break: it can't
-\* pass a reissuance, and its tokens leave only by recovery.
-NeverStranded == ~\E m \in Honest : MustReissue(m) /\ Unrepaired(DevClass(m))
+\* (2) An honest member that must take its next NAC is in a device family
+\* whose groups were all revoked with no update that repairs the break: it
+\* recovers its value through a recovery wallet or seed phrase.
+NeverStranded == ~\E m \in Honest : MustReissue(m) /\ Unrepaired(DevFamily(m))
 
 \* (2) An honest member that must take its next NAC has lost its registrar,
-\* and no registrar serves its class: its tokens leave only by recovery.
+\* and no registrar serves its class: it recovers its value through a
+\* recovery wallet or seed phrase.
 NeverOrphaned == ~\E m \in Honest : MustReissue(m) /\ Orphaned(m)
 
 =============================================================================
