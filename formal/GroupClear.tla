@@ -67,12 +67,13 @@
  *
  * Redraw. Every honest device that is not the offender -- a non-offender of
  * the broken family (sib), or a bystander of another family in the same
- * vendor block (bys, which holds ticket b) -- requests fresh tickets with no
- * clerk challenge, since its credential authorizes its vendor block and it is
- * not in the offender's quarantined NAC group. It redraws from the unrevoked
- * numbers its credential authorizes: its vendor block, or, under Confined,
- * its sub-block alone. AlwaysCanRedraw checks each such device still has a
- * number it may draw.
+ * vendor block (bys, which holds ticket b) -- requests fresh tickets, drawing
+ * from the unrevoked numbers its credential authorizes: its vendor block, or,
+ * under Confined, its sub-block alone. AlwaysCanRedraw checks each such device
+ * still has a number it may draw. Whether the device also answers a clerk
+ * challenge first is Rejoin.tla's: on a hardware failure the broken family
+ * (sib) proves it is not the offender, while the other-family bystander (bys)
+ * answers nothing; this model is the number layer and doesn't turn on that.
  *
  * Only payments the tickets sign are modelled. A token whose history passed
  * through a revoked number earlier is covered, as any unrecorded earlier hop
