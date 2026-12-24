@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="generator" content="pandoc" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes" />
-  <title>Briolette v2 — core protocol draft (through Decision 116, 2026-12-22)</title>
+  <title>v2-core-draft</title>
   <style>
     /* Default styles provided by pandoc.
     ** See https://pandoc.org/MANUAL.html#variables-for-html for config info.
@@ -170,38 +170,8 @@
     }
     .display.math{display: block; text-align: center; margin: 0.5rem auto;}
   </style>
-  <style>
-  :root { color-scheme: light dark; }
-  html { font-size: 17px; }
-  body { max-width: 46rem; margin: 2.5rem auto; padding: 0 1.25rem 6rem;
-    font-family: Charter, Georgia, 'Times New Roman', serif; line-height: 1.6;
-    color: #1a1a1a; background: #fbfbf9; }
-  @media (prefers-color-scheme: dark){ body{ color:#e6e6e6; background:#15161a; } a{color:#8ab4f8;} code,pre{background:#20222a;} th{background:#20222a;} hr{border-color:#333;} blockquote{color:#b8b8b8;border-color:#444;} }
-  h1,h2,h3,h4 { font-family: -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif;
-    line-height: 1.25; margin: 2.2rem 0 0.8rem; }
-  h1 { font-size: 1.9rem; } h2 { font-size: 1.45rem; border-bottom: 1px solid #ddd; padding-bottom: .25rem; }
-  h3 { font-size: 1.15rem; } h4 { font-size: 1rem; }
-  code { font-family: 'SF Mono', ui-monospace, Menlo, Consolas, monospace; font-size: .88em;
-    background: #f0efe9; padding: .1em .35em; border-radius: 3px; }
-  pre { background:#f0efe9; padding:1rem; overflow-x:auto; border-radius:6px; }
-  pre code { background:none; padding:0; }
-  table { border-collapse: collapse; width: 100%; margin: 1rem 0; font-size: .92rem; display:block; overflow-x:auto; }
-  th,td { border:1px solid #ccc; padding:.4rem .6rem; text-align:left; vertical-align:top; }
-  th { background:#f0efe9; }
-  blockquote { margin:1rem 0; padding:.2rem 1rem; border-left:3px solid #ccc; color:#555; }
-  hr { border:none; border-top:1px solid #ddd; margin:2rem 0; }
-  #TOC { font-family: -apple-system,'Segoe UI',Helvetica,Arial,sans-serif; font-size:.9rem;
-    background:#f4f3ee; border:1px solid #e3e2da; border-radius:8px; padding:1rem 1.25rem; margin:1.5rem 0 2.5rem; }
-  @media (prefers-color-scheme: dark){ #TOC{background:#1b1d24;border-color:#2a2d36;} }
-  #TOC > ul { margin:.3rem 0; } #TOC ul { list-style:none; padding-left:1rem; } #TOC > ul { padding-left:0; }
-  #TOC a { text-decoration:none; } #TOC li { margin:.15rem 0; }
-  </style>
 </head>
 <body>
-<header id="title-block-header">
-<h1 class="title">Briolette v2 — core protocol draft (through Decision
-116, 2026-12-22)</h1>
-</header>
 <nav id="TOC" role="doc-toc">
 <ul>
 <li><a href="#briolette-v2-the-core-protocol-variant-draft"
@@ -1749,7 +1719,27 @@ no part in the rejoin, sees the TTC and its fixed NAC pseudonym, which
 the device registrar can't compute without the NAC secret, never the
 device or its NAC. When the offender is found, the operator asks,
 through its device registrar, for the device to be presented for
-analysis.</li>
+analysis. Reaching a device is thus gated by cryptography, not policy:
+no party holds a device's NAC pseudonym, which only the NAC secret
+gives, so the device registrar and the NAC clerk, alone or together,
+cannot bridge a device to a pseudonym; the only bridge is the challenge
+at reissuance, in which exactly one device fails to prove innocence and
+which carries the published fork every member checks, so no device is
+identified, and no honest member reached, without that public record.
+The NAC clerk hands a device registrar an opened NAC pseudonym only by
+recording the opening in the tokenmap bound to the fork it rests on, so
+every step toward a device is on the record and an accredited auditor
+refuses any identification not backed by a logged fork. The value
+clerk's request-to-access-ticket map and the NAC clerk's access-ticket
+pseudonym openings, kept only for this evidence path, are held encrypted
+at rest under custody separate from any dump, so a leak of operator
+storage, which the design assumes may happen, deanonymizes no one; what
+a single operator running issuance still sees, live, is that a wallet's
+batch was authenticated by an access ticket naming a NAC group, a vendor
+or device class, so it clusters that wallet's batches within one epoch
+and tags them by class, never the device, the holder, or any link across
+epochs, as a bank sees a withdrawal while the middle stays pseudonymous
+(see Linkage).</li>
 <li><strong>Exclusion follows the device, as in v1.</strong> Secrets are
 kept for good, as in the object model: every reissue, a rejoin, a
 group's retirement or a recovery, commits a new leaf to the same secret,
@@ -2998,7 +2988,12 @@ record survives the registrar's ceasing or compromise and a fresh
 registration at any registrar is checked against it, and connects a
 device to the offender only on valid evidence; the NAC clerk gives a
 quarantined NAC group no access tickets, and gives the device registrars
-the offender's NAC pseudonym only on valid evidence, every service
+the offender's NAC pseudonym only on valid evidence, recording that
+hand-off in the tokenmap bound to the fork it rests on so an auditor
+refuses any device identification not backed by a logged fork, and keeps
+that pseudonym opening, as the value clerk keeps its
+request-to-access-ticket map, encrypted at rest under custody separate
+from any dump, both held only for this evidence path, every service
 refuses an access ticket that names a revoked NAC group, those issued
 ahead included, and the clerks follow the links from a ticket to its NAC
 group only on valid evidence; the clerk signs epoch updates with the
@@ -3077,7 +3072,12 @@ not a guilty member (see Evidence and liability), though the cascade
 still refuses the device a NAC at its rejoin, and a victim comes back
 through its device registrar's out-of-band path, since telling a
 compromise from a deliberate double spend happens outside the protocol;
-seed derivation gated on user authorization narrows that.</p>
+seed derivation gated on user authorization narrows that. An honest
+member is reached only through a published fork its own keys made: with
+none, no clerk or registrar can name or deanonymize it down to a device,
+since no party holds an openable device-to-pseudonym map and every step
+toward a device is logged against the fork (see Who can connect
+what).</p>
 <p><strong>Claim 6: conservation.</strong> Splits bind both children's
 sums into each node; every recipient checks its child against its
 subtree's total, with non-negative amounts and no overflow; no transfer
@@ -3516,7 +3516,10 @@ loss, as a shop that takes a counterfeit note does, bounded by its own
 acceptance policy (its caps, whether it requires schema hops, how soon
 it syncs) and by the window of gain. Insurance is a product on top, not
 a protocol rule: a credit network pays its enrolled merchants, and a
-mint may insure its own tokens' holders.</li>
+mint may insure its own tokens' holders. Reaching the offender's device
+from the evidence is logged against the fork in the tokenmap, so an
+auditor sees every identification and one not backed by a logged fork is
+refused (see Who can connect what).</li>
 </ul>
 <h2 id="flows">Flows</h2>
 <ul>
@@ -4074,7 +4077,15 @@ as a merchant; a ticket's shape can mark an entry as change, so wallets
 also send change to ordinary tickets and pay small amounts from change
 tickets; a recovery shows a lost device; and the maximum transfer limit
 and history size put a cost on self-transfers, so wallets swap as they
-near the limit.</p>
+near the limit. The operator reaches no further silently than this:
+running issuance it sees a wallet's batch authenticated by an access
+ticket naming a NAC group, so within one epoch it clusters that wallet's
+batches and tags them by class, as a bank sees a withdrawal, but never
+the device, the holder, or a link across epochs; the device, and so the
+holder, it reaches only through a published fork, logged against it (see
+Who can connect what). Closing even the within-epoch cluster would need
+oblivious issuance, which conflicts with holding a wallet to X numbers
+per basename (see Open questions).</p>
 <p>The table covers what the protocol reveals. It can't cover what
 wallet software or a provider does outside it: a credit network knows
 its customers, and a provider's wallet may record every transfer and
@@ -6030,6 +6041,41 @@ twice is broken hardware on the hardware-failure path (112). The Schemas
 section carries this worked example; A7 and the Sizes section note the
 two variants; and the Schemas open question drops the card-certification
 sub-item it settles. Consistent with 8, 22 and 106.</p></li>
+<li><p><strong>Reaching a device needs a published fork: the device gate
+is cryptographic, and the pseudonym hand-off is logged and
+fork-bound</strong> (2026-12-23): reaching a device is gated by
+cryptography, not policy. No party holds a device's NAC pseudonym, which
+only the NAC secret gives, so the device registrar and the NAC clerk,
+alone or together, cannot bridge a device to a pseudonym; the only
+bridge is the challenge at reissuance, in which exactly one device fails
+to prove innocence and which carries the published fork every member
+checks, so no device is identified, and no honest member reached,
+without that public record. "What I like is when collusion requires a
+public record" (Will, 2026-12-23). The NAC clerk hands a device
+registrar an opened NAC pseudonym only by recording the opening in the
+tokenmap bound to the fork it rests on, so every step toward a device is
+on the record and an accredited auditor refuses any identification not
+backed by a logged valid fork; the value clerk's
+request-to-access-ticket map and the NAC clerk's access-ticket pseudonym
+openings, kept only for this evidence path, are held encrypted at rest
+under custody separate from any dump, so a leak of operator storage,
+which the design already assumes may happen, deanonymizes no one. A
+bounded residual stays, accepted here: a single operator running
+issuance sees, live, that a wallet's batch was authenticated by an
+access ticket naming a NAC group, a vendor or device class, so it
+clusters that wallet's batches within one epoch and tags them by class,
+never the device, the holder, or any link across epochs, since
+pseudonyms are per (service, epoch, j) and cross-epoch linkage needs the
+NAC secret the operator lacks; this is cash-like, the operator seeing
+issuance as a bank sees a withdrawal while the middle stays pseudonymous
+and the device stays off the record. Removing even the within-epoch
+cluster would need oblivious issuance, which conflicts with holding a
+wallet to X group numbers per basename, and is left open, not taken
+here. Who can connect what, A9, Claim 5, Evidence and liability, Linkage
+and Open questions are restated to match. Pending: the GroupClear and
+Rejoin models gain an invariant that no device is identified in a trace
+without a logged valid fork. Consistent with 111, 112, 113 and
+114.</p></li>
 </ol>
 <h2 id="open-questions">Open questions</h2>
 <ul>
@@ -6037,6 +6083,12 @@ sub-item it settles. Consistent with 8, 22 and 106.</p></li>
 allowed between regular updates, by epoch length and by the number of
 device classes supported; the lag of a payee's newest learned epoch that
 G tolerates.</li>
+<li><strong>Oblivious issuance:</strong> whether ticket issuance can be
+made oblivious, so the value clerk cannot link a wallet's issued tickets
+to its access ticket and NAC group even live, which would remove the
+within-epoch cluster the operator otherwise sees, weighed against the
+need to hold a wallet to X group numbers per basename (see Linkage, Who
+can connect what).</li>
 <li><strong>Holds:</strong> default hold amounts by merchant category,
 and the longest hold expiry; the shortest is G, which grows with the lag
 G tolerates for offline payees.</li>
