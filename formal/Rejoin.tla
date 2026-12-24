@@ -127,7 +127,10 @@
  * dishonest clerk or NAC clerk may name an honest member's ticket in a
  * challenge with no fork behind it (FakeChallenge, at most one): an honest
  * member that checks the proof never answers it, and a registrar keeps
- * only proven challenges.
+ * only proven challenges. Decision 117 adds a second, independent gate: the
+ * NAC clerk's pseudonym hand-off to a registrar is recorded in the log bound
+ * to its fork, so an auditor rejects any identification not backed by a logged
+ * fork (AuditLog), even where a member fails to check the proof.
  *
  * The adversary, the members in Dishonest (an offender and an accomplice),
  * may: fork any ticket it holds at any time, after an earlier rejoin
@@ -217,7 +220,8 @@ CONSTANTS
     LeafAtOnce,      \* Whether a fresh NAC works in the epoch it is issued, not from the next
     AccessAfterSeal, \* Whether a freshly sealed leaf gets its access tickets for the epoch it is sealed at
     FakeChallenge,   \* Whether a dishonest clerk or NAC clerk may issue an unproven challenge
-    ChecksProof      \* Whether a member checks a challenge's proof before it answers
+    ChecksProof,     \* Whether a member checks a challenge's proof before it answers
+    AuditLog         \* (D117) Whether the NAC clerk's pseudonym hand-off is logged bound to its fork, so an auditor rejects any identification not backed by a logged fork
 
 ASSUME Dishonest \subseteq Members /\ StartL2 \subseteq Members
 ASSUME L2Class \in {"c1", "c2"}
@@ -367,7 +371,7 @@ Asks(x, own) ==
     THEN {c \in chal : Since(c, x) /\ (DRScope = "all" \/ c.g = x.g)}
     ELSE {c \in chal : InWindow(c, x)}
 \* Member m answers an unproven challenge naming it.
-FakeAsked(m) == m \in fake /\ ~ChecksProof
+FakeAsked(m) == m \in fake /\ ~ChecksProof /\ ~AuditLog
 \* A registrar issues member m a NAC on its answers to the challenges A.
 IssueOK(m, A) ==
     /\ ~Unrepaired(DevFamily(m))
@@ -685,6 +689,20 @@ FamilyRevokedOnTwoOffenders ==
 \* another family of the same NAC security class.
 FailureStaysInFamily ==
     \A p \in crv : \E c \in chal : c.hw /\ Family(c.g) = p[1]
+
+\* (Decision 117) No device is identified as an offender without a logged,
+\* published, fork-backed challenge. A challenge in chal is an opening the NAC
+\* clerk recorded in the log bound to its fork, created only by a real fork
+\* (Prove); a fake challenge (Fake) carries no fork and is never logged, so an
+\* auditor rejects any identification it would drive (AuditLog), independently
+\* of whether the member checked the proof (ChecksProof). Hence no honest
+\* member is refused as an offender, and every family revocation is grounded in
+\* a logged fork-backed challenge. Fails when neither gate holds (RejoinUnproven:
+\* the member doesn't check and the opening isn't audited); the audit gate alone
+\* suffices (RejoinAuditOnly: the member doesn't check but the opening is).
+IdentifiedByLoggedFork ==
+    /\ ~honestRefused
+    /\ \A p \in crv : \E c \in chal : c.hw /\ Family(c.g) = p[1]
 
 \* -----------------------------------------------------------------------
 \* Reachability, each expected to FAIL where listed
