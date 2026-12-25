@@ -1451,7 +1451,16 @@ asking a verifier.</li>
 <li><strong>Revocation is immediate.</strong> When new evidence reaches
 the value clerk, the clerk rolls a new epoch early, within the roll
 budget (see below), with the offender's group numbers revoked, and the
-evidence is published with it. The double spender's spree on the tickets
+evidence published with it as a post-quantum zero-knowledge proof that
+one of the evidenced ticket's keys signed two distinct points, which the
+challenge carries and every member checks, the two raw LM-OTS signatures
+kept by the clerk and the auditors as backend data and not broadcast, so
+while the token's value is still live nobody but the offender, which
+holds the secret, can forge further spends of it; the full fork, raw
+signatures and all, is published in the clear only once every token,
+ticket and key it exposes has expired, when a forged signature lands on
+value no payee accepts, so publishing is then harmless and an operator
+that withholds it is suspect. The double spender's spree on the tickets
 of the evidenced request and of the requests linked to it under the same
 basename at the clerk, and any forgery by a key that signed twice, last
 only until that update reaches payees; its tickets from its other
@@ -3468,7 +3477,11 @@ soft-expiry deadline without syncing is no one's double spend, and not
 evidence. A key that signs twice over different transfers of different
 tokens (only possible if the holder breaks its own record, or malware
 does) shows once forgeries under it are recorded, and is treated the
-same way: the key's ticket is the offender.</li>
+same way: the key's ticket is the offender. Evidence is carried and
+published as a post-quantum zero-knowledge proof of the fork, not the
+two raw signatures, until every token, ticket and key the fork exposes
+has expired, past which the full fork is published in the clear and is
+then harmless (see Revocation and gossip).</li>
 <li><strong>Abuse,</strong> as v1's abuse types, enforced by the wallet
 and detected by the tokenmap: a validly signed entry whose split pays
 out more than the token held (a generous split), or one past the token's
@@ -6076,6 +6089,31 @@ and Open questions are restated to match. Pending: the GroupClear and
 Rejoin models gain an invariant that no device is identified in a trace
 without a logged valid fork. Consistent with 111, 112, 113 and
 114.</p></li>
+<li><p><strong>Evidence carried as a post-quantum zero-knowledge proof
+of the fork; the full double spend published only after expiry</strong>
+(2026-12-24): the live cascade and challenge carry a post-quantum
+zero-knowledge proof that one of the evidenced ticket's keys signed two
+distinct points, which names the ticket by the key's position and which
+every member checks, not the two raw LM-OTS signatures; the two
+signatures stay with the clerk and the auditors as backend data, as a
+hold bill's opening does. So while the forked token's value is still
+live, nobody but the offender, which holds the secret, can forge further
+spends of it: a third party learns nothing forgeable from what is
+published, and the only forgeries left are the offender's own, bounded
+as before (a fork moves no value into the supply, and the first recorded
+entry wins). The full fork, raw signatures and all, is published in the
+clear only once every token, ticket and key it exposes has expired, when
+a forged signature lands on value no payee accepts, so publishing is
+then harmless and an operator that withholds it is suspect; a double
+spend is not private in any case, at least three parties having seen it.
+Evidence stays a fork, two entries from one point signed by one key (the
+definition is unchanged); what changes is that the broadcast witness is
+the zero-knowledge proof, so public checkability of a fork rests on the
+proof system (A11, post-quantum in the random-oracle model) as well as
+on the hash, while the authoritative hash-only evidence stays with the
+clerk and auditors. What a double spend exposes, Evidence and liability,
+the cascade's publication step and A2 are restated to match. Consistent
+with 117.</p></li>
 </ol>
 <h2 id="open-questions">Open questions</h2>
 <ul>
