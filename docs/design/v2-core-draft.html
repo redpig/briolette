@@ -6218,17 +6218,33 @@ every ticket that verifies under it. Revocation stays prompt without
 re-proving: the value clerk checks each ticket's group number against
 the current bitfield and challenges the group at each access-ticket use,
 so a long-lived credential lags neither the bitfield nor the cascade
-challenge. The <strong>lifetime is a privacy dial.</strong> At one epoch
-it is the per-epoch credential, cross-epoch unlinkable, and a phone may
-batch a runway of them in one sitting. Longer, a wallet's activity links
-across the credential's life, though it reaches no device, which is
-reached only through a published fork (117), and it is unlinkable again
-across lifetimes at reissue. So a card with a phone keeps cross-epoch
-unlinkability with rare sessions, and a standalone card is provisioned
-once — the facility or issuer offloads the single proof at issuance —
-then runs autonomously for the credential's life with no field helper,
-its activity linked over that life but its device hidden. A
-re-randomizable post-quantum credential, which alone would give a
+challenge. The <strong>lifetime is a privacy dial, and one epoch is the
+default.</strong> At one epoch the credential is per-epoch and
+cross-epoch unlinkable: this is the default, under which 117's
+cross-epoch unlinkability holds unchanged. A phone may batch the heavy
+proving of a runway of future epochs in one sitting, but the epochs stay
+unlinked only if each credential is then <strong>submitted
+unlinkably</strong>, over separate, uncorrelated connections spread in
+time, not co-submitted to the clerk in one session, which would let the
+clerk link them; submission-unlinkability is the network-layer,
+oblivious-submission matter under Open questions, so the rule is prove
+in a batch, submit unlinkably. A <strong>longer lifetime is the
+exception</strong>, for a standalone card with no field helper: its
+epochs then <strong>link</strong> across the credential's life, sharing
+the one certified <code>C_L</code>, though they still reach no device
+(only a published fork does, 117) and are unlinkable again across
+lifetimes at reissue. So a card with a phone keeps cross-epoch
+unlinkability, and a standalone card is provisioned once — the facility
+or issuer offloads the single proof at issuance — then runs autonomously
+for the credential's life with no field helper, its activity linked over
+that life but its device hidden. Proving one statement over several
+epoch roots at once would link those epochs the same way and grow the
+proof with their number; the long-lived credential reaches that linkage
+with a single-root proof by deriving the epoch roots on the element
+rather than proving them, so it is the size-optimal
+one-proof-many-epochs form, and only a re-randomizable credential (which
+does not exist) would cover many epochs per proof without linking them.
+A re-randomizable post-quantum credential, which alone would give a
 long-lived credential cheap <em>unlinkable</em> per-epoch showings, does
 not exist and stays the open dependency; the dial trades offload against
 cross-epoch unlinkability in its place. This supersedes the
