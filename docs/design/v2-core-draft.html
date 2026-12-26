@@ -603,16 +603,16 @@ mdoc device-binding does, so the phone learns the card's membership
 position but can neither forge a signature the card did not make nor
 obtain a ticket it did not authorize, and the card trusts it only not to
 reveal that position to the operator, a malicious phone able only to
-deny service; a standalone card instead tops up with blind-signed access
-tickets: it shows its NAC openly and the clerk blind-signs its blinded
-pseudonym, so the clerk never sees the pseudonym and can't recognize the
-ticket when it is used, learning only that the card topped up, never its
-access tickets or spending. A wallet carries its access credentials as a
-pool derived from one seed, each pseudonym derived independently,
-collected at random in advance and picked at random per access. A wallet
-may prove to an internal bucket node rather than the sealed-batch root
-(building block 3), a coarser anonymity set, at most its NAC group,
-bought for a shorter inclusion path and a smaller proof.</p>
+deny service; a standalone card instead proves membership once per
+credential lifetime and derives its access tickets cheaply in its secure
+element thereafter, its derivation root staying in the element as the
+device key does in Longfellow's own system (see Decision 120). A wallet
+carries its access credentials as a pool derived from one seed, each
+pseudonym derived independently, collected at random in advance and
+picked at random per access. A wallet may prove to an internal bucket
+node rather than the sealed-batch root (building block 3), a coarser
+anonymity set, at most its NAC group, bought for a shorter inclusion
+path and a smaller proof.</p>
 <p><strong>Protocol and services</strong></p>
 <p>Validation is a wallet asking a verifier, which checks its token's
 chain and successors by point in the tokenmap (see The tokenmap); public
@@ -6157,35 +6157,25 @@ device key hidden as a witness, as ISO mdoc device-binding does. The
 phone learns the card's membership position but can neither forge a
 signature the card did not make nor obtain a ticket it did not
 authorize, so the card trusts it only not to reveal that position to the
-operator, and a malicious phone can only deny service. A card with a
-phone tops up this way and then transacts on signatures and small on-SE
-key trees, carrying no proof per payment or per value ticket. A
-standalone card instead tops up with <strong>blind-signed</strong>
-access tickets, not plain issuer-signing: it shows its NAC openly and
-the clerk blind-signs its blinded pseudonym, so the clerk never sees the
-pseudonym and cannot recognize the access ticket when it is used, and a
-value clerk that passes a ticket back to the access clerk links it to no
-device. So registrar-and-clerk collusion learns only that the card
-topped up, its activity, never its access tickets or its spending; plain
-issuer-signing, which would hand the clerk a direct device-to-ticket
-link, is dropped for this reason. The same bar holds on the
-zero-knowledge path, where the access ticket is issued to a member of
-the NAC group without the clerk learning the device, so on neither path
-can the clerk recognize a ticket it issued. A wallet, card or phone,
-carries its access credentials as a <strong>pool derived from one
-seed</strong>, each pseudonym derived independently (a PRF per index,
-not a forward chain, so using one exposes none of the others), so the
-pool costs only the seed to hold and generate; it collects them at
-random in advance and picks one at random per access, decoupling
-issuance from use in order and time. The pool model is common to card
-and phone, only the issuance front-end differing, the anonymous
-zero-knowledge proof where a prover is at hand and a blind signature for
-a standalone card. The seed makes the pool free to hold but does not cut
-the number of signings, a hash-based credential being unmakeable
-many-from-one unlinkably (the re-randomization limit below). A wallet
-may prove to an internal bucket node rather than the batch root, a
-coarser anonymity set, at most its NAC group, bought for a shorter path
-and a smaller proof. Longfellow and like hash-based proofs are not
+operator, and a malicious phone can only deny service. A wallet proves
+membership once per credential lifetime, not per ticket, and derives its
+access tickets cheaply in its secure element for that lifetime (Decision
+120): a card with a phone proves per epoch and lets the phone batch a
+runway of them, keeping cross-epoch unlinkability; a standalone card is
+provisioned once, with a longer-lived anonymous group credential proven
+at issuance, and then runs autonomously, its activity linking over the
+credential's life but reaching no device. On neither path can the
+access-ticket clerk recognize a ticket it issued — it is issued to a
+member of the NAC group without the clerk learning the device — so a
+value clerk passing a ticket back to the access clerk links it to no
+device, and registrar-and-clerk collusion learns at most that the card
+topped up, never its access tickets or spending. A wallet carries its
+access credentials as a pool derived from one seed, each pseudonym
+derived independently (a PRF per index, not a forward chain), collected
+at random in advance and picked at random per access. A wallet may prove
+to an internal bucket node rather than the batch root, a coarser
+anonymity set, at most its NAC group, bought for a shorter path and a
+smaller proof. Longfellow and like hash-based proofs are not
 re-randomizable: a precomputed proof can't be cheaply transformed to a
 new basename or freshened, so a runway is as many independent proofs as
 it has slots, unless the slots are let to link, which hands the operator
@@ -6197,6 +6187,58 @@ questions gain untrusted universal top-up and the runway's cost.
 Corrects a draft of this decision that dropped the proof at value-ticket
 issuance, which the <code>nym_T</code> binding forbids. Consistent with
 113, 116, 117 and 118.</p></li>
+<li><p><strong>Membership proved once per credential lifetime, not per
+ticket; the derivation root stays in the secure element; a standalone
+card is provisioned once and runs autonomously</strong> (2026-12-25):
+the heavy membership proof is offloaded once to establish an anonymous
+group credential of a chosen lifetime, and the wallet spends that
+lifetime on cheap on-SE derivations, superseding both the per-ticket
+proof and the blind-signature top-up. The secure element holds the
+member secret <code>s</code> (committed in the sealed batch, building
+block 3) and a long-lived root <code>R_L = PRF(s, credential)</code>
+that never leaves it; a capable helper (the member's phone, or the
+issuer's facility at provisioning) produces a Longfellow proof over
+<code>s</code> — membership of the hidden leaf in the batch, and an
+anonymous group pseudonym and a commitment <code>C_L</code> to
+<code>R_L</code> correctly derived from the same hidden <code>s</code>,
+with the secure element's device-binding signature — everything but the
+public batch root hidden, as Longfellow hides its own device key. The
+clerk certifies the anonymous group credential on <code>C_L</code>.
+Thereafter the card derives, in the secure element, an epoch root
+<code>R_E = PRF(R_L, epoch)</code>, an epoch key-tree root
+<code>C_E</code> under <code>C_L</code>, and each access ticket
+<code>nym_{E,j} = PRF(R_E, j)</code> authorized by a one-time signature
+under a leaf of <code>C_E</code> with a short path to <code>C_L</code>:
+a derivation and a signature, no proof, no helper. <code>R_L</code> and
+<code>R_E</code> staying in the element keep the tickets unforgeable and
+un-enumerable, and the binding the cascade's exclusion rests on (the
+false-pseudonym evasion of 119) is fixed once, in the offloaded proof
+that ties <code>C_L</code> to the real <code>s</code>, inherited by
+every ticket that verifies under it. Revocation stays prompt without
+re-proving: the value clerk checks each ticket's group number against
+the current bitfield and challenges the group at each access-ticket use,
+so a long-lived credential lags neither the bitfield nor the cascade
+challenge. The <strong>lifetime is a privacy dial.</strong> At one epoch
+it is the per-epoch credential, cross-epoch unlinkable, and a phone may
+batch a runway of them in one sitting. Longer, a wallet's activity links
+across the credential's life, though it reaches no device, which is
+reached only through a published fork (117), and it is unlinkable again
+across lifetimes at reissue. So a card with a phone keeps cross-epoch
+unlinkability with rare sessions, and a standalone card is provisioned
+once — the facility or issuer offloads the single proof at issuance —
+then runs autonomously for the credential's life with no field helper,
+its activity linked over that life but its device hidden. A
+re-randomizable post-quantum credential, which alone would give a
+long-lived credential cheap <em>unlinkable</em> per-epoch showings, does
+not exist and stays the open dependency; the dial trades offload against
+cross-epoch unlinkability in its place. This supersedes the
+blind-signature card top-up of 119: every post-quantum blind signature
+puts a zero-knowledge proof or MPC-in-the-head on the user, as heavy as
+the one it would replace, so blinding bought the card nothing (classical
+Chaumian blinding, which is cheap, has no post-quantum analogue). The
+five zero-knowledge statements, Requesting tickets, the Schemas section,
+Group numbers on tickets, Sizes, Linkage and Open questions are restated
+to match. Revises 119. Consistent with 113, 116, 117 and 118.</p></li>
 </ol>
 <h2 id="open-questions">Open questions</h2>
 <ul>
@@ -6210,20 +6252,16 @@ to its access ticket and NAC group even live, which would remove the
 within-epoch cluster the operator otherwise sees, weighed against the
 need to hold a wallet to X group numbers per basename (see Linkage, Who
 can connect what).</li>
-<li><strong>Card top-up:</strong> a standalone card tops up with
-blind-signed access tickets at any clerk — universal, and severing the
-device from its tickets' use, so registrar-and-clerk collusion links no
-device to usage — revealing only that the card topped up; a card with a
-phone uses the anonymous zero-knowledge path instead. Open: a
-post-quantum blind signature a card can afford (keyed-verification and
-hash-only variants are the leads, card-side blinding cost unmeasured),
-and whether even the top-up activity can be hidden for a card with no
-phone.</li>
-<li><strong>A pool's cost:</strong> hash-based credentials do not
-re-randomize, so a wallet's access-credential pool is as many signings
-as it has members; whether to amortize by letting a pool's members link
-(trading the cross-epoch unlinkability of 117) or by a post-quantum
-blind signature that issues each unlinkably is open.</li>
+<li><strong>Cross-epoch unlinkability for a never-helped card:</strong>
+the membership-proof lifetime is a privacy dial (Decision 120) — per
+epoch, with a runway, for cross-epoch unlinkability; longer-lived for a
+standalone card provisioned once, whose activity then links over the
+credential's life (its device still hidden). A card that wants
+cross-epoch unlinkability yet never has any helper (phone or station,
+even once) has no construction: that needs a post-quantum credential
+giving cheap unlinkable showings from one long-lived credential
+(re-randomizable, or keyed-verification/hash-only blind signatures with
+a secure-element-budget user side), which does not exist today.</li>
 <li><strong>Holds:</strong> default hold amounts by merchant category,
 and the longest hold expiry; the shortest is G, which grows with the lag
 G tolerates for offline payees.</li>
