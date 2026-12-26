@@ -603,13 +603,16 @@ mdoc device-binding does, so the phone learns the card's membership
 position but can neither forge a signature the card did not make nor
 obtain a ticket it did not authorize, and the card trusts it only not to
 reveal that position to the operator, a malicious phone able only to
-deny service; a card with no such device tops up on a non-anonymous
-issuer or ATM path that issues its access tickets with no
-zero-knowledge, the issuer already knowing the card and unlinkability
-resting on use. A wallet may prove to an internal bucket node rather
-than the sealed-batch root (building block 3), a coarser anonymity set,
-at most its NAC group, bought for a shorter inclusion path and a smaller
-proof.</p>
+deny service; a standalone card instead tops up with blind-signed access
+tickets: it shows its NAC openly and the clerk blind-signs its blinded
+pseudonym, so the clerk never sees the pseudonym and can't recognize the
+ticket when it is used, learning only that the card topped up, never its
+access tickets or spending. A wallet carries its access credentials as a
+pool derived from one seed, each pseudonym derived independently,
+collected at random in advance and picked at random per access. A wallet
+may prove to an internal bucket node rather than the sealed-batch root
+(building block 3), a coarser anonymity set, at most its NAC group,
+bought for a shorter inclusion path and a smaller proof.</p>
 <p><strong>Protocol and services</strong></p>
 <p>Validation is a wallet asking a verifier, which checks its token's
 chain and successors by point in the tokenmap (see The tokenmap); public
@@ -6154,26 +6157,46 @@ device key hidden as a witness, as ISO mdoc device-binding does. The
 phone learns the card's membership position but can neither forge a
 signature the card did not make nor obtain a ticket it did not
 authorize, so the card trusts it only not to reveal that position to the
-operator, and a malicious phone can only deny service. A card draws a
-runway of ahead-dated access tickets at such a moment and then transacts
-on signatures and small on-SE key trees, carrying no proof per payment
-or per value ticket; a card with no capable device of its own tops up on
-a non-anonymous issuer or ATM path that issues its access tickets with
-no zero-knowledge, the issuer already knowing the card and unlinkability
-resting on use. A wallet may prove to an internal bucket node rather
-than the batch root, a coarser anonymity set, at most its NAC group,
-bought for a shorter path and a smaller proof. Longfellow and like
-hash-based proofs are not re-randomizable: a precomputed proof can't be
-cheaply transformed to a new basename or freshened, so a runway is as
-many independent proofs as it has slots, unless the slots are let to
-link, which hands the operator the cross-epoch clustering 117 avoids, or
-a post-quantum blind signature issues each slot's pseudonym unlinkably;
-both are open. The five zero-knowledge statements, Requesting tickets,
-Roles, A8, the Schemas section and Sizes note the offload and the issuer
-path, and Open questions gain untrusted universal top-up and the
-runway's cost. Corrects a draft of this decision that dropped the proof
-at value-ticket issuance, which the <code>nym_T</code> binding forbids.
-Consistent with 113, 116, 117 and 118.</p></li>
+operator, and a malicious phone can only deny service. A card with a
+phone tops up this way and then transacts on signatures and small on-SE
+key trees, carrying no proof per payment or per value ticket. A
+standalone card instead tops up with <strong>blind-signed</strong>
+access tickets, not plain issuer-signing: it shows its NAC openly and
+the clerk blind-signs its blinded pseudonym, so the clerk never sees the
+pseudonym and cannot recognize the access ticket when it is used, and a
+value clerk that passes a ticket back to the access clerk links it to no
+device. So registrar-and-clerk collusion learns only that the card
+topped up, its activity, never its access tickets or its spending; plain
+issuer-signing, which would hand the clerk a direct device-to-ticket
+link, is dropped for this reason. The same bar holds on the
+zero-knowledge path, where the access ticket is issued to a member of
+the NAC group without the clerk learning the device, so on neither path
+can the clerk recognize a ticket it issued. A wallet, card or phone,
+carries its access credentials as a <strong>pool derived from one
+seed</strong>, each pseudonym derived independently (a PRF per index,
+not a forward chain, so using one exposes none of the others), so the
+pool costs only the seed to hold and generate; it collects them at
+random in advance and picks one at random per access, decoupling
+issuance from use in order and time. The pool model is common to card
+and phone, only the issuance front-end differing, the anonymous
+zero-knowledge proof where a prover is at hand and a blind signature for
+a standalone card. The seed makes the pool free to hold but does not cut
+the number of signings, a hash-based credential being unmakeable
+many-from-one unlinkably (the re-randomization limit below). A wallet
+may prove to an internal bucket node rather than the batch root, a
+coarser anonymity set, at most its NAC group, bought for a shorter path
+and a smaller proof. Longfellow and like hash-based proofs are not
+re-randomizable: a precomputed proof can't be cheaply transformed to a
+new basename or freshened, so a runway is as many independent proofs as
+it has slots, unless the slots are let to link, which hands the operator
+the cross-epoch clustering 117 avoids, or a post-quantum blind signature
+issues each slot's pseudonym unlinkably; both are open. The five
+zero-knowledge statements, Requesting tickets, Roles, A8, the Schemas
+section and Sizes note the offload and the issuer path, and Open
+questions gain untrusted universal top-up and the runway's cost.
+Corrects a draft of this decision that dropped the proof at value-ticket
+issuance, which the <code>nym_T</code> binding forbids. Consistent with
+113, 116, 117 and 118.</p></li>
 </ol>
 <h2 id="open-questions">Open questions</h2>
 <ul>
@@ -6187,20 +6210,20 @@ to its access ticket and NAC group even live, which would remove the
 within-epoch cluster the operator otherwise sees, weighed against the
 need to hold a wallet to X group numbers per basename (see Linkage, Who
 can connect what).</li>
-<li><strong>Untrusted, universal card top-up:</strong> a card offloads
-its access-ticket membership proof to the member's phone
-(privacy-trusting that device) or an issuer or ATM; an ideally untrusted
-and universal top-up station — value-operator or
-payment-service-provider run, or untrusted through collaborative proving
-that hides the card's witness from the station — is open, and if neither
-is reached, a standalone card with no personal phone is a
-limitation.</li>
-<li><strong>A runway's cost:</strong> hash-based proofs such as
-Longfellow are not re-randomizable, so a runway of n access tickets is n
-independent membership proofs; whether to amortize it by letting the
-runway's slots link (trading the cross-epoch unlinkability of 117) or by
-a post-quantum blind signature that issues each slot's pseudonym
-unlinkably is open.</li>
+<li><strong>Card top-up:</strong> a standalone card tops up with
+blind-signed access tickets at any clerk — universal, and severing the
+device from its tickets' use, so registrar-and-clerk collusion links no
+device to usage — revealing only that the card topped up; a card with a
+phone uses the anonymous zero-knowledge path instead. Open: a
+post-quantum blind signature a card can afford (keyed-verification and
+hash-only variants are the leads, card-side blinding cost unmeasured),
+and whether even the top-up activity can be hidden for a card with no
+phone.</li>
+<li><strong>A pool's cost:</strong> hash-based credentials do not
+re-randomize, so a wallet's access-credential pool is as many signings
+as it has members; whether to amortize by letting a pool's members link
+(trading the cross-epoch unlinkability of 117) or by a post-quantum
+blind signature that issues each unlinkably is open.</li>
 <li><strong>Holds:</strong> default hold amounts by merchant category,
 and the longest hold expiry; the shortest is G, which grows with the lag
 G tolerates for offline payees.</li>
