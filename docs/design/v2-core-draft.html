@@ -3203,13 +3203,25 @@ identifying challenge carries the fork every member checks (Decision
 within one epoch the operator sees a wallet's batch cluster and its
 device class (its NAC group), never the device.</li>
 <li><strong>Payment privacy</strong> (A-op-hbc, under non-collusion):
-the strongest guarantee met is device-unlinkability without a fork,
-member-unlinkability within the NAC-group anonymity set, and cross-epoch
-unlinkability on the per-epoch path; beyond these the protocol reveals
+the strongest guarantee met is, in two layers,
+<strong>device-unlinkability</strong> without a published fork;
+<strong>member-unlinkability</strong> of a payment within the NAC-group
+anonymity set; cross-epoch <strong>unlinkability at the credential
+layer</strong> (per-epoch pseudonyms are independent); and, at the
+transaction-graph layer, cross-epoch <strong>plausible
+deniability</strong> — a token's history is a chain of pseudonymous
+tickets, but any hop may be a self-transfer (wallets move tokens between
+their own fresh tickets, shaped like payments) and a swap ends a chain,
+so a chain does not prove it is one wallet's activity; it is not a
+direct cross-epoch link. Beyond these the protocol reveals
 <strong>exactly</strong> the linkage function of the Linkage table, and
-nothing more. Not Chaumian: the transfer graph is pseudonymous and
-permanent (the cash baseline), the within-epoch cluster and network
-metadata are visible, and no privacy property is machine-checked.</li>
+nothing more. Honest ceiling: this is deniability, weaker than
+unlinkability, eroded by the ambiguity-narrowing factors (change shape,
+merchant tax identifiers, recovery marks, groups-link-strongly,
+seen-root fingerprinting) and by address-clustering, which the design
+raises the cost of rather than defeating; it is not Chaumian; the
+within-epoch cluster and network metadata are visible; and no privacy
+property is machine-checked.</li>
 <li><strong>Access-credential unforgeability</strong> (A-user): only a
 non-revoked member obtains access tickets; acceptance chains to a
 genuine membership through the one proof and the one-time signatures
@@ -6348,24 +6360,29 @@ membership-proof system, Longfellow, sound and zero-knowledge,
 post-quantum in the random-oracle model, which also carries the public
 fork witness of 118) and A11 (the HMAC pseudonym function is a
 pseudorandom function) made explicit. <strong>Privacy is the strongest
-guarantee the design meets:</strong> device-unlinkability without a
-published fork, member-unlinkability within the NAC-group anonymity set,
-and cross-epoch unlinkability on the default per-epoch path, with
-everything else bounded exactly by the Linkage table; the ceiling is
-kept explicit — not Chaumian (the transfer graph is a pseudonymous
-permanent record, the cash baseline), the within-epoch cluster and
-network metadata are visible, and no privacy property is
-machine-checked. The design is set to the strongest point of each dial
-by default. Two claim wordings are narrowed to match: evidence's public
-checkability and credential soundness rest on A10 as well as the hash
-(118), and a compromised member is cryptographically unframed but its
-device is still excluded, not exculpated as a person (5). The
-definitions change no mechanism; they fix what each claim means and
-where a guarantee is conditional — A10 for public evidence and
-credentials, non-collusion for member-unlinkability, L = 1 and
-unlinkable submission for cross-epoch — or open: oblivious submission, a
-signed inclusion promise, and the secure-element-budget post-quantum
-oblivious PRF of 120. Consistent with all prior decisions.</p></li>
+guarantee the design meets, in two layers:</strong> device-unlinkability
+without a published fork, member-unlinkability within the NAC-group
+anonymity set, cross-epoch unlinkability at the credential layer
+(per-epoch pseudonyms independent), and cross-epoch <strong>plausible
+deniability</strong> at the transaction-graph layer (any hop may be a
+self-transfer and a swap ends a chain, so the graph is not a direct
+cross-epoch link), with everything else bounded exactly by the Linkage
+table; the ceiling is kept explicit — this is deniability, weaker than
+unlinkability and eroded by the ambiguity-narrowing factors and
+address-clustering (a cost the design raises, not defeats), it is not
+Chaumian, the within-epoch cluster and network metadata are visible, and
+no privacy property is machine-checked. The design is set to the
+strongest point of each dial by default. Two claim wordings are narrowed
+to match: evidence's public checkability and credential soundness rest
+on A10 as well as the hash (118), and a compromised member is
+cryptographically unframed but its device is still excluded, not
+exculpated as a person (5). The definitions change no mechanism; they
+fix what each claim means and where a guarantee is conditional — A10 for
+public evidence and credentials, non-collusion for member-unlinkability,
+L = 1 and unlinkable submission for cross-epoch — or open: oblivious
+submission, a signed inclusion promise, and the secure-element-budget
+post-quantum oblivious PRF of 120. Consistent with all prior
+decisions.</p></li>
 </ol>
 <h2 id="open-questions">Open questions</h2>
 <ul>
