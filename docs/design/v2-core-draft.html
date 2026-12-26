@@ -6210,8 +6210,9 @@ spend is not private in any case, at least three parties having seen it.
 Evidence stays a fork, two entries from one point signed by one key (the
 definition is unchanged); what changes is that the broadcast witness is
 the zero-knowledge proof, so public checkability of a fork rests on the
-proof system (A11, post-quantum in the random-oracle model) as well as
-on the hash, while the authoritative hash-only evidence stays with the
+proof system (A10, the membership-proof system, post-quantum in the
+random-oracle model; the assumption 121 makes explicit) as well as on
+the hash, while the authoritative hash-only evidence stays with the
 clerk and auditors. What a double spend exposes, Evidence and liability,
 the cascade's publication step and A2 are restated to match. Consistent
 with 117.</p></li>
