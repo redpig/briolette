@@ -1472,16 +1472,19 @@ asking a verifier.</li>
 the value clerk, the clerk rolls a new epoch early, within the roll
 budget (see below), with the offender's group numbers revoked, and the
 evidence published with it as a post-quantum zero-knowledge proof that
-one of the evidenced ticket's keys signed two distinct points, which the
-challenge carries and every member checks, the two raw LM-OTS signatures
-kept by the clerk and the auditors as backend data and not broadcast, so
-while the token's value is still live nobody but the offender, which
-holds the secret, can forge further spends of it; the full fork, raw
-signatures and all, is published in the clear only once every token,
-ticket and key it exposes has expired, when a forged signature lands on
-value no payee accepts, so publishing is then harmless and an operator
-that withholds it is suspect. The double spender's spree on the tickets
-of the evidenced request and of the requests linked to it under the same
+one of the evidenced ticket's keys signed two distinct entries from one
+point, which the challenge carries and every member checks, the two raw
+LM-OTS signatures kept by the clerk and the auditors as backend data and
+not broadcast, so the wider network that did not witness the fork is not
+armed: forging further spends of the exposed token is confined to the
+parties already holding the two signatures, the offender and the payees
+of its two conflicting entries, and a lagging payee learns the
+revocation, not forgeable signatures; the full fork, raw signatures and
+all, is published in the clear only once every token, ticket and key it
+exposes has expired, when a forged signature lands on value no payee
+accepts, so publishing is then harmless and an operator that withholds
+it is suspect. The double spender's spree on the tickets of the
+evidenced request and of the requests linked to it under the same
 basename at the clerk, and any forgery by a key that signed twice, last
 only until that update reaches payees; its tickets from its other
 requests keep working until each is evidenced or expires, and it gets no
@@ -6206,28 +6209,35 @@ without a logged valid fork. Consistent with 111, 112, 113 and
 of the fork; the full double spend published only after expiry</strong>
 (2026-12-24): the live cascade and challenge carry a post-quantum
 zero-knowledge proof that one of the evidenced ticket's keys signed two
-distinct points, which names the ticket by the key's position and which
-every member checks, not the two raw LM-OTS signatures; the two
-signatures stay with the clerk and the auditors as backend data, as a
-hold bill's opening does. So while the forked token's value is still
-live, nobody but the offender, which holds the secret, can forge further
-spends of it: a third party learns nothing forgeable from what is
-published, and the only forgeries left are the offender's own, bounded
-as before (a fork moves no value into the supply, and the first recorded
-entry wins). The full fork, raw signatures and all, is published in the
-clear only once every token, ticket and key it exposes has expired, when
-a forged signature lands on value no payee accepts, so publishing is
-then harmless and an operator that withholds it is suspect; a double
-spend is not private in any case, at least three parties having seen it.
-Evidence stays a fork, two entries from one point signed by one key (the
-definition is unchanged); what changes is that the broadcast witness is
-the zero-knowledge proof, so public checkability of a fork rests on the
-proof system (A10, the membership-proof system, post-quantum in the
-random-oracle model; the assumption 121 makes explicit) as well as on
-the hash, while the authoritative hash-only evidence stays with the
-clerk and auditors. What a double spend exposes, Evidence and liability,
-the cascade's publication step and A2 are restated to match. Consistent
-with 117.</p></li>
+distinct entries from one point, which names the ticket by the key's
+position and which every member checks, not the two raw LM-OTS
+signatures; the two signatures stay with the clerk and the auditors as
+backend data, as a hold bill's opening does. While the forked token's
+value is still live, the parties that can forge further spends of it are
+exactly those that already hold the two signatures — the offender and
+the payees that received its two conflicting entries, at least three
+parties, a double spend being seen by all of them. What the
+zero-knowledge broadcast witness buys is that the <em>wider network that
+did not witness the fork</em> is not armed: a lagging payee learns the
+revocation, not forgeable signatures, and the raw signatures become
+public only after expiry, when a forged signature lands on value no
+payee accepts. The forgeries that remain possible stay bounded — all
+spends of the one exposed token, the first recorded entry winning, no
+value created — but they are not the offender's alone. The full fork,
+raw signatures and all, is published in the clear only once every token,
+ticket and key it exposes has expired, when a forged signature lands on
+value no payee accepts, so publishing is then harmless and an operator
+that withholds it is suspect; a double spend is not private in any case,
+at least three parties having seen it. Evidence stays a fork, two
+entries from one point signed by one key (the definition is unchanged);
+what changes is that the broadcast witness is the zero-knowledge proof,
+so public checkability of a fork rests on the proof system (A10, the
+membership-proof system, post-quantum in the random-oracle model; the
+assumption 121 makes explicit) as well as on the hash, while the
+authoritative hash-only evidence stays with the clerk and auditors. What
+a double spend exposes, Evidence and liability, the cascade's
+publication step and A2 are restated to match. Consistent with
+117.</p></li>
 <li><p><strong>Ticket issuance keeps its membership and
 <code>nym_T</code> zero-knowledge proof; a card offloads it to its
 phone, or tops up on a non-anonymous issuer path</strong> (2026-12-25):
