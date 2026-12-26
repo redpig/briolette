@@ -230,6 +230,8 @@ id="toc-security-argument-sketch">Security argument (sketch)</a>
 <ul>
 <li><a href="#assumptions" id="toc-assumptions">Assumptions</a></li>
 <li><a href="#claims" id="toc-claims">Claims</a></li>
+<li><a href="#security-definitions"
+id="toc-security-definitions">Security definitions</a></li>
 <li><a href="#what-these-sketches-dont-cover"
 id="toc-what-these-sketches-dont-cover">What these sketches don't
 cover</a></li>
@@ -3035,6 +3037,15 @@ own tickets under a number the clerk assigns outside every vendor block,
 and the value clerk holds a wallet's linked requests to X; the clerk's
 clearance and list records are true; and verifiers carry grounds between
 shards and write bars and completion marks faithfully.</li>
+<li><strong>A10. Membership proofs.</strong> The zero-knowledge proof
+system that proves member credentials and issuance statements to clerks
+and registrars (Longfellow), never on the payment path, is sound and
+zero-knowledge; its soundness against a quantum adversary is a
+random-oracle-model argument. Evidence's public witness (the fork proof
+of Decision 118) rests on it too.</li>
+<li><strong>A11. Pseudonyms.</strong> The keyed function deriving
+<code>nym_T</code>, the access-ticket and recovery pseudonyms, and the
+epoch and credential roots (an HMAC) is a pseudorandom function.</li>
 </ul>
 <h3 id="claims">Claims</h3>
 <p><strong>Claim 1: each index of a ticket has one key,</strong> by A1
@@ -3158,6 +3169,78 @@ nor before the cut-off, by which a payee of a released token records its
 lock and claim. <code>Expiry.tla</code> checks these with a holder that
 keeps its record, one that loses its device, and a dishonest one, on
 default-schema and schema tickets.</p>
+<h3 id="security-definitions">Security definitions</h3>
+<p>The claims above are stated as games, against named adversaries:
+<strong>A-user</strong> (a coalition of corrupt wallets),
+<strong>A-op-hbc</strong> (an honest-but-curious operator: all clerks,
+the tokenmap, verifiers and swap), <strong>A-op-mal</strong> (a
+malicious operator), <strong>A-op+reg</strong> (the operator colluding
+with device registrars), and <strong>A-net</strong> (network metadata).
+Each holds under stated assumptions, or names a conditional or a
+gap.</p>
+<ul>
+<li><strong>Balance</strong> (A-user): no coalition makes honest payees
+accept more value than entered it; a fork creates none, the first
+recorded entry winning (A1–A4, Claim 6, A5).</li>
+<li><strong>Evidence completeness</strong> (A-user): every fork yields
+valid evidence naming the forking ticket (Claim 3).</li>
+<li><strong>Evidence soundness</strong> (A-op-mal): no one forges
+evidence against an honest, non-forking ticket (A2). The authoritative
+evidence is the raw two signatures, hash-only, held by the clerk and
+auditors; the broadcast witness is a zero-knowledge proof, so public
+fork-checkability rests also on A10 (Decision 118).</li>
+<li><strong>Exculpability</strong> (A-op-mal): cryptographic
+non-frameability holds; but a member whose keys were compromised is
+<strong>not</strong> exculpated as a person — its device is excluded
+like an offender's, coming back only through the registrar's out-of-band
+path, since telling compromise from fraud is outside the protocol (Claim
+5).</li>
+<li><strong>Device-unlinkability</strong> (A-op+reg): no coalition
+reaches a device without a published fork — the device registrar can't
+compute a device's pseudonym (it lacks the NAC secret), and the
+identifying challenge carries the fork every member checks (Decision
+117, <code>Rejoin</code> <code>IdentifiedByLoggedFork</code>). Residual:
+within one epoch the operator sees a wallet's batch cluster and its
+device class (its NAC group), never the device.</li>
+<li><strong>Payment privacy</strong> (A-op-hbc, under non-collusion):
+the strongest guarantee met is device-unlinkability without a fork,
+member-unlinkability within the NAC-group anonymity set, and cross-epoch
+unlinkability on the per-epoch path; beyond these the protocol reveals
+<strong>exactly</strong> the linkage function of the Linkage table, and
+nothing more. Not Chaumian: the transfer graph is pseudonymous and
+permanent (the cash baseline), the within-epoch cluster and network
+metadata are visible, and no privacy property is machine-checked.</li>
+<li><strong>Access-credential unforgeability</strong> (A-user): only a
+non-revoked member obtains access tickets; acceptance chains to a
+genuine membership through the one proof and the one-time signatures
+under it (A8, A10, A2; Decisions 119–120).</li>
+<li><strong>Access-credential unlinkability</strong> (A-op-hbc):
+per-epoch credentials are mutually unlinkable under unlinkable
+submission (lifetime L = 1); a long-lived credential links its epochs by
+design (Decision 120).</li>
+<li><strong>Exclusion correctness</strong> (A-user, A-op-mal): the
+offender is excluded, an honest member never is, and the
+<code>nym_T</code> binding stops an offender passing its own challenge
+with a false pseudonym (<code>Rejoin</code>, <code>GroupClear</code>;
+the binding is load-bearing, Decision 119).</li>
+<li><strong>Prevention</strong> (A-user, under A7): a run under genuine
+certified hardware has no fork; if the hardware breaks, evidence
+applies. Admission accountability under a card schema also rests on its
+attestation, classical for the EC co-signature variant.</li>
+<li><strong>Online-payee safety</strong> (A-user, including a lying
+shard): a recorded-first entry never loses (A5); a lying shard is caught
+by auditors from signed heads; the payee holds no proof of its own,
+which a signed inclusion promise would give.</li>
+</ul>
+<p>The design is set to the strongest point of each privacy dial by
+default (per-epoch credentials, the fork-gated device step); weaker
+options are explicit tradeoffs. The definitions change no mechanism;
+they fix what each claim means and where a guarantee is conditional —
+public evidence and credential soundness on A10, member-unlinkability on
+non-collusion, cross-epoch unlinkability on L = 1 and unlinkable
+submission — or open: oblivious submission, a signed inclusion promise,
+and the secure-element-budget post-quantum oblivious PRF of Decision
+120.</p>
 <h3 id="what-these-sketches-dont-cover">What these sketches don't
 cover</h3>
 <ul>
@@ -6255,6 +6338,33 @@ Chaumian blinding, which is cheap, has no post-quantum analogue). The
 five zero-knowledge statements, Requesting tickets, the Schemas section,
 Group numbers on tickets, Sizes, Linkage and Open questions are restated
 to match. Revises 119. Consistent with 113, 116, 117 and 118.</p></li>
+<li><p><strong>Security definitions locked, and privacy stated as the
+strongest guarantee met</strong> (2026-12-26): the claims are given as
+games against named adversaries — A-user, A-op-hbc, A-op-mal, A-op+reg,
+A-net — each holding under stated assumptions or naming a conditional or
+a gap; added as the Security definitions subsection, with A10 (the
+membership-proof system, Longfellow, sound and zero-knowledge,
+post-quantum in the random-oracle model, which also carries the public
+fork witness of 118) and A11 (the HMAC pseudonym function is a
+pseudorandom function) made explicit. <strong>Privacy is the strongest
+guarantee the design meets:</strong> device-unlinkability without a
+published fork, member-unlinkability within the NAC-group anonymity set,
+and cross-epoch unlinkability on the default per-epoch path, with
+everything else bounded exactly by the Linkage table; the ceiling is
+kept explicit — not Chaumian (the transfer graph is a pseudonymous
+permanent record, the cash baseline), the within-epoch cluster and
+network metadata are visible, and no privacy property is
+machine-checked. The design is set to the strongest point of each dial
+by default. Two claim wordings are narrowed to match: evidence's public
+checkability and credential soundness rest on A10 as well as the hash
+(118), and a compromised member is cryptographically unframed but its
+device is still excluded, not exculpated as a person (5). The
+definitions change no mechanism; they fix what each claim means and
+where a guarantee is conditional — A10 for public evidence and
+credentials, non-collusion for member-unlinkability, L = 1 and
+unlinkable submission for cross-epoch — or open: oblivious submission, a
+signed inclusion promise, and the secure-element-budget post-quantum
+oblivious PRF of 120. Consistent with all prior decisions.</p></li>
 </ol>
 <h2 id="open-questions">Open questions</h2>
 <ul>
