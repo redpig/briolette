@@ -1072,15 +1072,16 @@ delivered the token. That index is fixed once the payer signs, so the
 holder can't use another, and a second entry from the same point is the
 same key signing twice.</p></li>
 <li><p><strong>A double spend exposes one key.</strong> Two entries from
-the same point are two signatures by the same key. Anyone holding both
-can forge further signatures by it (about 2^27 hashes at W = 8), but
-only for tokens whose entries put them on that key: the double-spent
-token, and any token someone pays the ticket aimed at it, which only
-moves the double spender's own value. All those forgeries are evidence
-against the same ticket, raising no new challenge, and they stop when
-the immediate revocation of its group reaches payees. Nothing
-transferred under a key that signed once, and no other ticket, becomes
-forgeable.</p></li>
+the same point are two signatures by the same key. Anyone holding both —
+the offender and the payees of its two conflicting entries, at least
+three parties — can forge further signatures by it (about 2^27 hashes at
+W = 8), but only for tokens whose entries put them on that key: the
+double-spent token, and any token someone pays the ticket aimed at it.
+All such forgeries are spends of that one exposed token, so none creates
+value, the first recorded entry wins, and a forged spend displaces only
+whichever payee accepts it; they stop when the immediate revocation of
+its group reaches payees. Nothing transferred under a key that signed
+once, and no other ticket, becomes forgeable.</p></li>
 <li><p><strong>The recipient keeps its own keys apart, inside the
 hash.</strong> Before the payer signs, an interactive recipient checks
 where each entry's next key lands, and if it lands on a key it has used,
