@@ -6268,16 +6268,35 @@ to its access ticket and NAC group even live, which would remove the
 within-epoch cluster the operator otherwise sees, weighed against the
 need to hold a wallet to X group numbers per basename (see Linkage, Who
 can connect what).</li>
-<li><strong>Cross-epoch unlinkability for a never-helped card:</strong>
-the membership-proof lifetime is a privacy dial (Decision 120) — per
-epoch, with a runway, for cross-epoch unlinkability; longer-lived for a
+<li><strong>A card-native unlinkable credential — a post-quantum
+primitive the design calls for.</strong> The membership-proof lifetime
+is a privacy dial (Decision 120): per epoch, with a runway and
+unlinkable submission, for cross-epoch unlinkability; longer-lived for a
 standalone card provisioned once, whose activity then links over the
-credential's life (its device still hidden). A card that wants
-cross-epoch unlinkability yet never has any helper (phone or station,
-even once) has no construction: that needs a post-quantum credential
-giving cheap unlinkable showings from one long-lived credential
-(re-randomizable, or keyed-verification/hash-only blind signatures with
-a secure-element-budget user side), which does not exist today.</li>
+credential's life (its device still hidden). The design is already an
+issue-once, show-per-epoch anonymous credential (<code>+1</code>
+membership, <code>n</code> per-epoch shows) ready to adopt a better
+per-epoch show the moment one exists. The piece it calls for is a
+<strong>keyed-verification, secure-element-budget post-quantum oblivious
+PRF</strong> — a Privacy-Pass-style unlinkable token, the operator
+holding the key and verifying its own tokens. The card authorizes
+membership once (<code>+1</code>, offloaded at provisioning) and, in
+that session, runs <code>n</code> cheap blind evaluations with the clerk
+for a runway of <code>n</code> <strong>unlinkable</strong> epoch tokens;
+it then derives its access tickets from them and runs autonomously. This
+is the right shape, and better than a blind signature: an OPRF puts the
+heavy work on the server (the clerk), leaving the card only blinding and
+unblinding, and it severs the issuance-to-use link cryptographically, so
+a runway co-issued in one session needs no unlinkable submission. It
+would give even a standalone card cross-epoch unlinkability after a
+single provisioning, which the long-lived credential cannot. It is
+unbuilt, not impossible: post-quantum OPRFs today are lattice-based with
+large communication and an unmeasured client cost, the runway's tokens
+must be pre-fetched at provisioning, and a hash-only one, which would
+keep the SHA-only posture, is the least mature. Until it exists the
+per-epoch show is a zero-knowledge proof no smaller than the direct
+membership path, which a card offloads or a long-lived credential
+amortizes at the cost of linking its epochs.</li>
 <li><strong>Holds:</strong> default hold amounts by merchant category,
 and the longest hold expiry; the shortest is G, which grows with the lag
 G tolerates for offline payees.</li>
